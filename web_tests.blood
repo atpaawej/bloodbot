@@ -13,8 +13,17 @@ test "web request builders and headers" {
         assert web_request_body(spec.id, "https://example.com", 0, true).contains("https://example.com")
     }
     assert web_headers("exa", "secret") == ["x-api-key: secret"]
+    assert web_headers("tinyfish", "secret") == ["X-API-Key: secret"]
     assert web_headers("brave", "secret") == ["X-Subscription-Token: secret"]
     assert web_headers("tavily", "secret") == ["Authorization: Bearer secret"]
+    assert web_request_body("tinyfish", "https://example.com", 0, true) == r#"{"urls":["https://example.com"],"format":"markdown"}"#
+}
+test "tinyfish endpoints use root path" {
+    provide { TestHomeEnv("") } {
+        let cfg = WebConfig {}
+        assert web_endpoint("tinyfish", false, cfg) == "https://api.search.tinyfish.ai"
+        assert web_endpoint("tinyfish", true, cfg) == "https://api.fetch.tinyfish.ai"
+    }
 }
 test "web parsers support all backends" {
     for id in ["exa", "tinyfish", "tavily", "searxng"] {
@@ -27,6 +36,7 @@ test "web parsers support all backends" {
     assert parse_web_fetch("exa", r#"{"results":[{"text":"Exa text"}]}"#)?.trim() == "Exa text"
     assert parse_web_fetch("tavily", r#"{"results":[{"raw_content":"Tavily text"}]}"#)?.trim() == "Tavily text"
     assert parse_web_fetch("firecrawl", r#"{"data":{"markdown":"Fire text"}}"#)? == "Fire text"
+    assert parse_web_fetch("tinyfish", r#"{"results":[{"url":"https://example.com","title":"Example","format":"markdown","text":"Tiny results text"}],"errors":[]}"#)?.trim() == "Tiny results text"
     assert parse_web_fetch("tinyfish", r#"{"content":"Tiny text"}"#)? == "Tiny text"
 }
 test "web HTML stripping and truncation" {

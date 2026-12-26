@@ -1214,3 +1214,22 @@ summary-key fixture, corrected before the final complete pass. An overlapping
 check superseded the first compilation attempt. None of these intermediate runs
 are claimed as final proof. No commits or pushes; tools/ci/__pycache__ remains
 unstaged.
+
+## TinyFish web_search & web_fetch endpoint fix (2026-12-26)
+
+Verified TinyFish's documented APIs:
+- TinySearch: `GET https://api.search.tinyfish.ai?query=<encoded>` with `X-API-Key` header, returning `{"results":[{"position","site_name","title","url","snippet"}]}`.
+- TinyFetch: `POST https://api.fetch.tinyfish.ai` with `X-API-Key` header and body `{"urls":[...],"format":"markdown"}`, returning `{"results":[{"url","final_url","title","language","format","text"}],"errors":[]}`.
+
+Updated `web.blood` (`web_endpoint`, `run_web_search`, `web_request_body`, `parse_web_fetch`), `web_tests.blood` (added `tinyfish endpoints use root path`, `X-API-Key` header, fetch body, and `results[].text` parsing assertions), and `tools/ci/bloodbot_e2e.py` (added TinyFish assertions in `web_tools` verifying `GET /?query=proof` — not `POST /search` — and `POST /` with `{"urls":[...],"format":"markdown"}` and `X-API-Key`).
+
+Final proof: `bash tools/ci/verify.sh` exited **0**:
+- `ok: check`
+- Harness self-tests: **2/2 scenarios passed**
+- Native tests: **207/207 passed** (`listed=0 picked=207 executed=13 passed=207 failed=0 skipped=0 refused=0 cached=194`)
+- Binary build: `ok: built bloodbot.main -> build/bloodbot`
+- Real CLI/PTY E2E: **14/14 scenarios passed** (`help`, `tools`, `error`, `codex_responses`, `anthropic_messages`, `pty`, `sessions`, `login_wizard`, `slash_menu`, `codex_oauth`, `visual_streaming`, `tui_reliability`, `mcp`, `web_tools`)
+
+Intermediate failures fixed: the new `tinyfish endpoints use root path` test initially lacked a `std.sys.Env` layer (`provide { TestHomeEnv("") }`).
+
+Remaining limitations: live TinyFish API endpoints were not contacted (isolated loopback stand-in via `BLOODBOT_WEB_BASE_URL` only). No commits or pushes; `tools/ci/__pycache__` remains unstaged.

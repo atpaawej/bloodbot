@@ -140,13 +140,19 @@ def web_tools(binary):
             data=value.encode() if isinstance(value,str) else json.dumps(value).encode()
             self.send_response(200); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data)
         def do_GET(self):
-            hits.append((self.path,None,None))
+            hits.append(('GET', self.path, self.headers.get('X-API-Key'), None))
+            if self.path.startswith('/?query='):
+                self.reply({'results':[{'position':1,'title':'TinyFish proof','url':'https://tinyfish.example','snippet':'TinyFish snippet'}]})
+                return
             self.reply('<style>HIDDEN</style><h1>Readable &amp; clean</h1><script>HIDDEN</script>')
         def do_POST(self):
             body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-            hits.append((self.path,self.headers.get('x-api-key'),body))
+            hits.append(('POST', self.path, self.headers.get('x-api-key') or self.headers.get('X-API-Key'), body))
             if self.path=='/search': self.reply({'results':[{'title':'Local proof','url':'https://example.test','text':'Search snippet'}]}); return
             if self.path=='/contents': self.reply({'results':[{'text':'<p>Backend &amp; clean</p>'}]}); return
+            if self.path=='/':
+                assert body.get('urls') == [origin+'/page'], body
+                self.reply({'results':[{'url':origin+'/page','final_url':origin+'/page','title':'Tiny','format':'markdown','text':'<p>TinyFish &amp; clean</p>'}],'errors':[]}); return
             messages=body.get('messages',[])
             prompt=next((m.get('content','') for m in reversed(messages) if m['role']=='user'),'')
             if any(m['role']=='tool' for m in messages): msg={'role':'assistant','content':'WEB_DONE'}
@@ -194,8 +200,18 @@ def web_tools(binary):
             for session,prompt,expected in [('search','search proof','Search snippet'),('fetch','fetch proof','Backend & clean')]:
                 code,out=run(binary,env,'--session',session,prompt); assert code==0,out
                 assert expected in (state/f'sessions/{session}.jsonl').read_text()
-            assert any(path=='/search' and key=='web-proof-secret' and body['query']=='proof' for path,key,body in hits)
-            assert any(path=='/contents' and key=='web-proof-secret' for path,key,body in hits)
+            assert any(method=='POST' and path=='/search' and key=='web-proof-secret' and body['query']=='proof' for method,path,key,body in hits)
+            assert any(method=='POST' and path=='/contents' and key=='web-proof-secret' for method,path,key,body in hits)
+            # TinyFish uses GET /?query=... (not POST /search) and POST / with {"urls":[...],"format":"markdown"}.
+            hits.clear()
+            (state/'web.json').write_text(json.dumps({'search_backend':'tinyfish','fetch_backend':'tinyfish','searxng_url':''}))
+            tf_env=dict(env,TINYFISH_API_KEY='tf-proof-secret')
+            for session,prompt,expected in [('tf-search','search proof','TinyFish snippet'),('tf-fetch','fetch proof','TinyFish & clean')]:
+                code,out=run(binary,tf_env,'--session',session,prompt); assert code==0,out
+                assert expected in (state/f'sessions/{session}.jsonl').read_text()
+            assert any(method=='GET' and path=='/?query=proof' and key=='tf-proof-secret' for method,path,key,body in hits), hits
+            assert not any(method=='POST' and path=='/search' for method,path,key,body in hits), hits
+            assert any(method=='POST' and path=='/' and key=='tf-proof-secret' and body=={'urls':[origin+'/page'],'format':'markdown'} for method,path,key,body in hits), hits
     finally: srv.shutdown(); srv.server_close(); thr.join()
 
 
