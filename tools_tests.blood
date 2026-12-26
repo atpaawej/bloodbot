@@ -238,3 +238,22 @@ test "skills load_skill_any skips HOME when unset" {
         assert load_skill_any("/work", "/state", "only-state")?.contains("OK_BODY")
     }
 }
+
+test "tools bash does not double-truncate escaped JSON output" {
+    let cfg = Config {
+        base_url: "", api_key: "", model: "", state_dir: "/tmp",
+        workspace: "/tmp", session_id: "test", max_steps: 1,
+        shell_timeout_ms: 5000, max_output_bytes: 120,
+    }
+    let cmd = std.json.encode(ShellArgs {
+        command: "printf 'a\"b\\\\c\\na\"b\\\\c\\na\"b\\\\c\\na\"b\\\\c\\na\"b\\\\c\\na\"b\\\\c\\na\"b\\\\c\\na\"b\\\\c\\na\"b\\\\c\\na\"b\\\\c\\n'",
+    })
+    let out = provide { std.sys.Host, jsonl_store("/tmp") } { execute_tool_result("bash", cmd, cfg) }
+    assert out.ok
+    assert out.content.len() > cfg.max_output_bytes
+    let reply = std.json.decode<ShellReply>(out.content)?
+    assert !reply.timed_out
+    let formatted = format_tool_result("bash", true, out.content)
+    assert !formatted.starts_with("{")
+    assert formatted.contains("line")
+}

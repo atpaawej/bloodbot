@@ -288,6 +288,23 @@ priv fn stream_term_rows(packed: i32) -> u64 {
     if r < 1 { 24 } else { r.to_u64() }
 }
 
+priv fn stream_request_follows_tool(body: str) -> bool {
+    try {
+        let root = std.json.Cursor.new(std.bytes.of_str(body))
+        if root.opt_field("messages")? is .Some(array) {
+            let iter = array
+            let last_role = ""
+            while iter.next_elem()? is .Some(msg) {
+                last_role = msg.str_or("role", "")?
+            }
+            return last_role == "tool"
+        }
+        false
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+}
+
 // Pure native Blood + sys.C streaming HTTP event loop.
 // Zero Python subprocesses; credentials and payloads pass directly to libcurl.
 pub fn http_post_json_stream(url: str, headers: std.Vec<str>, body: str, timeout_ms: u64) -> StreamResult
@@ -317,6 +334,8 @@ pub fn http_post_json_stream(url: str, headers: std.Vec<str>, body: str, timeout
     let raw_ok = is_tty && C.term_raw() == 0
 
     let renderer = new_renderer()
+    let after_tool = stream_request_follows_tool(body)
+    let need_leading_gap = after_tool
     let prev_cols: u64 = 0
     let thought_started = false
     let thought_start_ms: u64 = 0
@@ -330,7 +349,8 @@ pub fn http_post_json_stream(url: str, headers: std.Vec<str>, body: str, timeout
             if thought_started && !collapsed && !cancelled {
                 let now_ms = std.time.Timer.elapsed_ms(timer)
                 let t_ms = if now_ms > thought_start_ms { now_ms - thought_start_ms } else { 0 }
-                tail = "${stream_thought_summary(t_ms, caps)}\n\n"
+                let gap = if need_leading_gap { need_leading_gap = false; "\n" } else { "" }
+                tail = "${gap}${stream_thought_summary(t_ms, caps)}\n\n"
             }
             if !erased.is_empty() || !tail.is_empty() {
                 stream_write_tty("\x1b[?2026h\x1b[?25l${erased}${tail}\x1b[?25h\x1b[?2026l")
@@ -517,7 +537,8 @@ pub fn http_post_json_stream(url: str, headers: std.Vec<str>, body: str, timeout
                                 let erased = render_erase_footer(mut renderer)
                                 let now_ms = std.time.Timer.elapsed_ms(timer)
                                 let t_ms = if now_ms > thought_start_ms { now_ms - thought_start_ms } else { 0 }
-                                stream_write_tty("\x1b[?2026h\x1b[?25l${erased}${stream_thought_summary(t_ms, caps)}\n\n\x1b[?25h\x1b[?2026l")
+                                let gap = if need_leading_gap { need_leading_gap = false; "\n" } else { "" }
+                                stream_write_tty("\x1b[?2026h\x1b[?25l${erased}${gap}${stream_thought_summary(t_ms, caps)}\n\n\x1b[?25h\x1b[?2026l")
                                 collapsed = true
                                 prev_cols = 0
                                 first_frame = false
@@ -550,7 +571,8 @@ pub fn http_post_json_stream(url: str, headers: std.Vec<str>, body: str, timeout
                                     live_tail, live_tool_name, live_tool_args, thought, collapsed,
                                     queued, draft_text, !answer.is_empty(), verb_idx, elapsed_ms, caps, cols, rows,
                                 )
-                                let frame = commit_above_footer(mut renderer, "${rendered_block}\n\n", footer, cols, cursor_up, cursor_col)
+                                let gap = if need_leading_gap { need_leading_gap = false; "\n" } else { "" }
+                                let frame = commit_above_footer(mut renderer, "${gap}${rendered_block}\n\n", footer, cols, cursor_up, cursor_col)
                                 prev_cols = cols
                                 stream_write_tty(frame)
                                 did_commit_reply = true
@@ -621,12 +643,14 @@ pub fn http_post_json_stream(url: str, headers: std.Vec<str>, body: str, timeout
         if thought_started && !collapsed {
             let now_ms = std.time.Timer.elapsed_ms(timer)
             let t_ms = if now_ms > thought_start_ms { now_ms - thought_start_ms } else { 0 }
+            if need_leading_gap { out_tail.push("\n"); need_leading_gap = false }
             out_tail.push("${stream_thought_summary(t_ms, caps)}\n\n")
             collapsed = true
         }
         let rem = if committed_len < answer.len() { stream_trim_end_newlines(answer[committed_len..answer.len()].clone()) } else { "" }
         if !rem.trim().is_empty() {
-            out_tail.push("${render_md_block(rem, caps)}\n")
+            if need_leading_gap { out_tail.push("\n"); need_leading_gap = false }
+            out_tail.push("${render_md_block(rem, caps)}\n\n")
             streamed_reply = true
         } else if did_commit_reply {
             streamed_reply = true

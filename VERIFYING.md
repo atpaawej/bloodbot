@@ -694,3 +694,36 @@ JSONL integrity | True
 ```
 
 Not verified: live paid-provider streaming, live Anthropic SSE, interactive queued-follow-up / Esc-cancel PTY sub-scenarios, and macOS/arm64 execution. No commit or push.
+
+### Fix bash JSON double-truncation & streamed prose spacing — 2026-12-26
+
+Target: `build/bloodbot` (Linux x86_64, Clang 21.1.8 + Blood 0.0.19), CLI and real PTY inside temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR` with the local HTTP stand-in only. Owned files changed: `tools.blood`, `tools_tests.blood`, `http.blood`, `VERIFYING.md`.
+
+- **Bug 1 (`tools.blood`, `tools_tests.blood`)**: Tracked `already_bounded = false` in `execute_tool_result` (set `true` for `"bash"` after `output` is truncated before encoding `ShellReply` JSON) and skipped the second `truncate_output` pass when `already_bounded`. Added regression test `"tools bash does not double-truncate escaped JSON output"` verifying valid `ShellReply` decoding and clean line-count output from `format_tool_result` when escaped JSON length exceeds `max_output_bytes` (`120`).
+- **Bug 2 (`http.blood`)**: Committed EOF prose `rem` with `"\n\n"` (matching mid-stream block commits) and added `stream_request_follows_tool(body)` (checking whether the last message in `"messages"` has `"role":"tool"`) so a single leading `"\n"` is emitted before the first thought summary or streamed prose block after `ToolDone`, while keeping consecutive `ToolDone` → `ToolStart` batches tight and avoiding extra blank lines on first-turn prose after the user band.
+
+Exact `bash tools/ci/verify.sh` output (**exit 0**, 28s):
+
+```text
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=158 executed=12 passed=158 failed=0 skipped=0 refused=0 cached=146
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+12/12 scenarios passed
+```
+
+Not verified: live paid-provider streaming, live Anthropic SSE, interactive queued-follow-up / Esc-cancel PTY sub-scenarios, and macOS/arm64 execution. No commit or push.

@@ -108,6 +108,7 @@ fn search_files(path: str, query: str, mut hits: std.Vec<SearchHit>) needs { std
 
 pub fn execute_tool_result(name: str, args_json: str, cfg: Config) -> ToolOutput needs { std.sys.Fs, std.sys.Process, std.sys.Env, Store } {
     let ok = true
+    let already_bounded = false
     let result = try {
         match name {
             "read" => {
@@ -152,6 +153,7 @@ pub fn execute_tool_result(name: str, args_json: str, cfg: Config) -> ToolOutput
                 std.sys.timeout(mut cmd, std.num.min(cfg.shell_timeout_ms, 18446744073709) * 1000000)
                 let output = std.sys.Process.run_status(cmd)?
                 let status = std.text.show(output.status)
+                already_bounded = true
                 std.json.encode(ShellReply {
                     status: status, timed_out: output.timed_out,
                     output: truncate_output("${output.stdout}${output.stderr}", cfg.max_output_bytes),
@@ -181,7 +183,8 @@ pub fn execute_tool_result(name: str, args_json: str, cfg: Config) -> ToolOutput
         std.Malformed { .. } => { ok = false; "Error: file is not valid UTF-8" },
         BotError { message } => { ok = false; "Error: $message" },
     }
-    ToolOutput { ok: ok, summary: format_tool_summary(name, args_json), content: truncate_output(result, cfg.max_output_bytes) }
+    let content = if already_bounded { result } else { truncate_output(result, cfg.max_output_bytes) }
+    ToolOutput { ok: ok, summary: format_tool_summary(name, args_json), content: content }
 }
 
 pub fn execute_tool(name: str, args_json: str, cfg: Config) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, Store } {
