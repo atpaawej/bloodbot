@@ -22,8 +22,11 @@ detect_asset_suffix() {
         Linux/x86_64 | Linux/amd64)
             printf 'linux-x86_64'
             ;;
+        Darwin/arm64)
+            printf 'darwin-arm64'
+            ;;
         *)
-            err "unsupported platform: $os ($arch). ${DEFAULT_VERSION} ships prebuilt Linux x86_64 binaries only. Windows users can use WSL; others can build from source: https://github.com/${REPO}#build-and-verify"
+            err "unsupported platform: $os ($arch). Prebuilt binaries are published for Linux x86_64 and macOS arm64. Windows users can use WSL; others can build from source: https://github.com/${REPO}#build-and-verify"
             ;;
     esac
 }

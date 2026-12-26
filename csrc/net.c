@@ -1,3 +1,7 @@
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
+#endif
+
 #include "sys.h"
 
 #include <dlfcn.h>
@@ -10,7 +14,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __APPLE__
+#include <sys/event.h>
+#else
 #include <sys/epoll.h>
+#endif
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -94,7 +102,70 @@ struct bb_curl_api {
 
 static pthread_once_t g_init_once = PTHREAD_ONCE_INIT;
 static struct bb_curl_api g_curl;
-static int g_epoll_fd = -1;
+static int g_wake_fd = -1;
+
+static int bb_pipe_nonblock_cloexec(int p[2]) {
+#ifdef __APPLE__
+    if (pipe(p) != 0) {
+        return -1;
+    }
+    for (int i = 0; i < 2; i++) {
+        int fd_flags = fcntl(p[i], F_GETFD, 0);
+        if (fd_flags < 0 || fcntl(p[i], F_SETFD, fd_flags | FD_CLOEXEC) < 0) {
+            (void)close(p[0]);
+            (void)close(p[1]);
+            return -1;
+        }
+        int fl_flags = fcntl(p[i], F_GETFL, 0);
+        if (fl_flags < 0 || fcntl(p[i], F_SETFL, fl_flags | O_NONBLOCK) < 0) {
+            (void)close(p[0]);
+            (void)close(p[1]);
+            return -1;
+        }
+    }
+    return 0;
+#else
+    return pipe2(p, O_NONBLOCK | O_CLOEXEC);
+#endif
+}
+
+static int wake_create(void) {
+#ifdef __APPLE__
+    int fd = kqueue();
+    if (fd >= 0) {
+        int fl = fcntl(fd, F_GETFD, 0);
+        if (fl >= 0) {
+            (void)fcntl(fd, F_SETFD, fl | FD_CLOEXEC);
+        }
+    }
+    return fd;
+#else
+    return epoll_create1(EPOLL_CLOEXEC);
+#endif
+}
+
+static int wake_add(int wake_fd, int fd) {
+#ifdef __APPLE__
+    struct kevent kev;
+    EV_SET(&kev, (uintptr_t)fd, EVFILT_READ, EV_ADD, 0, 0, NULL);
+    return kevent(wake_fd, &kev, 1, NULL, 0, NULL);
+#else
+    struct epoll_event ev;
+    ev.events = EPOLLIN;
+    ev.data.fd = fd;
+    return epoll_ctl(wake_fd, EPOLL_CTL_ADD, fd, &ev);
+#endif
+}
+
+static void wake_del(int wake_fd, int fd) {
+#ifdef __APPLE__
+    struct kevent kev;
+    EV_SET(&kev, (uintptr_t)fd, EVFILT_READ, EV_DELETE, 0, 0, NULL);
+    (void)kevent(wake_fd, &kev, 1, NULL, 0, NULL);
+#else
+    (void)epoll_ctl(wake_fd, EPOLL_CTL_DEL, fd, NULL);
+#endif
+}
 
 /* -------------------------------------------------------------------------- */
 /* Concurrent job slot table                                                  */
@@ -150,14 +221,23 @@ static void net_init(void) {
     /* Ignore SIGPIPE so closing a pipe read end aborts the worker cleanly via EPIPE. */
     (void)signal(SIGPIPE, SIG_IGN);
 
-    g_epoll_fd = epoll_create1(EPOLL_CLOEXEC);
+    g_wake_fd = wake_create();
 
+#ifdef __APPLE__
+    const char *candidates[] = {
+        "/usr/lib/libcurl.dylib",
+        "libcurl.4.dylib",
+        "libcurl.dylib",
+        NULL
+    };
+#else
     const char *candidates[] = {
         "libcurl.so.4",
         "libcurl-gnutls.so.4",
         "libcurl.so",
         NULL
     };
+#endif
 
     void *dl = NULL;
     for (int i = 0; candidates[i] != NULL; i++) {
@@ -319,6 +399,7 @@ static bb_curl_socket_t opensocket_cb(
         return BB_CURL_SOCKET_BAD;
     }
 
+#ifdef SOCK_CLOEXEC
     int fd = socket(address->family, address->socktype | SOCK_CLOEXEC, address->protocol);
     if (fd < 0) {
         fd = socket(address->family, address->socktype, address->protocol);
@@ -327,6 +408,18 @@ static bb_curl_socket_t opensocket_cb(
         }
         (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
     }
+#else
+    int fd = socket(address->family, address->socktype, address->protocol);
+    if (fd < 0) {
+        return BB_CURL_SOCKET_BAD;
+    }
+    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+#endif
+
+#ifdef SO_NOSIGPIPE
+    int one = 1;
+    (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
 
     pthread_mutex_lock(&job->sock_mu);
     if (atomic_load_explicit(&job->cancel, __ATOMIC_ACQUIRE)) {
@@ -494,7 +587,7 @@ cleanup:
 
 int32_t sys_net_wake_fd(void) {
     (void)pthread_once(&g_init_once, net_init);
-    return g_epoll_fd;
+    return g_wake_fd;
 }
 
 int32_t sys_net_open(
@@ -505,7 +598,7 @@ int32_t sys_net_open(
     int32_t timeout_ms
 ) {
     (void)pthread_once(&g_init_once, net_init);
-    if (!g_curl.ready || g_epoll_fd < 0 || url == NULL || url_len == 0) {
+    if (!g_curl.ready || g_wake_fd < 0 || url == NULL || url_len == 0) {
         return -1;
     }
 
@@ -552,7 +645,7 @@ int32_t sys_net_open(
     }
 
     int p[2] = {-1, -1};
-    if (pipe2(p, O_NONBLOCK | O_CLOEXEC) != 0) {
+    if (bb_pipe_nonblock_cloexec(p) != 0) {
         free(job->method);
         free(job->url);
         free(job->headers);
@@ -588,10 +681,7 @@ int32_t sys_net_open(
         return -1;
     }
 
-    struct epoll_event ev;
-    ev.events = EPOLLIN;
-    ev.data.fd = p[0];
-    if (epoll_ctl(g_epoll_fd, EPOLL_CTL_ADD, p[0], &ev) != 0) {
+    if (wake_add(g_wake_fd, p[0]) != 0) {
         pthread_mutex_unlock(&g_slots_mu);
         (void)close(p[0]);
         (void)close(p[1]);
@@ -622,7 +712,7 @@ int32_t sys_net_open(
         g_slots[slot_idx].read_fd = -1;
         pthread_mutex_unlock(&g_slots_mu);
 
-        (void)epoll_ctl(g_epoll_fd, EPOLL_CTL_DEL, p[0], NULL);
+        wake_del(g_wake_fd, p[0]);
         (void)close(p[0]);
         (void)close(p[1]);
         free(job->method);
@@ -754,8 +844,8 @@ void sys_net_close(int32_t h) {
     pthread_mutex_unlock(&job->sock_mu);
 
     if (read_fd >= 0) {
-        if (g_epoll_fd >= 0) {
-            (void)epoll_ctl(g_epoll_fd, EPOLL_CTL_DEL, read_fd, NULL);
+        if (g_wake_fd >= 0) {
+            wake_del(g_wake_fd, read_fd);
         }
         (void)close(read_fd);
     }

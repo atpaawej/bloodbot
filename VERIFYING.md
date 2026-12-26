@@ -1353,3 +1353,43 @@ PASS: memory_loop
 ```
 
 Remaining limitations: live GitHub release download (`curl | sh` end-to-end against published tag), live paid-provider inference, and macOS/arm64 execution are not yet verified here (the orchestrator handles git tag/release and live `curl | sh` verification). No commits, pushes, tags, or releases performed; `tools/ci/__pycache__` remains unstaged.
+
+## macOS (`darwin-arm64`) portability, `install.sh`, and release workflow — 2026-12-26
+
+Target: `build/bloodbot` (Linux x86_64, Clang 21.1.8 + Blood 0.0.19), CLI and inline scrollback TUI inside temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR` with local HTTP stand-ins only.
+
+Changes (owned files only: `package.blood`, `csrc/net.c`, `csrc/term.c`, `install.sh`, `.github/workflows/release.yml`, `VERIFYING.md`):
+- **`package.blood`**: Added `macos: Link { libs: ["pthread"] }` (macOS includes `dlopen` in `libSystem`).
+- **`csrc/net.c`**: Added `#ifdef __APPLE__` guards for `_DARWIN_C_SOURCE`, `kqueue`/`kevent` wake fd (keeping Linux `epoll` unchanged), `libcurl` dylib candidates (`"/usr/lib/libcurl.dylib"`, `"libcurl.4.dylib"`, `"libcurl.dylib"`), `pipe()` + `fcntl(FD_CLOEXEC|O_NONBLOCK)` fallback for `pipe2()`, `SOCK_CLOEXEC` fallback, and `SO_NOSIGPIPE`.
+- **`csrc/term.c`**: Added `#ifdef __APPLE__` guards for `_DARWIN_C_SOURCE` and `pipe()` + `fcntl(FD_CLOEXEC|O_NONBLOCK)` fallback for `pipe2()`.
+- **`install.sh`**: Added `Darwin/arm64 -> darwin-arm64` support alongside `Linux/x86_64|amd64 -> linux-x86_64` and updated the unsupported-platform error message.
+- **`.github/workflows/release.yml`** (new): Matrix release workflow (`ubuntu-latest` -> `linux-x86_64`, `macos-latest` -> `darwin-arm64`) triggered on `push: tags: ["v*"]` and `workflow_dispatch` (optional `tag` input defaulting to `v0.0.1-alpha`). Installs Blood `0.0.19` via the official `anomalyco/blood` installer with fail-loud errors, runs `blood check` + `blood build bloodbot.main -o build/bloodbot` + `./build/bloodbot --help`, packages tarballs, generates `SHA256SUMS`, creates a prerelease if missing, and uploads assets with `gh release upload --clobber`.
+
+Final proof: `sh -n install.sh && bash tools/ci/verify.sh` exited **0** (and `.github/workflows/release.yml` passed `yaml.safe_load`):
+
+```text
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=218 executed=218 passed=218 failed=0 skipped=0 refused=0
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+PASS: mcp
+PASS: web_tools
+PASS: memory_loop
+15/15 scenarios passed
+```
+
+Remaining limitations: the macOS `darwin-arm64` binary itself was not compiled or executed locally on Linux and will be verified in the GitHub Actions release workflow run. No commits or pushes performed; `tools/ci/__pycache__` remains unstaged.

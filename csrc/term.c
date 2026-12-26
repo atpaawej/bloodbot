@@ -1,3 +1,7 @@
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
+#endif
+
 #include "sys.h"
 
 #include <errno.h>
@@ -56,10 +60,30 @@ static void install_signals(void) {
     }
 
     if (g_sig_pipe[0] < 0) {
+#ifdef __APPLE__
+        if (pipe(g_sig_pipe) != 0) {
+            g_sig_pipe[0] = -1;
+            g_sig_pipe[1] = -1;
+        } else {
+            for (int i = 0; i < 2; i++) {
+                int fd_flags = fcntl(g_sig_pipe[i], F_GETFD, 0);
+                int fl_flags = fcntl(g_sig_pipe[i], F_GETFL, 0);
+                if (fd_flags < 0 || fcntl(g_sig_pipe[i], F_SETFD, fd_flags | FD_CLOEXEC) < 0 ||
+                    fl_flags < 0 || fcntl(g_sig_pipe[i], F_SETFL, fl_flags | O_NONBLOCK) < 0) {
+                    (void)close(g_sig_pipe[0]);
+                    (void)close(g_sig_pipe[1]);
+                    g_sig_pipe[0] = -1;
+                    g_sig_pipe[1] = -1;
+                    break;
+                }
+            }
+        }
+#else
         if (pipe2(g_sig_pipe, O_NONBLOCK | O_CLOEXEC) != 0) {
             g_sig_pipe[0] = -1;
             g_sig_pipe[1] = -1;
         }
+#endif
     }
 
     struct sigaction sa;

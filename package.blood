@@ -12,5 +12,8 @@ Package {
         linux: Link {
             libs: ["pthread", "dl"]
         }
+        macos: Link {
+            libs: ["pthread"]
+        }
     }
 }

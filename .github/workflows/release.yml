@@ -1,0 +1,131 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and upload"
+        required: false
+        default: "v0.0.1-alpha"
+
+env:
+  BLOOD_VERSION: "0.0.19"
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x86_64
+          - os: macos-latest
+            target: darwin-arm64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          installer_url="https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh"
+          installer="$(mktemp)"
+          trap 'rm -f "$installer"' EXIT
+          if ! curl -fsSL "$installer_url" -o "$installer"; then
+            echo "::error::Failed to download Blood installer from $installer_url" >&2
+            exit 1
+          fi
+          if ! sh "$installer" --version "$BLOOD_VERSION"; then
+            echo "::error::Failed to install Blood toolchain version $BLOOD_VERSION" >&2
+            exit 1
+          fi
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Check and build bloodbot
+        shell: bash
+        run: |
+          set -euo pipefail
+          blood check
+          blood build bloodbot.main -o build/bloodbot
+
+      - name: Smoke test binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./build/bloodbot --help
+
+      - name: Package release archive
+        shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          if [ -z "$TAG" ]; then
+            echo "::error::Could not determine release tag" >&2
+            exit 1
+          fi
+          mkdir -p dist
+          tar -C build -czf "dist/bloodbot-${TAG}-${TARGET}.tar.gz" bloodbot
+          ls -lh dist/
+
+      - name: Upload archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bloodbot-${{ matrix.target }}
+          path: dist/bloodbot-*-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS and upload release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          if [ -z "$TAG" ]; then
+            echo "::error::Could not determine release tag" >&2
+            exit 1
+          fi
+          cd dist
+          shopt -s nullglob
+          archives=(bloodbot-"${TAG}"-*.tar.gz)
+          if [ "${#archives[@]}" -eq 0 ]; then
+            echo "::error::No release archives found for tag ${TAG}" >&2
+            exit 1
+          fi
+          sha256sum "${archives[@]}" | sort -k2 > SHA256SUMS
+          cat SHA256SUMS
+
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease --title "$TAG" --generate-notes
+          fi
+
+          gh release upload "$TAG" "${archives[@]}" SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
