@@ -352,3 +352,47 @@ composer repaint during synchronous tool execution is not implemented or proved.
   - Native tests: **117/117 passed** (`listed=0 picked=117 executed=7 passed=117 failed=0 skipped=0 refused=0 cached=110`)
   - Binary build: `ok: built bloodbot.main -> build/bloodbot`
   - Real CLI/PTY E2E: **10/10 scenarios passed** (`help`, `tools`, `error`, `codex_responses`, `anthropic_messages`, `pty`, `login_wizard`, `slash_menu`, `codex_oauth`, `visual_streaming`)
+
+### Session UX real-pass verification — 2026-12-26
+
+Target: built `build/bloodbot`, CLI and inline scrollback TUI on Linux.
+Safe boundary: temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR`,
+local HTTP stand-ins only; child PIDs captured at spawn and only owned children stopped.
+
+`bash tools/ci/verify.sh` exited **0**:
+```text
+ok: check
+2/2 scenarios passed
+ok listed=0 picked=122 executed=7 passed=122 failed=0 skipped=0 refused=0 cached=115
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+11/11 scenarios passed
+```
+
+The dedicated `sessions` real-PTY scenario proves unsaved launch, first-message
+auto-title persistence, lazy `/new` and `/clear`, inline picker resume, fork
+`parent_id`, non-destructive undo/redo cursor changes, title persistence,
+focused compaction through `/chat/completions` appending a Compaction checkpoint,
+and deletion while preserving the original session. It also exercises the
+formatted non-TTY session list, terminal attribute restoration, and no alternate screen.
+Permanent coverage retained because these interactions cross terminal, session index,
+JSONL history, and transport boundaries.
+
+The first full run exited 1 (10/11): the tools scenario still expected legacy
+`content` rather than the new `parts` record. Updated that assertion; the final
+full run above passed. The older `/new` PTY expectation was also updated to
+`new session`.
+
+Remaining limitations: paid-provider and macOS/arm64 execution were not exercised;
+this pass used local stand-ins. The 100-turn stress run was not repeated for this
+session UX change. No commit or push performed.

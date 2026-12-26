@@ -16,9 +16,7 @@ pub fn resolve_credential(cfg: Config) -> Config
     let id = active_provider_id(cfg)
     if find_auth_entry(load_auth_entries(cfg.state_dir)?, id) is .Some(entry) {
         let current = entry.clone()
-        let clock = std.sys.command("date")
-        std.sys.arg(mut clock, "+%s")
-        let now_ms = (std.num.parse_u64((try { std.sys.Process.run_status(clock)?.stdout.trim() } catch { std.sys.IoError { .. } => "0" })) ?? 0) * 1000
+        let now_ms = cli_now_ms()
         if current.kind == "oauth" && token_needs_refresh(current, now_ms) {
             current = try { refresh_codex_oauth(current, now_ms)? } catch { BotError { .. } => fail bot_err("OAuth refresh failed; run /login openai-codex") }
             save_auth_entries(cfg.state_dir, upsert_auth_entry(load_auth_entries(cfg.state_dir)?, current))?
@@ -39,30 +37,136 @@ pub fn cli_print(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out(text)?
 }
 
-priv fn cli_state(cfg: Config) -> TuiState {
+priv fn cli_state(cfg: Config, label: str) -> TuiState {
+    let display = if !label.is_empty() { label.clone() }
+        else if cfg.session_id.is_empty() { "new session" }
+        else { cfg.session_id.clone() }
     TuiState { provider_id: active_provider_id(cfg), model: cfg.model.clone(),
-        session_id: cfg.session_id.clone(), workspace_name: cfg.workspace.clone(),
+        session_id: display, workspace_name: cfg.workspace.clone(),
         status: "", busy: false, spinner_frame: 0 }
 }
 
-// read_in may return many lines at once. Preserve the unconsumed suffix and
-// accept a final unterminated line at EOF rather than losing it.
 pub fn cli_session_valid(id: str) -> bool {
-    !id.is_empty() && id != "." && id != ".." && !id.contains("/") &&
-        !id.contains("\\") && !id.contains("\u{0}")
+    is_valid_session_id(id)
 }
 
-priv fn cli_sessions(cfg: Config) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    let dir = std.path.join(cfg.state_dir, "sessions")
-    if !std.sys.Fs.exists(dir)? { return "No saved sessions.\n" }
-    let names: std.Vec<str> = []
-    for entry in std.sys.Fs.list(dir)? {
-        if entry.kind == std.sys.FileKind.File && entry.name.ends_with(".jsonl") {
-            names.push(entry.name[0..entry.name.len() - 6].clone())
+priv fn cli_ensure_session_started(mut cfg: Config, prompt: str, draft_title: str, mut seq: u64) -> SessionInfo
+    needs { std.sys.Fs, std.sys.Process } fails { BotError } {
+    let now_ms = cli_now_ms()
+    if cfg.session_id.is_empty() {
+        let id = ""
+        let unique = false
+        while !unique {
+            seq = seq + 1
+            let candidate = make_session_id(now_ms, seq)
+            let path = std.path.join(std.path.join(cfg.state_dir, "sessions"), "$candidate.jsonl")
+            let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+            if !exists { id = candidate; unique = true }
         }
+        cfg.session_id = id
     }
-    names.sort()
-    if names.is_empty() { "No saved sessions.\n" } else { "${std.text.join(names, "\n")}\n" }
+    let existing = load_session_info(cfg.state_dir, cfg.session_id)?
+    let info = match existing {
+        .Some(s) => s,
+        .None => {
+            let title = if !draft_title.trim().is_empty() { draft_title.trim() } else { make_title_from_prompt(prompt) }
+            new_session_info(cfg.session_id, "", title, cfg.workspace, now_ms)
+        },
+    }
+    if info.title.trim().is_empty() || info.title == info.id {
+        info.title = if !draft_title.trim().is_empty() { draft_title.trim() } else { make_title_from_prompt(prompt) }
+    }
+    info.updated_ms = now_ms
+    save_session_info(cfg.state_dir, info)?
+    info
+}
+
+priv fn cli_sync_session_after_turn(cfg: Config) needs { std.sys.Fs, std.sys.Process } fails { BotError } {
+    if cfg.session_id.is_empty() { return }
+    let now_ms = cli_now_ms()
+    let entries = load_session_entries(cfg.state_dir, cfg.session_id)?
+    let info = match load_session_info(cfg.state_dir, cfg.session_id)? {
+        .Some(s) => s,
+        .None => new_session_info(cfg.session_id, "", cfg.session_id, cfg.workspace, now_ms),
+    }
+    info.updated_ms = now_ms
+    info.message_count = entries.len()
+    info.revert_message_id = ""
+    save_session_info(cfg.state_dir, info)?
+}
+
+priv fn cli_sessions_picker(cfg: Config, caps: TermCaps, mut pending: std.Vec<u8>, mut eof: bool) -> Option<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { BotError, std.sys.IoError, std.Malformed } {
+    let sessions = list_all_sessions(cfg.state_dir)?
+    let now_ms = cli_now_ms()
+    let is_tty = (try { cli_is_tty()? } catch { std.sys.IoError { .. } => false })
+    if !is_tty {
+        if sessions.is_empty() { cli_print("No saved sessions.\n")?; return .None }
+        for info in sessions {
+            cli_print("  ${format_session_label(info)}  (${format_session_detail(info, now_ms)}) [${info.id}]\n")?
+        }
+        return .None
+    }
+    let items: std.Vec<PickerItem> = []
+    for info in sessions {
+        items.push(PickerItem {
+            value: info.id.clone(),
+            label: format_session_label(info),
+            detail: format_session_detail(info, now_ms),
+        })
+    }
+    if items.is_empty() {
+        cli_print("No saved sessions yet.\n")?
+        return .None
+    }
+    match cli_prompt("Sessions · resume", "", false, false, items, "No matching sessions", caps, mut pending, mut eof)? {
+        .Pick(v) | .Submit(v) => if v.is_empty() { .None } else { .Some(v) },
+        _ => .None,
+    }
+}
+
+priv fn cli_compact_session(cfg: Config, focus: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, Llm } fails { BotError, std.sys.IoError } {
+    if cfg.session_id.is_empty() {
+        cli_print("Nothing to compact yet. Send a message first.\n")?
+        return
+    }
+    let entries = load_session_entries(cfg.state_dir, cfg.session_id)?
+    let info = match load_session_info(cfg.state_dir, cfg.session_id)? {
+        .Some(s) => s,
+        .None => new_session_info(cfg.session_id, "", cfg.session_id, cfg.workspace, cli_now_ms()),
+    }
+    let active = to_llm_messages(entries, info.revert_message_id)
+    if active.len() < 2 {
+        cli_print("Session is already short (${active.len()} messages).\n")?
+        return
+    }
+    let prompt = "Summarize this conversation concisely so we can continue working without losing key decisions, file paths, errors, or next steps."
+    if !focus.trim().is_empty() { prompt.push(" Focus especially on: ${focus.trim()}") }
+    let req: std.Vec<Message> = [msg_system("You are a concise technical summarizer. Preserve exact filenames, decisions, errors, and open tasks.")]
+    for m in active {
+        if m.role != Role.System { req.push(m.clone()) }
+    }
+    req.push(msg_user(prompt))
+    let resp = Llm.complete(req, "", cfg)?
+    let summary = resp.content.trim()
+    if summary.is_empty() { fail bot_err("Compaction returned an empty summary") }
+    let now_ms = cli_now_ms()
+    let checkpoint = SessionMessage {
+        id: "cmp_${now_ms}_${entries.len() + 1}",
+        session_id: cfg.session_id.clone(),
+        role: Role.User,
+        created_ms: now_ms,
+        provider_id: active_provider_id(cfg),
+        model: cfg.model.clone(),
+        parts: [Part.Compaction(summary)],
+    }
+    append_session_entry(cfg.state_dir, cfg.session_id, checkpoint)?
+    info.updated_ms = now_ms
+    info.message_count = entries.len() + 1
+    info.revert_message_id = ""
+    save_session_info(cfg.state_dir, info)?
+    cli_print("Compacted ${active.len()} messages into a non-destructive checkpoint.\n")?
 }
 
 priv fn cli_login(id: str, state_dir: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BotError } {
@@ -72,10 +176,7 @@ priv fn cli_login(id: str, state_dir: str) -> str needs { std.sys.Env, std.sys.F
         let token_override = std.sys.Env.var("BLOODBOT_CODEX_TOKEN_URL") ?? ""
         let port = std.num.parse_u64(std.sys.Env.var("BLOODBOT_CODEX_PORT") ?? "1455") ?? 1455
         let open_browser = (std.sys.Env.var("BLOODBOT_NO_BROWSER") ?? "") != "1"
-        let clock = std.sys.command("date")
-        std.sys.arg(mut clock, "+%s")
-        let now_ms = (std.num.parse_u64((try { std.sys.Process.run_status(clock)?.stdout.trim() } catch { std.sys.IoError { .. } => "0" })) ?? 0) * 1000
-        let entry = run_codex_oauth_login(state_dir, now_ms, auth_override, token_override, port, open_browser, 120)?
+        let entry = run_codex_oauth_login(state_dir, cli_now_ms(), auth_override, token_override, port, open_browser, 120)?
         return "Connected: openai-codex (${mask_secret(entry.access_token)}). \n"
     }
     if provider.api_key_env.is_empty() { return "${provider.name} does not require an API key.\n" }
@@ -90,10 +191,17 @@ pub fn cli_turn(text: str, cfg: Config)
 pub fn cli_repl(mut cfg: Config, caps: TermCaps)
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, Llm, Ui, Store, Tools }
     fails { std.sys.IoError, std.Malformed } {
-    cli_print(render_header(cli_state(cfg), caps))?
+    let draft_title = ""
+    let initial_label = if cfg.session_id.is_empty() { "new session" } else {
+        match (try { load_session_info(cfg.state_dir, cfg.session_id)? } catch { BotError { .. } => .None }) {
+            .Some(info) => format_session_label(info),
+            .None => cfg.session_id.clone(),
+        }
+    }
+    cli_print(render_header(cli_state(cfg, initial_label), caps))?
     let pending: std.Vec<u8> = []
     let eof = false
-    let counter: u64 = 0
+    let seq: u64 = 0
     let turn_step: u64 = 0
     while true {
         let live_size = cli_term_size()?
@@ -121,7 +229,7 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
                 },
                 .Models(query) => {
                     let items = cli_configured_model_items(cfg)
-                    let is_tty = (try { cli_terminal("test -t 0 </proc/$$PPID/fd/0 && echo 1")? } catch { std.sys.IoError { .. } => "" }) == "1"
+                    let is_tty = (try { cli_is_tty()? } catch { std.sys.IoError { .. } => false })
                     if !is_tty {
                         let name = if find_provider(active_provider_id(cfg)) is .Some(p) { p.name } else { "Custom" }
                         cli_print("$name models (live)\n")?
@@ -131,7 +239,7 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
                             }
                         }
                     } else {
-                        let picked = match cli_prompt("Models · configured providers", query, false, false, items, "No matching models", caps, mut pending, mut eof)? {
+                        let picked = match cli_prompt("Models · configured providers", query, false, false, items, "No matching models", live_caps, mut pending, mut eof)? {
                             .Pick(v) | .Submit(v) => v,
                             _ => "",
                         }
@@ -167,44 +275,136 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
                     if id == active_provider_id(cfg) { cfg.api_key = "" }
                     cli_print("Removed saved credential for $id. Environment variables are unchanged.\n")?
                 },
-                .NewSession => {
-                    let found = false
-                    while !found {
-                        counter = counter + 1
-                        let id = "session-$counter"
-                        let path = std.path.join(std.path.join(cfg.state_dir, "sessions"), "$id.jsonl")
-                        if !std.sys.Fs.exists(path)? && id != cfg.session_id {
-                            cfg.session_id = id
-                            found = true
-                        }
-                    }
-                    cli_print("Session: ${cfg.session_id}\n")?
+                .NewSession(title) | .Clear(title) => {
+                    cfg.session_id = ""
+                    draft_title = title.trim()
+                    let label = if draft_title.is_empty() { "new session" } else { draft_title.clone() }
+                    let is_tty = (try { cli_is_tty()? } catch { std.sys.IoError { .. } => false })
+                    let clear_seq = if is_tty { "\x1b[2J\x1b[H" } else { "" }
+                    cli_print("${clear_seq}${render_header(cli_state(cfg, label), live_caps)}")?
                 },
                 .Session(id) => {
                     if !cli_session_valid(id) { fail bot_err("Invalid session identifier") }
                     cfg.session_id = id.clone()
-                    cli_print("Session: $id\n")?
+                    draft_title = ""
+                    let info = load_session_info(cfg.state_dir, id)?
+                    let label = if info is .Some(s) { format_session_label(s) } else { id.clone() }
+                    cli_print("Session: $label ($id)\n")?
                 },
-                .Sessions => cli_print(cli_sessions(cfg)?)?,
+                .Sessions => {
+                    if cli_sessions_picker(cfg, live_caps, mut pending, mut eof)? is .Some(id) {
+                        cfg.session_id = id.clone()
+                        draft_title = ""
+                        let info = load_session_info(cfg.state_dir, id)?
+                        let label = if info is .Some(s) { format_session_label(s) } else { id.clone() }
+                        cli_print("Resumed: $label ($id)\n")?
+                    }
+                },
+                .Fork(title) => {
+                    if cfg.session_id.is_empty() {
+                        cli_print("Nothing to fork yet. Send a message first.\n")?
+                    } else {
+                        seq = seq + 1
+                        let new_id = make_session_id(cli_now_ms(), seq)
+                        let forked = fork_session(cfg.state_dir, cfg.session_id, new_id, title, cfg.workspace, cli_now_ms())?
+                        cfg.session_id = forked.id.clone()
+                        draft_title = ""
+                        cli_print("Forked: ${format_session_label(forked)} (${forked.id})\n")?
+                    }
+                },
+                .Undo => {
+                    if cfg.session_id.is_empty() {
+                        cli_print("Nothing to undo yet.\n")?
+                    } else {
+                        let entries = load_session_entries(cfg.state_dir, cfg.session_id)?
+                        let info = match load_session_info(cfg.state_dir, cfg.session_id)? {
+                            .Some(s) => s,
+                            .None => new_session_info(cfg.session_id, "", cfg.session_id, cfg.workspace, cli_now_ms()),
+                        }
+                        match find_undo_target(entries, info.revert_message_id) {
+                            .Some(target_id) => {
+                                let preview = ""
+                                for e in entries { if e.id == target_id { preview = make_title_from_prompt(entry_text(e)); break } }
+                                info.revert_message_id = target_id
+                                info.updated_ms = cli_now_ms()
+                                save_session_info(cfg.state_dir, info)?
+                                cli_print("Undid turn: $preview\n")?
+                            },
+                            .None => cli_print("Nothing earlier to undo.\n")?,
+                        }
+                    }
+                },
+                .Redo => {
+                    if cfg.session_id.is_empty() {
+                        cli_print("Nothing to redo.\n")?
+                    } else {
+                        let entries = load_session_entries(cfg.state_dir, cfg.session_id)?
+                        let info = match load_session_info(cfg.state_dir, cfg.session_id)? {
+                            .Some(s) => s,
+                            .None => new_session_info(cfg.session_id, "", cfg.session_id, cfg.workspace, cli_now_ms()),
+                        }
+                        match find_redo_target(entries, info.revert_message_id) {
+                            .Some(target_id) => {
+                                info.revert_message_id = target_id.clone()
+                                info.updated_ms = cli_now_ms()
+                                save_session_info(cfg.state_dir, info)?
+                                if target_id.is_empty() { cli_print("Restored to latest turn.\n")? }
+                                else { cli_print("Redid one turn.\n")? }
+                            },
+                            .None => cli_print("Already at latest turn.\n")?,
+                        }
+                    }
+                },
+                .Title(title) => {
+                    let clean = title.trim()
+                    if clean.is_empty() { fail bot_err("Usage: /title <text>") }
+                    if cfg.session_id.is_empty() {
+                        draft_title = clean
+                        cli_print("Draft title: $draft_title\n")?
+                    } else {
+                        let info = match load_session_info(cfg.state_dir, cfg.session_id)? {
+                            .Some(s) => s,
+                            .None => new_session_info(cfg.session_id, "", clean, cfg.workspace, cli_now_ms()),
+                        }
+                        info.title = clean.clone()
+                        info.updated_ms = cli_now_ms()
+                        save_session_info(cfg.state_dir, info)?
+                        cli_print("Title: $clean\n")?
+                    }
+                },
+                .DeleteSession(id) => {
+                    if id.is_empty() { fail bot_err("Usage: /delete <id>") }
+                    delete_session_files(cfg.state_dir, id)?
+                    if cfg.session_id == id {
+                        cfg.session_id = ""
+                        draft_title = ""
+                    }
+                    cli_print("Deleted session: $id\n")?
+                },
                 .Skills => cli_print("${format_skills_index(list_skills(cfg.state_dir))}\n")?,
                 .SkillLoad(name) => cli_print("${load_skill(cfg.state_dir, name)?}\n")?,
                 .Memory(query) => {
                     let hits = Store.search_memory(query, 10)?
                     cli_print(if hits.is_empty() { "No matching memories.\n" } else { "${std.text.join(hits, "\n")}\n" })?
                 },
-                .Status => cli_print("Provider: ${active_provider_id(cfg)}\nModel: ${cfg.model}\nSession: ${cfg.session_id}\nWorkspace: ${cfg.workspace}\nAuth: ${mask_secret(cfg.api_key)}\n")?,
-                .Compact => cli_print("Context is compacted automatically to 200 messages per turn; saved history is unchanged.\n")?,
-                .Clear => cli_print("\x1b[2J\x1b[H${render_header(cli_state(cfg), caps)}")?,
+                .Status => {
+                    let label = if cfg.session_id.is_empty() { "new session (unsaved draft)" } else { cfg.session_id.clone() }
+                    cli_print("Provider: ${active_provider_id(cfg)}\nModel: ${cfg.model}\nSession: $label\nWorkspace: ${cfg.workspace}\nAuth: ${mask_secret(cfg.api_key)}\n")?
+                },
+                .Compact(focus) => cli_compact_session(cfg, focus)?,
                 .Quit => { cli_print("Goodbye.\n")?; break },
                 .Unknown(cmd) => cli_print("Unknown command $cmd. Try /help.\n")?,
                 .Prompt(text) => {
                     if !text.is_empty() {
+                        let _ = cli_ensure_session_started(mut cfg, text, draft_title, mut seq)?
+                        draft_title = ""
                         let turn_caps = TermCaps { color: caps.color, unicode: caps.unicode, width: cli_term_size()?.cols }
                         cli_print(render_user_block(text, turn_caps))?
                         cli_print(render_waiting_line(turn_step, turn_step, 0, turn_caps))?
                         turn_step = turn_step + 1
                         try {
                             cli_turn(text, cfg)?
+                            let _ = cli_sync_session_after_turn(cfg)?
                             cli_print("\n")?
                         } catch {
                             BotError { message } => {
@@ -217,7 +417,7 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
                 },
             }
         } catch {
-            BotError { message } => cli_print(render_event_commit(Event.Error(message), caps))?,
+            BotError { message } => cli_print(render_event_commit(Event.Error(message), live_caps))?,
             std.sys.IoError { kind, .. } => cli_print("Error: ${std.sys.IoKind.message(kind)}\n")?,
             std.Malformed { .. } => cli_print("Error: Invalid input\n")?,
         }
@@ -293,7 +493,7 @@ priv fn cli_fetch_models(cfg: Config) -> (std.Vec<str>, bool) needs { std.sys.Pr
 priv fn cli_login_wizard(cfg: Config, arg: str, mut pending: std.Vec<u8>, mut eof: bool) -> Config
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process }
     fails { BotError, std.sys.IoError, std.Malformed } {
-    let caps = detect_term_caps(false, std.sys.Env.var("TERM") ?? "", 120)
+    let caps = detect_term_caps(false, std.sys.Env.var("TERM") ?? "", cli_term_size()?.cols)
     let provider_items: std.Vec<PickerItem> = []
     for p in builtin_providers() { provider_items.push(PickerItem { value: p.id.clone(), label: p.id.clone(), detail: p.name.clone() }) }
     provider_items.push(PickerItem { value: "custom", label: "custom", detail: "OpenAI-compatible endpoint" })

@@ -2,44 +2,168 @@ namespace bloodbot;
 
 // Session identifiers are file stems, never paths.
 fn session_path(state_dir: str, session_id: str) -> str fails { BotError } {
-    if session_id.is_empty() || session_id == "." || session_id == ".." ||
-        session_id.contains("/") || session_id.contains("\\") || session_id.contains("\u{0}") {
+    if !is_valid_session_id(session_id) {
         fail bot_err("Invalid session identifier")
     }
     std.path.join(std.path.join(state_dir, "sessions"), "$session_id.jsonl")
 }
 
-fn read_messages(path: str) -> std.Vec<Message> needs { std.sys.Fs } fails { BotError } {
+fn sessions_index_path(state_dir: str) -> str {
+    std.path.join(std.path.join(state_dir, "sessions"), "index.json")
+}
+
+pub fn load_session_index(state_dir: str) -> std.Vec<SessionInfo> needs { std.sys.Fs } fails { BotError } {
+    let path = sessions_index_path(state_dir)
     try {
         if !std.sys.Fs.exists(path)? { return [] }
         let text = std.sys.Fs.read_text(path)?
-        let messages: std.Vec<Message> = []
-        for line in text.lines() {
-            if !line.trim().is_empty() {
-                messages.push(std.json.decode<Message>(line)?)
-            }
-        }
-        messages
+        if text.trim().is_empty() { return [] }
+        std.json.decode<Vec<SessionInfo>>(text)?
     } catch {
-        std.sys.IoError { .. } => fail bot_err("Cannot read session $path"),
-        std.Malformed { .. } => fail bot_err("Session $path is not UTF-8"),
-        std.json.Bad { .. } => fail bot_err("Invalid session JSON in $path"),
+        std.sys.IoError { .. } => fail bot_err("Cannot read session index"),
+        std.Malformed { .. } => fail bot_err("Session index is not UTF-8"),
+        std.json.Bad { .. } => fail bot_err("Invalid session index JSON"),
     }
 }
 
-fn append_session(state_dir: str, session_id: str, msg: Message) needs { std.sys.Fs } fails { BotError } {
+pub fn save_session_index(state_dir: str, sessions: std.Vec<SessionInfo>) needs { std.sys.Fs } fails { BotError } {
+    let dir = std.path.join(state_dir, "sessions")
+    let path = sessions_index_path(state_dir)
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        write_auth_private(path, std.json.encode(sessions))?
+    } catch {
+        std.sys.IoError { .. } => fail bot_err("Cannot write session index"),
+    }
+}
+
+pub fn load_session_info(state_dir: str, session_id: str) -> Option<SessionInfo> needs { std.sys.Fs } fails { BotError } {
+    let list = load_session_index(state_dir)?
+    for info in list {
+        if info.id == session_id { return .Some(info.clone()) }
+    }
+    .None
+}
+
+pub fn save_session_info(state_dir: str, info: SessionInfo) needs { std.sys.Fs } fails { BotError } {
+    let list = load_session_index(state_dir)?
+    let updated = upsert_session_info(list, info)
+    sort_sessions_by_recent(mut updated)
+    save_session_index(state_dir, updated)?
+}
+
+pub fn list_all_sessions(state_dir: str) -> std.Vec<SessionInfo> needs { std.sys.Fs } fails { BotError } {
+    let list = load_session_index(state_dir)?
+    let dir = std.path.join(state_dir, "sessions")
+    let exists = try { std.sys.Fs.exists(dir)? } catch { std.sys.IoError { .. } => false }
+    if exists {
+        let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] }
+        for entry in entries {
+            if entry.kind == std.sys.FileKind.File && entry.name.ends_with(".jsonl") {
+                let id = entry.name[0..entry.name.len() - 6].clone()
+                if !is_valid_session_id(id) { continue }
+                let seen = false
+                for info in list {
+                    if info.id == id { seen = true; break }
+                }
+                if !seen {
+                    let loaded = try { load_session_entries(state_dir, id)? } catch { BotError { .. } => [] }
+                    let info = new_session_info(id.clone(), "", id.clone(), "", 0)
+                    info.message_count = loaded.len()
+                    list.push(info)
+                }
+            }
+        }
+    }
+    sort_sessions_by_recent(mut list)
+    list
+}
+
+pub fn delete_session_files(state_dir: str, session_id: str) needs { std.sys.Fs } fails { BotError } {
+    let path = session_path(state_dir, session_id)?
+    let list = remove_session_info(load_session_index(state_dir)?, session_id)
+    save_session_index(state_dir, list)?
+    try {
+        if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+    } catch {
+        std.sys.IoError { .. } => fail bot_err("Cannot delete session $session_id"),
+    }
+}
+
+pub fn load_session_entries(state_dir: str, session_id: str) -> std.Vec<SessionMessage> needs { std.sys.Fs } fails { BotError } {
+    let path = session_path(state_dir, session_id)?
+    try {
+        if !std.sys.Fs.exists(path)? { return [] }
+        let text = std.sys.Fs.read_text(path)?
+        let out: std.Vec<SessionMessage> = []
+        let idx: u64 = 0
+        for line in text.lines() {
+            if !line.trim().is_empty() {
+                out.push(decode_session_line(session_id, line, idx)?)
+                idx = idx + 1
+            }
+        }
+        out
+    } catch {
+        std.sys.IoError { .. } => fail bot_err("Cannot read session $path"),
+        std.Malformed { .. } => fail bot_err("Session $path is not UTF-8"),
+        BotError { message } => fail BotError { message: "${message} in $path" },
+    }
+}
+
+pub fn append_session_entry(state_dir: str, session_id: str, entry: SessionMessage) needs { std.sys.Fs } fails { BotError } {
     let path = session_path(state_dir, session_id)?
     try {
         std.sys.Fs.make_dir_all(std.path.join(state_dir, "sessions"))?
         let text = if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path)? } else { "" }
         if !text.is_empty() && !text.ends_with("\n") { text.push("\n") }
-        text.push(std.json.encode(msg))
+        text.push(std.json.encode(entry))
         text.push("\n")
         std.sys.write_text(path, text)?
     } catch {
         std.sys.IoError { .. } => fail bot_err("Cannot append session $path"),
         std.Malformed { .. } => fail bot_err("Session $path is not UTF-8"),
     }
+}
+
+pub fn fork_session(state_dir: str, src_id: str, new_id: str, title: str, directory: str, now_ms: u64) -> SessionInfo needs { std.sys.Fs } fails { BotError } {
+    let src_info = load_session_info(state_dir, src_id)?
+    let revert = if src_info is .Some(info) { info.revert_message_id.clone() } else { "" }
+    let entries = fork_entries(load_session_entries(state_dir, src_id)?, new_id, revert)
+    let dest = session_path(state_dir, new_id)?
+    try {
+        std.sys.Fs.make_dir_all(std.path.join(state_dir, "sessions"))?
+        let body = ""
+        for entry in entries {
+            body.push(std.json.encode(entry))
+            body.push("\n")
+        }
+        std.sys.write_text(dest, body)?
+    } catch {
+        std.sys.IoError { .. } => fail bot_err("Cannot fork session $src_id"),
+    }
+    let resolved_title = if !title.trim().is_empty() { title.trim() }
+        else if src_info is .Some(info) { "Fork: ${format_session_label(info)}" }
+        else { "Fork: $src_id" }
+    let created = new_session_info(new_id, src_id, resolved_title, directory, now_ms)
+    created.message_count = entries.len()
+    save_session_info(state_dir, created)?
+    created
+}
+
+fn read_messages(state_dir: str, session_id: str) -> std.Vec<Message> needs { std.sys.Fs } fails { BotError } {
+    let entries = load_session_entries(state_dir, session_id)?
+    let revert_id = match load_session_info(state_dir, session_id)? {
+        .Some(info) => info.revert_message_id,
+        .None => "",
+    }
+    to_llm_messages(entries, revert_id)
+}
+
+fn append_session(state_dir: str, session_id: str, msg: Message) needs { std.sys.Fs } fails { BotError } {
+    let existing = try { load_session_entries(state_dir, session_id)? } catch { BotError { .. } => [] }
+    let msg_id = "msg_${existing.len() + 1}"
+    append_session_entry(state_dir, session_id, entry_from_message(session_id, msg_id, msg, 0))?
 }
 
 fn ascii_lower(text: str) -> str {
@@ -59,9 +183,12 @@ fn search_sessions(state_dir: str, query: str, limit: u64) -> std.Vec<str> needs
         let needle = ascii_lower(query)
         for entry in std.sys.Fs.list(dir)? {
             if entry.kind == std.sys.FileKind.File && entry.name.ends_with(".jsonl") {
-                for msg in read_messages(std.path.join(dir, entry.name))? {
-                    if ascii_lower(msg.content).contains(needle) {
-                        matches.push(msg.content.clone())
+                let id = entry.name[0..entry.name.len() - 6].clone()
+                if !is_valid_session_id(id) { continue }
+                for item in load_session_entries(state_dir, id)? {
+                    let content = entry_text(item)
+                    if ascii_lower(content).contains(needle) {
+                        matches.push(content)
                         if matches.len() == limit { return matches }
                     }
                 }
@@ -80,7 +207,8 @@ pub layer jsonl_store(state_dir: str): Store needs { std.sys.Fs } {
         append_session(state_dir, session_id, msg)?
     }
     fn load_session(session_id: str) -> std.Vec<Message> fails { BotError } {
-        read_messages(session_path(state_dir, session_id)?)?
+        let _ = session_path(state_dir, session_id)?
+        read_messages(state_dir, session_id)?
     }
     fn search_memory(query: str, limit: u64) -> std.Vec<str> fails { BotError } {
         search_sessions(state_dir, query, limit)?

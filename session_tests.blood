@@ -1,0 +1,88 @@
+namespace bloodbot;
+
+test "session titles ages and labels are compact" {
+    assert make_title_from_prompt("") == "Untitled session"
+    assert make_title_from_prompt("\n  Explain OS details  \nmore") == "Explain OS details"
+    let long_title = make_title_from_prompt("Please refactor the entire session storage layer to support OpenCode style parts")
+    assert long_title.ends_with("…")
+    assert visible_width(long_title) <= 48
+    assert format_session_age(1000, 1000) == "just now"
+    assert format_session_age(0, 120000) == "just now"
+    assert format_session_age(0, 1000) == "just now"
+    assert format_session_age(1000, 121000) == "2m ago"
+    assert format_session_age(1000, 7201000) == "2h ago"
+    assert format_session_age(1000, 86401000) == "yesterday"
+    assert format_session_age(1000, 259201000) == "3d ago"
+    let info = new_session_info("ses_1", "ses_0", "My task", "/repo", 1000)
+    assert format_session_label(info) == "My task"
+    info.message_count = 4
+    assert format_session_detail(info, 121000) == "2m ago · 4 msgs · forked"
+    info.revert_message_id = "m2"
+    assert format_session_detail(info, 121000) == "2m ago · 4 msgs · forked · undone"
+}
+
+test "session to_llm_messages honors compaction checkpoints and revert boundary" {
+    let entries: std.Vec<SessionMessage> = [
+        SessionMessage { id: "m1", session_id: "s", role: Role.User, created_ms: 1, provider_id: "", model: "", parts: [Part.Text("old question")] },
+        SessionMessage { id: "m2", session_id: "s", role: Role.Assistant, created_ms: 2, provider_id: "", model: "", parts: [Part.Text("old answer")] },
+        SessionMessage { id: "c1", session_id: "s", role: Role.User, created_ms: 3, provider_id: "", model: "", parts: [Part.Compaction("User asked old question.")] },
+        SessionMessage { id: "m3", session_id: "s", role: Role.User, created_ms: 4, provider_id: "", model: "", parts: [Part.Text("new question")] },
+        SessionMessage { id: "m4", session_id: "s", role: Role.Assistant, created_ms: 5, provider_id: "", model: "", parts: [Part.Text("new answer")] },
+    ]
+    let projected = to_llm_messages(entries, "")
+    assert projected.len() == 3
+    assert projected[0].content.contains("Summary of earlier conversation:")
+    assert projected[1].content == "new question"
+    assert projected[2].content == "new answer"
+    let reverted_to_m3 = to_llm_messages(entries, "m3")
+    assert reverted_to_m3.len() == 1
+    assert reverted_to_m3[0].content.contains("Summary of earlier conversation:")
+    let reverted_to_c1 = to_llm_messages(entries, "c1")
+    assert reverted_to_c1.len() == 2
+    assert reverted_to_c1[0].content.contains("old question")
+    assert reverted_to_c1[1].content == "old answer"
+}
+
+test "session undo redo step cleanly across user turns" {
+    let entries: std.Vec<SessionMessage> = [
+        SessionMessage { id: "u1", session_id: "s", role: Role.User, created_ms: 1, provider_id: "", model: "", parts: [Part.Text("first")] },
+        SessionMessage { id: "a1", session_id: "s", role: Role.Assistant, created_ms: 2, provider_id: "", model: "", parts: [Part.Text("r1")] },
+        SessionMessage { id: "u2", session_id: "s", role: Role.User, created_ms: 3, provider_id: "", model: "", parts: [Part.Text("second")] },
+        SessionMessage { id: "a2", session_id: "s", role: Role.Assistant, created_ms: 4, provider_id: "", model: "", parts: [Part.Text("r2")] },
+    ]
+    assert find_undo_target(entries, "") == .Some("u2")
+    assert find_undo_target(entries, "u2") == .Some("u1")
+    assert find_undo_target(entries, "u1") == .None
+    assert find_redo_target(entries, "") == .None
+    assert find_redo_target(entries, "u1") == .Some("u2")
+    assert find_redo_target(entries, "u2") == .Some("")
+}
+
+test "session fork isolates entries and legacy JSONL decodes transparently" {
+    let legacy = std.json.encode(msg_user("hello"))
+    let decoded = decode_session_line("s1", legacy, 7)?
+    assert decoded.id == "legacy_7"
+    assert decoded.session_id == "s1"
+    assert decoded.role == Role.User
+    assert entry_text(decoded) == "hello"
+    let entries: std.Vec<SessionMessage> = [decoded]
+    let forked = fork_entries(entries, "s2", "")
+    assert forked.len() == 1
+    assert forked[0].session_id == "s2"
+    assert entries[0].session_id == "s1"
+    assert estimate_tokens(entries) > 0
+    assert needs_compaction(entries, 1)
+    assert !needs_compaction(entries, 100)
+}
+
+test "session sorting orders most recently updated first" {
+    let list: std.Vec<SessionInfo> = [
+        new_session_info("a", "", "old", "/", 10),
+        new_session_info("b", "", "newest", "/", 300),
+        new_session_info("c", "", "mid", "/", 150),
+    ]
+    sort_sessions_by_recent(mut list)
+    assert list[0].id == "b"
+    assert list[1].id == "c"
+    assert list[2].id == "a"
+}

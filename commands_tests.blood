@@ -17,15 +17,29 @@ test "commands parse every builtin and alias" {
     assert parse_slash_input("/p openai") == .SetProvider("openai")
     assert parse_slash_input("/login codex") == .Login("codex")
     assert parse_slash_input("/logout openai") == .Logout("openai")
-    assert parse_slash_input("/new") == .NewSession
+    assert parse_slash_input("/new") == .NewSession("")
+    assert parse_slash_input("/new release prep") == .NewSession("release prep")
+    assert parse_slash_input("/reset") == .NewSession("")
+    assert parse_slash_input("/clear") == .Clear("")
+    assert parse_slash_input("/clear bug hunt") == .Clear("bug hunt")
     assert parse_slash_input("/session abc") == .Session("abc")
     assert parse_slash_input("/sessions") == .Sessions
+    assert parse_slash_input("/resume") == .Sessions
+    assert parse_slash_input("/continue") == .Sessions
+    assert parse_slash_input("/fork") == .Fork("")
+    assert parse_slash_input("/fork alt") == .Fork("alt")
+    assert parse_slash_input("/undo") == .Undo
+    assert parse_slash_input("/rewind") == .Undo
+    assert parse_slash_input("/redo") == .Redo
+    assert parse_slash_input("/title New Name") == .Title("New Name")
+    assert parse_slash_input("/delete ses_1") == .DeleteSession("ses_1")
     assert parse_slash_input("/skills") == .Skills
     assert parse_slash_input("/skill review") == .SkillLoad("review")
     assert parse_slash_input("/memory previous work") == .Memory("previous work")
     assert parse_slash_input("/status") == .Status
-    assert parse_slash_input("/compact") == .Compact
-    assert parse_slash_input("/clear") == .Clear
+    assert parse_slash_input("/compact") == .Compact("")
+    assert parse_slash_input("/compact focus on auth") == .Compact("focus on auth")
+    assert parse_slash_input("/summarize") == .Compact("")
     assert parse_slash_input("/quit") == .Quit
     assert parse_slash_input("/q") == .Quit
     assert parse_slash_input("/exit") == .Quit
@@ -62,9 +76,9 @@ test "commands completion matches canonical names and aliases once" {
     assert complete_slash_commands("/HELP").is_empty()
     assert complete_slash_commands("/model ").is_empty()
     let all = complete_slash_commands("/")
-    assert all.len() == 17
+    assert all.len() == 21
     assert all[0].name == "/help"
-    assert all[16].name == "/quit"
+    assert all[20].name == "/quit"
     let models = complete_slash_commands("/m")
     assert models.len() == 3
     assert models[0].name == "/models"
@@ -82,18 +96,20 @@ test "commands completion matches canonical names and aliases once" {
     assert provider[0].name == "/providers"
     assert provider[1].args_hint == "<id> [model]"
     assert complete_slash_commands("/models").len() == 1
+    let clear = complete_slash_commands("/c")
+    assert clear.len() == 2
 }
 
 test "commands help is a complete aligned two column table" {
     let help = format_slash_help()
     let commands = builtin_commands()
-    assert commands.len() == 17
+    assert commands.len() == 21
     assert help.starts_with("  /help (/h)")
     assert help.ends_with("exit bloodbot (/exit also works)\n")
     assert !help.contains("|")
     assert !help.contains("+---")
     let lines = help.trim().lines()
-    assert lines.len() == 17
+    assert lines.len() == 21
     let column: u64 = 0
     let index: u64 = 0
     for command in commands {

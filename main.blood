@@ -105,7 +105,11 @@ pub fn main() {
             }
             if !args.model.is_empty() { cfg.model = args.model.clone() }
             if !args.session.is_empty() { cfg.session_id = args.session.clone() }
-            if !cli_session_valid(cfg.session_id) { fail bot_err("Invalid session identifier") }
+            else if args.prompt.is_empty() && std.sys.Env.var("BLOODBOT_SESSION").is_none() {
+                // Interactive launch starts on a fresh lazy draft (like OpenCode & Claude Code).
+                cfg.session_id = ""
+            }
+            if !cfg.session_id.is_empty() && !cli_session_valid(cfg.session_id) { fail bot_err("Invalid session identifier") }
             cfg = resolve_credential(cfg)?
             let term = std.sys.Env.var("TERM") ?? "dumb"
             let real_cols = cli_term_size()?.cols

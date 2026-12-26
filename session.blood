@@ -1,0 +1,368 @@
+namespace bloodbot;
+
+@derive(std.Eq, std.Json)
+pub struct TokenUsage {
+    input: u64,
+    output: u64,
+    reasoning: u64,
+}
+
+@derive(std.Eq, std.Json)
+pub struct SessionInfo {
+    id: str,
+    parent_id: str,
+    title: str,
+    directory: str,
+    created_ms: u64,
+    updated_ms: u64,
+    revert_message_id: str,
+    message_count: u64,
+    tokens: TokenUsage,
+}
+
+@derive(std.Eq, std.Json)
+pub enum Part {
+    Text(str),
+    Reasoning(str),
+    Tool { id: str, name: str, args_json: str, output: str, ok: bool },
+    Compaction(str),
+}
+
+@derive(std.Eq, std.Json)
+pub struct SessionMessage {
+    id: str,
+    session_id: str,
+    role: Role,
+    created_ms: u64,
+    provider_id: str,
+    model: str,
+    parts: std.Vec<Part>,
+}
+
+pub fn empty_usage() -> TokenUsage {
+    TokenUsage { input: 0, output: 0, reasoning: 0 }
+}
+
+pub fn is_valid_session_id(id: str) -> bool {
+    !id.is_empty() && id != "." && id != ".." && !id.contains("/") &&
+        !id.contains("\\") && !id.contains("\u{0}")
+}
+
+pub fn make_session_id(now_ms: u64, seq: u64) -> str {
+    "ses_${now_ms}_${seq}"
+}
+
+pub fn new_session_info(id: str, parent_id: str, title: str, directory: str, now_ms: u64) -> SessionInfo {
+    SessionInfo {
+        id: id.clone(),
+        parent_id: parent_id.clone(),
+        title: title.trim(),
+        directory: directory.clone(),
+        created_ms: now_ms,
+        updated_ms: now_ms,
+        revert_message_id: "",
+        message_count: 0,
+        tokens: empty_usage(),
+    }
+}
+
+pub fn make_title_from_prompt(prompt: str) -> str {
+    let first = ""
+    for line in prompt.lines() {
+        let trimmed = line.trim()
+        if !trimmed.is_empty() {
+            first = trimmed
+            break
+        }
+    }
+    if first.is_empty() { return "Untitled session" }
+    let clean = tui_inline(first)
+    if visible_width(clean) <= 48 { return clean }
+    "${clamp_cols(clean, 47).trim()}…"
+}
+
+pub fn format_session_age(updated_ms: u64, now_ms: u64) -> str {
+    if updated_ms == 0 || now_ms <= updated_ms { return "just now" }
+    let secs = (now_ms - updated_ms) / 1000
+    if secs < 60 { return "just now" }
+    let mins = secs / 60
+    if mins < 60 { return "${mins}m ago" }
+    let hours = mins / 60
+    if hours < 24 { return "${hours}h ago" }
+    let days = hours / 24
+    if days == 1 { "yesterday" } else { "${days}d ago" }
+}
+
+pub fn format_session_label(info: SessionInfo) -> str {
+    if info.title.trim().is_empty() { info.id.clone() } else { info.title.clone() }
+}
+
+pub fn format_session_detail(info: SessionInfo, now_ms: u64) -> str {
+    let msgs = if info.message_count == 1 { "1 msg" } else { "${info.message_count} msgs" }
+    let detail = "${format_session_age(info.updated_ms, now_ms)} · ${msgs}"
+    if !info.parent_id.is_empty() { detail.push(" · forked") }
+    if !info.revert_message_id.is_empty() { detail.push(" · undone") }
+    detail
+}
+
+pub fn entry_text(entry: SessionMessage) -> str {
+    let out = ""
+    for part in entry.parts {
+        match part {
+            Part.Text(t) => {
+                if !out.is_empty() && !t.is_empty() { out.push("\n") }
+                out.push(t)
+            },
+            Part.Compaction(s) => {
+                if !out.is_empty() && !s.is_empty() { out.push("\n") }
+                out.push(s)
+            },
+            Part.Tool { output, .. } => {
+                if !out.is_empty() && !output.is_empty() { out.push("\n") }
+                out.push(output)
+            },
+            Part.Reasoning(_) => {},
+        }
+    }
+    out
+}
+
+pub fn entry_is_compaction(entry: SessionMessage) -> bool {
+    for part in entry.parts {
+        if part is Part.Compaction(_) { return true }
+    }
+    false
+}
+
+pub fn entry_from_message(session_id: str, msg_id: str, msg: Message, now_ms: u64) -> SessionMessage {
+    let parts: std.Vec<Part> = []
+    if msg.role == Role.Tool {
+        parts.push(Part.Tool { id: msg.tool_call_id.clone(), name: "", args_json: "", output: msg.content.clone(), ok: !msg.content.starts_with("Error:") })
+    } else {
+        if !msg.content.is_empty() { parts.push(Part.Text(msg.content.clone())) }
+        for tc in msg.tool_calls {
+            parts.push(Part.Tool { id: tc.id.clone(), name: tc.name.clone(), args_json: tc.args_json.clone(), output: "", ok: true })
+        }
+    }
+    SessionMessage {
+        id: msg_id.clone(),
+        session_id: session_id.clone(),
+        role: msg.role,
+        created_ms: now_ms,
+        provider_id: "",
+        model: "",
+        parts,
+    }
+}
+
+pub fn message_from_entry(entry: SessionMessage) -> Message {
+    if entry.role == Role.Tool {
+        let call_id = ""
+        let output = ""
+        for part in entry.parts {
+            if part is Part.Tool { id, output: o, .. } {
+                call_id = id
+                output = o
+                break
+            }
+        }
+        return msg_tool(call_id, output)
+    }
+    let content = ""
+    let calls: std.Vec<ToolCall> = []
+    for part in entry.parts {
+        match part {
+            Part.Text(t) => content.push(t),
+            Part.Compaction(summary) => {
+                if !content.is_empty() { content.push("\n") }
+                content.push("Summary of earlier conversation:\n${summary}")
+            },
+            Part.Tool { id, name, args_json, .. } => {
+                if !name.is_empty() {
+                    calls.push(ToolCall { id: id.clone(), name: name.clone(), args_json: args_json.clone() })
+                }
+            },
+            Part.Reasoning(_) => {},
+        }
+    }
+    if calls.is_empty() {
+        Message { role: entry.role, content, tool_call_id: "", tool_calls: [] }
+    } else {
+        msg_assistant_calls(content, calls)
+    }
+}
+
+/// Applies revert cutoff and non-destructive compaction checkpoint filtering.
+pub fn to_llm_messages(entries: std.Vec<SessionMessage>, revert_id: str) -> std.Vec<Message> {
+    let visible_len = entries.len()
+    if !revert_id.is_empty() {
+        let i: u64 = 0
+        while i < entries.len() {
+            if entries[i].id == revert_id {
+                visible_len = i
+                break
+            }
+            i = i + 1
+        }
+    }
+    let start: u64 = 0
+    let j: u64 = 0
+    while j < visible_len {
+        if entry_is_compaction(entries[j]) { start = j }
+        j = j + 1
+    }
+    let out: std.Vec<Message> = []
+    let k = start
+    while k < visible_len {
+        out.push(message_from_entry(entries[k]))
+        k = k + 1
+    }
+    out
+}
+
+pub fn visible_entries(entries: std.Vec<SessionMessage>, revert_id: str) -> std.Vec<SessionMessage> {
+    if revert_id.is_empty() { return entries.clone() }
+    let out: std.Vec<SessionMessage> = []
+    for entry in entries {
+        if entry.id == revert_id { break }
+        out.push(entry.clone())
+    }
+    out
+}
+
+pub fn fork_entries(entries: std.Vec<SessionMessage>, new_session_id: str, revert_id: str) -> std.Vec<SessionMessage> {
+    let out: std.Vec<SessionMessage> = []
+    for entry in visible_entries(entries, revert_id) {
+        let copy = entry.clone()
+        copy.session_id = new_session_id.clone()
+        out.push(move copy)
+    }
+    out
+}
+
+/// Steps revert pointer back to the previous User message.
+pub fn find_undo_target(entries: std.Vec<SessionMessage>, current_revert_id: str) -> Option<str> {
+    let limit = entries.len()
+    if !current_revert_id.is_empty() {
+        let i: u64 = 0
+        while i < entries.len() {
+            if entries[i].id == current_revert_id {
+                limit = i
+                break
+            }
+            i = i + 1
+        }
+    }
+    let found: Option<str> = .None
+    let j: u64 = 0
+    while j < limit {
+        if entries[j].role == Role.User && !entry_is_compaction(entries[j]) {
+            found = .Some(entries[j].id.clone())
+        }
+        j = j + 1
+    }
+    found
+}
+
+/// Steps revert pointer forward to the next User message, or "" (head).
+pub fn find_redo_target(entries: std.Vec<SessionMessage>, current_revert_id: str) -> Option<str> {
+    if current_revert_id.is_empty() { return .None }
+    let idx = entries.len()
+    let i: u64 = 0
+    while i < entries.len() {
+        if entries[i].id == current_revert_id {
+            idx = i
+            break
+        }
+        i = i + 1
+    }
+    if idx >= entries.len() { return .Some("") }
+    let j = idx + 1
+    while j < entries.len() {
+        if entries[j].role == Role.User && !entry_is_compaction(entries[j]) {
+            return .Some(entries[j].id.clone())
+        }
+        j = j + 1
+    }
+    .Some("")
+}
+
+pub fn estimate_tokens(entries: std.Vec<SessionMessage>) -> u64 {
+    let chars: u64 = 0
+    for entry in entries {
+        for part in entry.parts {
+            match part {
+                Part.Text(t) => chars = chars + t.len(),
+                Part.Reasoning(r) => chars = chars + r.len(),
+                Part.Compaction(c) => chars = chars + c.len(),
+                Part.Tool { name, args_json, output, .. } => {
+                    chars = chars + name.len() + args_json.len() + output.len()
+                },
+            }
+        }
+    }
+    (chars + 3) / 4
+}
+
+pub fn needs_compaction(entries: std.Vec<SessionMessage>, budget_tokens: u64) -> bool {
+    budget_tokens > 0 && estimate_tokens(entries) > budget_tokens
+}
+
+pub fn upsert_session_info(sessions: std.Vec<SessionInfo>, info: SessionInfo) -> std.Vec<SessionInfo> {
+    let out: std.Vec<SessionInfo> = []
+    let replaced = false
+    for existing in sessions {
+        if existing.id == info.id {
+            out.push(info.clone())
+            replaced = true
+        } else {
+            out.push(existing.clone())
+        }
+    }
+    if !replaced { out.push(info.clone()) }
+    out
+}
+
+pub fn remove_session_info(sessions: std.Vec<SessionInfo>, session_id: str) -> std.Vec<SessionInfo> {
+    let out: std.Vec<SessionInfo> = []
+    for existing in sessions {
+        if existing.id != session_id { out.push(existing.clone()) }
+    }
+    out
+}
+
+/// Decodes a SessionMessage line, or transparently migrates a legacy Message line.
+pub fn decode_session_line(session_id: str, line: str, fallback_idx: u64) -> SessionMessage fails { BotError } {
+    try {
+        std.json.decode<SessionMessage>(line)?
+    } catch {
+        std.json.Bad { .. } => {
+            try {
+                let legacy = std.json.decode<Message>(line)?
+                entry_from_message(session_id, "legacy_${fallback_idx}", legacy, 0)
+            } catch {
+                std.json.Bad { .. } => fail bot_err("Invalid session JSON"),
+            }
+        },
+    }
+}
+
+pub fn sort_sessions_by_recent(mut sessions: std.Vec<SessionInfo>) {
+    let i: u64 = 0
+    while i < sessions.len() {
+        let best = i
+        let j = i + 1
+        while j < sessions.len() {
+            if sessions[j].updated_ms > sessions[best].updated_ms {
+                best = j
+            }
+            j = j + 1
+        }
+        if best != i {
+            let tmp = sessions[i].clone()
+            sessions[i] = sessions[best].clone()
+            sessions[best] = move tmp
+        }
+        i = i + 1
+    }
+}

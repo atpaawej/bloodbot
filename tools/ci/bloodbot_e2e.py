@@ -103,7 +103,7 @@ def scenario(binary, kind):
             assert (workspace/'shell-proof.txt').read_text()=='verified\n'
             messages=[json.loads(line) for line in (state/'sessions/proof.jsonl').read_text().splitlines()]
             assert [m['role'] for m in messages]==['User','Assistant','Tool','Assistant','Tool','Assistant','Tool','Assistant'], messages
-            assert messages[-1]['content']=='E2E_FINAL_REPLY' and len(requests)==4
+            assert messages[-1]['parts']==[{'Text': {'0': 'E2E_FINAL_REPLY'}}] and len(requests)==4
         elif kind=='error':
             code,out=run(binary,env,'hello'); assert (code!=0 or 'Error:' in out) and '401' in out, out
         elif kind=='codex_responses':
@@ -177,6 +177,71 @@ def scenario(binary, kind):
                         data=os.read(master,65536); raw.extend(data); screen.feed(data)
             try:
                 expect('bloodbot')
+                if kind=='sessions':
+                    def command(text, expected):
+                        raw.clear()
+                        os.write(master, (text+'\n').encode())
+                        expect(expected)
+                        expect('❯')
+                    def index():
+                        path = state/'sessions/index.json'
+                        return json.loads(path.read_text()) if path.exists() else []
+                    def entries(sid):
+                        return (state/'sessions'/f'{sid}.jsonl').read_bytes()
+                    expect('new session'); expect('❯')
+                    assert index()==[], index()
+                    command('session proof first message', 'E2E_FINAL_REPLY')
+                    # /status is a synchronization barrier after the turn is saved.
+                    command('/status', 'Auth:')
+                    saved=index(); assert len(saved)==1, saved
+                    original=saved[0]['id']
+                    assert saved[0]['title']=='session proof first message', saved
+                    original_body=entries(original)
+                    command('/new', 'new session')
+                    assert index()==saved
+                    command('/status', 'new session (unsaved draft)')
+                    command('/sessions', 'Sessions · resume')
+                    assert 'session proof first message' in screen.text(), screen.text()
+                    command('', 'Resumed: session proof first message')
+                    command('/fork', 'Forked:')
+                    saved=index(); assert len(saved)==2, saved
+                    fork=next(s for s in saved if s['id']!=original)
+                    sid=fork['id']; assert fork['parent_id']==original, fork
+                    body=entries(sid)
+                    command('/undo', 'Undid turn:')
+                    undone=next(s for s in index() if s['id']==sid)
+                    assert undone['revert_message_id'], undone
+                    assert entries(sid)==body
+                    command('/redo', 'Restored to latest turn.')
+                    assert next(s for s in index() if s['id']==sid)['revert_message_id']==''
+                    assert entries(sid)==body
+                    command('/title session proof renamed', 'Title: session proof renamed')
+                    assert next(s for s in index() if s['id']==sid)['title']=='session proof renamed'
+                    before=len(requests)
+                    command('/compact preserve proof details', 'non-destructive checkpoint.')
+                    compacted=entries(sid)
+                    assert compacted.startswith(body) and len(compacted.splitlines())==len(body.splitlines())+1
+                    checkpoint=json.loads(compacted.splitlines()[-1])
+                    assert 'Compaction' in json.dumps(checkpoint), checkpoint
+                    assert 'E2E_FINAL_REPLY' in json.dumps(checkpoint), checkpoint
+                    assert len(requests)==before+1 and requests[-1][0]=='/v1/chat/completions'
+                    assert 'preserve proof details' in requests[-1][1]['messages'][-1]['content']
+                    command('/delete '+sid, 'Deleted session: '+sid)
+                    assert [s['id'] for s in index()]==[original]
+                    assert not (state/'sessions'/f'{sid}.jsonl').exists()
+                    assert entries(original)==original_body
+                    command('/status', 'new session (unsaved draft)')
+                    command('/clear', 'new session')
+                    assert len(index())==1
+                    # Pipes use the formatted list rather than the interactive picker.
+                    code,out=run(binary,env,'--no-color',input='/sessions\n/quit\n')
+                    assert code==0 and original in out and 'session proof first message' in out, out
+                    assert 'Sessions · resume' not in out, out
+                    command('/quit', 'Goodbye.')
+                    assert child.wait(timeout=5)==0
+                    assert termios.tcgetattr(slave)==original_attrs
+                    assert not screen.saw_alt_screen
+                    return
                 if kind=='visual_streaming':
                     class SlowStreamHandler(http.server.BaseHTTPRequestHandler):
                         def log_message(self, *args): pass
@@ -412,7 +477,7 @@ def scenario(binary, kind):
                     assert not screen.saw_alt_screen
                     return
                 # Prompt against the isolated endpoint before switching to curated Ollama.
-                for command, expected in [('hello','E2E_FINAL_REPLY'),('/help','show commands'),('/providers','OpenRouter'),('/provider ollama','Provider: ollama'),('/models\n','Model:'),('/model local-proof','Model: local-proof'),('/status','Auth:'),('/new','Session: session-1')]:
+                for command, expected in [('hello','E2E_FINAL_REPLY'),('/help','show commands'),('/providers','OpenRouter'),('/provider ollama','Provider: ollama'),('/models\n','Model:'),('/model local-proof','Model: local-proof'),('/status','Auth:'),('/new','new session')]:
                     raw.clear(); os.write(master,(command+'\n').encode()); expect(expected)
                     if command == 'hello':
                         assert '❯ hello' in screen.text() or '> hello' in screen.text(), screen.text()
@@ -425,7 +490,7 @@ def scenario(binary, kind):
 
 def main():
     parser=argparse.ArgumentParser(); parser.add_argument('--self-test',action='store_true'); parser.add_argument('--binary',default='build/bloodbot'); args=parser.parse_args()
-    tests=[('terminal screen',self_screen),('HTTP stand-in',self_http)] if args.self_test else [(name,lambda name=name:scenario(str(Path(args.binary).resolve()),name)) for name in ('help','tools','error','codex_responses','anthropic_messages','pty','login_wizard','slash_menu','codex_oauth','visual_streaming')]
+    tests=[('terminal screen',self_screen),('HTTP stand-in',self_http)] if args.self_test else [(name,lambda name=name:scenario(str(Path(args.binary).resolve()),name)) for name in ('help','tools','error','codex_responses','anthropic_messages','pty','sessions','login_wizard','slash_menu','codex_oauth','visual_streaming')]
     failures=0
     for name, test in tests:
         try: test(); print('PASS:',name)
