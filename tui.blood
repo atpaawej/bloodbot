@@ -1,0 +1,180 @@
+namespace bloodbot;
+
+@derive(Copy, std.Eq)
+pub struct TermCaps { color: bool, unicode: bool, width: u64 }
+
+// Pure defaults; the terminal adapter may override these from its environment.
+pub fn default_term_caps() -> TermCaps {
+    TermCaps { color: true, unicode: true, width: 80 }
+}
+
+pub struct TuiState {
+    provider_id: str,
+    model: str,
+    session_id: str,
+    workspace_name: str,
+    status: str,
+    busy: bool,
+    spinner_frame: u64,
+}
+
+pub struct TuiFrameGate { last_active: str, active_lines: u64 }
+
+pub fn new_frame_gate() -> TuiFrameGate {
+    TuiFrameGate { last_active: "", active_lines: 0 }
+}
+
+// Occupied cursor rows, including the empty row after a final newline.
+// Active frames must not soft-wrap; render_active_bar enforces that budget.
+pub fn count_lines(s: str) -> u64 {
+    if s.is_empty() { return 0 }
+    let count: u64 = 1
+    for c in s.chars() {
+        if c == 10 { count = count + 1 }
+    }
+    count
+}
+
+// Conservative column budget: UTF-8 bytes upper-bound terminal cells for
+// printable text, including wide CJK/emoji. This is not a wcwidth/grapheme
+// implementation. Clamp plain text BEFORE applying ANSI styling.
+pub fn clamp_cols(s: str, max_cols: u64) -> str {
+    if s.len() <= max_cols { return s.clone() }
+    s[0..s.floor_char_boundary(max_cols)].clone()
+}
+
+pub fn spinner_glyph(frame: u64, unicode: bool) -> str {
+    if unicode {
+        let glyphs = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+        glyphs[frame % 10].clone()
+    } else {
+        let glyphs = ["-", "\\", "|", "/"]
+        glyphs[frame % 4].clone()
+    }
+}
+
+// Cursor is at the end of the last active row, never below the region.
+pub fn render_erase_lines(count: u64) -> str {
+    if count == 0 { return "" }
+    if count == 1 { return "\r\x1b[2K" }
+    let up = count - 1
+    "\r\x1b[${up}A\x1b[J"
+}
+
+priv fn tui_muted(text: str, caps: TermCaps) -> str {
+    if text.is_empty() { return "" }
+    if caps.color { "\x1b[2m${text}\x1b[0m" } else { text.clone() }
+}
+
+// Metadata must stay on one row and cannot emit terminal controls.
+priv fn tui_inline(text: str) -> str {
+    let out = ""
+    let start: u64 = 0
+    let offset: u64 = 0
+    for c in text.chars() {
+        let size: u64 = if c < 128 { 1 } else if c < 2048 { 2 } else if c < 65536 { 3 } else { 4 }
+        if c < 32 || c == 127 {
+            out.push(text[start..offset])
+            out.push(" ")
+            start = offset + size
+        }
+        offset = offset + size
+    }
+    out.push(text[start..text.len()])
+    out
+}
+
+// Reserve the rightmost cell to avoid delayed-wrap surprises.
+priv fn tui_row(text: str, caps: TermCaps) -> str {
+    let budget = if caps.width > 0 { caps.width - 1 } else { 0 }
+    clamp_cols(tui_inline(text), budget)
+}
+
+pub fn render_header(state: TuiState, caps: TermCaps) -> str {
+    let title = tui_row("bloodbot", caps)
+    let workspace = tui_inline(state.workspace_name)
+    let first = tui_row("bloodbot  ${workspace}", caps)
+    let suffix = first[title.len()..first.len()].clone()
+    let sep = if caps.unicode { " · " } else { " / " }
+    let metadata = tui_row("${state.provider_id}${sep}${state.model}${sep}${state.session_id}", caps)
+    let heading = if caps.color && !title.is_empty() { "\x1b[1m${title}\x1b[0m" } else { title.clone() }
+    "${heading}${tui_muted(suffix, caps)}\n${tui_muted(metadata, caps)}\n"
+}
+
+pub fn render_user_commit(text: str, caps: TermCaps) -> str {
+    let prompt = if caps.unicode { "❯" } else { ">" }
+    "\n${prompt} ${text}\n"
+}
+
+// Token is deliberately raw. Use Done for a complete non-streamed reply;
+// after streaming tokens, pass Done("") to terminate without duplicating it.
+// Erase/reset the active region before committing transcript output.
+pub fn render_event_commit(ev: Event, caps: TermCaps) -> str {
+    match ev {
+        Event.Token(text) => text.clone(),
+        Event.ToolStart(name, summary) => {
+            let mark = if caps.unicode { "●" } else { "*" }
+            let line = tui_row("  ${mark} ${name} ${summary}", caps)
+            "${line}\n"
+        },
+        Event.ToolDone(name, ok, summary) => {
+            let mark = if caps.unicode { "⎿" } else { "`-" }
+            let result = if ok { "ok" } else { "err" }
+            let line = tui_row("  ${mark} ${result} ${name}: ${summary}", caps)
+            "${tui_muted(line, caps)}\n"
+        },
+        Event.Done(text) => {
+            if text.is_empty() { "\n" } else { "\n\n${text}\n" }
+        },
+        Event.Error(text) => {
+            let line = "Error: ${tui_inline(text)}"
+            if caps.color { "\n\x1b[31m${line}\x1b[0m\n" } else { "\n${line}\n" }
+        },
+    }
+}
+
+// Each item is a command followed by an optional space-separated description.
+// Rows have a final newline so they can be followed directly by the composer.
+pub fn render_slash_suggestions(items: std.Vec<str>, max_items: u64, caps: TermCaps) -> str {
+    let out = ""
+    let limit = std.num.min(items.len(), max_items)
+    let i: u64 = 0
+    while i < limit {
+        let row = tui_row("  ${items[i]}", caps)
+        let split = try { row.find_from(" ", 2)? } catch { std.NotFound { .. } => row.len() }
+        out.push(row[0..split])
+        out.push(tui_muted(row[split..row.len()].clone(), caps))
+        out.push("\n")
+        i = i + 1
+    }
+    out
+}
+
+pub fn render_active_bar(state: TuiState, suggestions: std.Vec<str>, caps: TermCaps) -> str {
+    let out = ""
+    if state.busy || !state.status.is_empty() {
+        let status = if state.status.is_empty() { "Thinking" } else { state.status.clone() }
+        let line = if state.busy {
+            "${spinner_glyph(state.spinner_frame, caps.unicode)} ${status}"
+        } else {
+            status.clone()
+        }
+        out.push(tui_muted(tui_row(line, caps), caps))
+        out.push("\n")
+    }
+    out.push(render_slash_suggestions(suggestions, 5, caps))
+    let prompt = if caps.unicode { "❯ " } else { "> " }
+    out.push(tui_row(prompt, caps))
+    out
+}
+
+// The caller writes only a nonempty delta. No clocks, sleeps or stdout here.
+// After a transcript commit or external cursor move, reset the gate.
+pub fn next_active_frame(mut gate: TuiFrameGate, rendered: str) -> str {
+    if rendered == gate.last_active { return "" }
+    let delta = render_erase_lines(gate.active_lines)
+    delta.push(rendered)
+    gate.last_active = rendered.clone()
+    gate.active_lines = count_lines(rendered)
+    delta
+}

@@ -1,0 +1,69 @@
+namespace bloodbot;
+
+@derive(std.Eq, std.Show)
+pub struct BotError { message: str }
+
+pub fn bot_err(msg: str) -> BotError { BotError { message: msg.clone() } }
+
+@derive(Copy, std.Eq, std.Json)
+pub enum Role { System, User, Assistant, Tool }
+
+@derive(std.Eq, std.Json)
+pub struct ToolCall { id: str, name: str, args_json: str }
+
+@derive(std.Eq, std.Json)
+pub struct Message {
+    role: Role,
+    content: str,
+    tool_call_id: str,
+    tool_calls: std.Vec<ToolCall>,
+}
+
+pub fn msg_system(content: str) -> Message {
+    Message { role: .System, content: content.clone(), tool_call_id: "", tool_calls: [] }
+}
+pub fn msg_user(content: str) -> Message {
+    Message { role: .User, content: content.clone(), tool_call_id: "", tool_calls: [] }
+}
+pub fn msg_assistant(content: str) -> Message {
+    Message { role: .Assistant, content: content.clone(), tool_call_id: "", tool_calls: [] }
+}
+pub fn msg_assistant_calls(content: str, calls: std.Vec<ToolCall>) -> Message {
+    Message { role: .Assistant, content: content.clone(), tool_call_id: "", tool_calls: calls.clone() }
+}
+pub fn msg_tool(tool_call_id: str, content: str) -> Message {
+    Message { role: .Tool, content: content.clone(), tool_call_id: tool_call_id.clone(), tool_calls: [] }
+}
+
+pub struct LlmResponse { content: str, tool_calls: std.Vec<ToolCall>, finish_reason: str }
+pub struct SkillInfo { name: str, description: str, path: str }
+@derive(std.Eq)
+pub struct Config {
+    base_url: str,
+    api_key: str,
+    model: str,
+    workspace: str,
+    state_dir: str,
+    max_steps: u64,
+    shell_timeout_ms: u64,
+    max_output_bytes: u64,
+    session_id: str,
+}
+pub enum Event {
+    Token(str),
+    ToolStart(str, str),
+    ToolDone(str, bool, str),
+    Done(str),
+    Error(str),
+}
+pub service Llm {
+    fn complete(messages: std.Vec<Message>, tools_json: str, cfg: Config) -> LlmResponse fails { BotError };
+}
+pub service Ui {
+    fn emit(ev: Event);
+}
+pub service Store {
+    fn append_message(session_id: str, msg: Message) fails { BotError };
+    fn load_session(session_id: str) -> std.Vec<Message> fails { BotError };
+    fn search_memory(query: str, limit: u64) -> std.Vec<str> fails { BotError };
+}

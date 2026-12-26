@@ -1,0 +1,106 @@
+namespace bloodbot;
+
+test "LLM endpoint normalizes trailing slashes and existing endpoint" {
+    assert chat_endpoint("https://example.com/v1") == "https://example.com/v1/chat/completions"
+    assert chat_endpoint("https://example.com/v1/") == "https://example.com/v1/chat/completions"
+    assert chat_endpoint("http://127.0.0.1:1234/v1///") == "http://127.0.0.1:1234/v1/chat/completions"
+    assert chat_endpoint("https://example.com/v1/chat/completions") == "https://example.com/v1/chat/completions"
+    assert chat_endpoint("https://example.com/v1/chat/completions/") == "https://example.com/v1/chat/completions"
+    assert role_str(.System) == "system"
+    assert role_str(.User) == "user"
+    assert role_str(.Assistant) == "assistant"
+    assert role_str(.Tool) == "tool"
+}
+
+test "LLM request encodes every role tool metadata and escaped strings" {
+    let text = "\"quoted\"\nback\\slash\t世界"
+    let args = r#"{"path":"a\\b","text":"\"hi\"\n"}"#
+    let messages: std.Vec<Message> = [
+        msg_system(text),
+        msg_user("question"),
+        msg_assistant("answer"),
+        msg_assistant_calls("", [ToolCall { id: "id\"\\\n", name: "read\"file", args_json: args.clone() }]),
+        msg_tool("id\"\\\n", text),
+    ]
+    let tools = r#"[{"type":"function","function":{"name":"read","parameters":{"type":"object"}}}]"#
+    let payload = build_chat_request_json(messages, tools, "model\"\\\n")
+    let bytes = std.bytes.of_str(payload)
+    let root = std.json.Cursor.new(bytes)
+    assert root.field("model")?.as_str()? == "model\"\\\n"
+    let wire = root.field("messages")?
+    assert wire.index(0)?.field("role")?.as_str()? == "system"
+    assert wire.index(0)?.field("content")?.as_str()? == text
+    assert wire.index(1)?.field("role")?.as_str()? == "user"
+    assert wire.index(2)?.field("role")?.as_str()? == "assistant"
+    assert wire.index(2)?.field("content")?.as_str()? == "answer"
+    assert wire.index(2)?.get_field("tool_calls")?.is_none()
+    assert wire.index(0)?.get_field("tool_call_id")?.is_none()
+    let call = wire.index(3)?.field("tool_calls")?.index(0)?
+    assert call.field("id")?.as_str()? == "id\"\\\n"
+    assert call.field("type")?.as_str()? == "function"
+    assert call.field("function")?.field("name")?.as_str()? == "read\"file"
+    assert call.field("function")?.field("arguments")?.as_str()? == args
+    assert wire.index(4)?.field("role")?.as_str()? == "tool"
+    assert wire.index(4)?.field("tool_call_id")?.as_str()? == "id\"\\\n"
+    assert wire.index(4)?.field("content")?.as_str()? == text
+    assert root.field("tools")?.index(0)?.field("type")?.as_str()? == "function"
+}
+
+test "LLM request omits empty tools and supports empty messages" {
+    for tools in ["", " \n\t"] {
+        let bytes = std.bytes.of_str(build_chat_request_json([], tools, "local"))
+        let root = std.json.Cursor.new(bytes)
+        assert root.get_field("tools")?.is_none()
+        assert root.field("messages")?.decode<std.Vec<str>>()?.is_empty()
+    }
+}
+
+test "LLM response parses plain text and ignores provider extensions" {
+    let response = parse_chat_response_json(r#"{"id":"x","choices":[{"message":{"role":"assistant","content":"hello \"world\"\n\\世界"},"finish_reason":"stop"}],"usage":{"total_tokens":5}}"#)?
+    assert response.content == "hello \"world\"\n\\世界"
+    assert response.tool_calls.is_empty()
+    assert response.finish_reason == "stop"
+}
+
+test "LLM response parses multiple tool calls with null content" {
+    let response = parse_chat_response_json(r#"{"choices":[{"message":{"content":null,"tool_calls":[{"id":"one","type":"function","function":{"name":"read","arguments":"{\"path\":\"a\\\\b\"}"}},{"id":"two","type":"function","function":{"name":"shell","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#)?
+    assert response.content == ""
+    assert response.finish_reason == "tool_calls"
+    assert response.tool_calls.len() == 2
+    assert response.tool_calls[0].id == "one"
+    assert response.tool_calls[0].name == "read"
+    assert response.tool_calls[0].args_json == r#"{"path":"a\\b"}"#
+    assert response.tool_calls[1].id == "two"
+    assert response.tool_calls[1].name == "shell"
+    assert response.tool_calls[1].args_json == "{}"
+}
+
+test "LLM response allows omitted content and null optional fields" {
+    let response = parse_chat_response_json(r#"{"error":null,"choices":[{"message":{"tool_calls":null},"finish_reason":null}]}"#)?
+    assert response.content == ""
+    assert response.tool_calls.is_empty()
+    assert response.finish_reason == ""
+}
+
+test "LLM response surfaces provider error message" {
+    let detail = try {
+        parse_chat_response_json(r#"{"error":{"message":"Invalid API key","code":401}}"#)?
+        "unexpected success"
+    } catch { BotError { message } => message }
+    assert detail == "Invalid API key"
+}
+
+test "LLM response rejects malformed JSON and invalid response shapes" {
+    for body in [
+        "", "{broken", r#"{"choices":[]}"#, "null",
+        r#"{"choices":[{"message":{"content":42}}]}"#,
+        r#"{"choices":[{"message":{"tool_calls":[{"id":"a","function":{"name":"x"}}]}}]}"#,
+        r#"{"choices":[{"message":{"tool_calls":{}}}]}"#,
+        r#"{"choices":[{"message":{"content":"ok"}}]} trailing"#,
+        r#"{"choices":[{"message":{"content":"ok"}}]} {}"#,
+    ] {
+        let failed = try { parse_chat_response_json(body)?; false }
+            catch { BotError { .. } => true }
+        assert failed
+    }
+}

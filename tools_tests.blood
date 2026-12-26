@@ -1,0 +1,85 @@
+namespace bloodbot;
+
+test "tools parse skill frontmatter and quoted values" {
+    let skill = parse_skill_md("/skills/review/SKILL.md", "---\nname: 'review'\ndescription: \"Review code: carefully\"\n---\n# Body")
+    assert skill.name == "review"
+    assert skill.description == "Review code: carefully"
+    assert skill.path == "/skills/review/SKILL.md"
+    let escaped = parse_skill_md("x.md", "---\nname: \"a\\\"b\"\ndescription: \"line\\nnext\"\n---\nbody")
+    assert escaped.name == "a\"b"
+    assert escaped.description == "line\nnext"
+}
+
+test "tools skill fallbacks and malformed frontmatter are safe" {
+    let plain = parse_skill_md("notes.md", "\n  First useful line  \nSecond")
+    assert plain.name == "notes"
+    assert plain.description == "First useful line"
+    let empty = parse_skill_md("empty.md", "")
+    assert empty.name == "empty"
+    assert empty.description == ""
+    let missing = parse_skill_md("fallback.md", "---\nname:\ndescription:\n---\n\nBody")
+    assert missing.name == "fallback"
+    assert missing.description == "Body"
+    let unclosed = parse_skill_md("raw.md", "---\nname: ignored")
+    assert unclosed.name == "raw"
+    assert unclosed.description == "---"
+}
+
+test "tools skills index contains one compact line per skill" {
+    assert format_skills_index([]) == ""
+    let skills: std.Vec<SkillInfo> = [
+        SkillInfo { name: "one", description: "First", path: "/one.md" },
+        SkillInfo { name: "two", description: "Second\nline", path: "/two.md" },
+    ]
+    assert format_skills_index(skills) == "- one: First (/one.md)\n- two: Second line (/two.md)"
+}
+
+test "tools truncation preserves UTF8 at every boundary" {
+    assert truncate_output("abc", 3) == "abc"
+    assert truncate_output("", 0) == ""
+    assert truncate_output("abc", 0) == "\n[output truncated]"
+    assert truncate_output("a世界z", 2) == "a\n[output truncated]"
+    assert truncate_output("a世界z", 4) == "a世\n[output truncated]"
+    assert truncate_output("🙂x", 3) == "\n[output truncated]"
+    assert truncate_output("🙂x", 4) == "🙂\n[output truncated]"
+    assert truncate_output("abc", 100) == "abc"
+}
+
+test "tools exact edit replaces first occurrence only including UTF8" {
+    assert apply_exact_edit("one one", "one", "two")? == "two one"
+    assert apply_exact_edit("a世界z", "世界", "🙂")? == "a🙂z"
+    assert apply_exact_edit("abc", "abc", "")? == ""
+    assert apply_exact_edit("a\nb\nc", "\nb\n", "\nx\n")? == "a\nx\nc"
+    let empty = try { apply_exact_edit("abc", "", "x")?; false } catch { BotError { .. } => true }
+    let absent = try { apply_exact_edit("abc", "missing", "x")?; false } catch { BotError { .. } => true }
+    assert empty
+    assert absent
+}
+
+test "tools paths preserve absolute paths and join relative paths" {
+    assert resolve_path("/work", "/else/file") == "/else/file"
+    assert resolve_path("/work", "a.txt") == "/work/a.txt"
+    assert resolve_path("/work/", "sub/file") == "/work/sub/file"
+    assert resolve_path("/work", "../other") == "/work/../other"
+}
+
+@derive(std.Json)
+struct TestToolParameter { r#type: str }
+@derive(std.Json)
+struct TestToolFunction { name: str, description: str, parameters: TestToolParameter }
+@derive(std.Json)
+struct TestToolDefinition { r#type: str, function: TestToolFunction }
+
+test "tools schema is valid JSON with all ten function definitions" {
+    let definitions = std.json.decode<std.Vec<TestToolDefinition>>(tools_schema_json())?
+    assert definitions.len() == 10
+    let names: std.Vec<str> = []
+    for definition in definitions {
+        assert definition.r#type == "function"
+        assert definition.function.parameters.r#type == "object"
+        assert !definition.function.description.is_empty()
+        names.push(definition.function.name.clone())
+    }
+    assert names == ["read_file", "write_file", "edit_file", "list_dir", "search", "run_shell", "skill_list", "skill_load", "skill_save", "memory_search"]
+}
+

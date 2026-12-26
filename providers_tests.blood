@@ -1,0 +1,122 @@
+namespace bloodbot;
+
+test "providers registry contains ten distinct providers with valid defaults" {
+    let providers = builtin_providers()
+    assert providers.len() == 10
+    let ids: std.Vec<str> = []
+    for p in providers {
+        assert !ids.contains(p.id)
+        ids.push(p.id.clone())
+        assert p.models.len() >= 2
+        assert p.models.len() <= 4
+        assert find_model(p, p.default_model).is_some()
+        for model in p.models {
+            assert !model.id.is_empty()
+            assert !model.label.is_empty()
+            assert model.context_window > 0
+        }
+    }
+    assert ids == ["openrouter", "openai", "openai-codex", "anthropic", "google",
+        "deepseek", "groq", "xai", "mistral", "ollama"]
+}
+
+test "providers lookup is exact and ASCII case insensitive" {
+    let .Some(openai) = find_provider("OpEnAi") else { assert false; return }
+    assert openai.id == "openai"
+    assert openai.base_url == "https://api.openai.com/v1"
+    assert openai.api_key_env == "OPENAI_API_KEY"
+    assert openai.wire == WireKind.OpenAiChat
+    assert openai.auth_kind == AuthKind.ApiKey
+    for id in ["", "unknown", "open", " openai", "openai ", "ÖPENAI"] {
+        assert find_provider(id).is_none()
+    }
+    let .Some(codex) = find_provider("OPENAI-CODEX") else { assert false; return }
+    assert codex.base_url == "https://chatgpt.com/backend-api/codex"
+    assert codex.api_key_env == "OPENAI_CODEX_TOKEN"
+    assert codex.wire == WireKind.OpenAiResponses
+    assert codex.auth_kind == AuthKind.OAuth
+    let .Some(anthropic) = find_provider("anthropic") else { assert false; return }
+    assert anthropic.wire == WireKind.Anthropic
+    let .Some(ollama) = find_provider("ollama") else { assert false; return }
+    assert ollama.base_url == "http://127.0.0.1:11434/v1"
+    assert ollama.api_key_env == ""
+    assert ollama.auth_kind == AuthKind.None
+}
+
+test "providers model lookup preserves provider owned case sensitive IDs" {
+    let .Some(p) = find_provider("openai") else { assert false; return }
+    let .Some(model) = find_model(p, "gpt-4o-mini") else { assert false; return }
+    assert model.label == "GPT-4o mini"
+    assert model.context_window == 128000
+    assert model.supports_tools
+    assert find_model(p, "GPT-4O-MINI").is_none()
+    assert find_model(p, "nonexistent").is_none()
+}
+
+test "providers applying defaults or override changes only endpoint and model" {
+    let cfg = default_config()
+    cfg.api_key = "preserved"
+    cfg.workspace = "/workspace"
+    cfg.state_dir = "/state"
+    cfg.session_id = "session-42"
+    cfg.max_steps = 9
+    cfg.shell_timeout_ms = 123
+    cfg.max_output_bytes = 456
+    let expected = cfg.clone()
+    expected.base_url = "https://api.openai.com/v1"
+    expected.model = "gpt-4o-mini"
+    assert apply_provider(cfg, "OPENAI", "")? == expected
+    expected.model = "custom-live-model"
+    assert apply_provider(cfg, "openai", "custom-live-model")? == expected
+    assert cfg.model == "openai/gpt-4o-mini"
+    assert cfg.base_url == "https://openrouter.ai/api/v1"
+    let unknown = try { apply_provider(cfg, "missing", "")?; false }
+        catch { BotError { message } => message == "Unknown provider: missing" }
+    assert unknown
+}
+
+test "providers parses live models in response order and permits metadata" {
+    let body = r#"{"object":"list","data":[{"id":"one","object":"model"},{"id":"vendor/two","owned_by":"vendor"},{"id":"模型"}]}"#
+    assert parse_models_response_json(body)? == ["one", "vendor/two", "模型"]
+    assert parse_models_response_json("{\"data\":[]}")?.is_empty()
+    assert parse_models_response_json(" \n{\"data\":[{\"id\":\"a\\\"b\"}]} \n")? == ["a\"b"]
+}
+
+test "providers rejects malformed JSON and malformed models response shapes" {
+    for body in ["", "{", "null", "[]", "{}", "{\"data\":null}", "{\"data\":{}}",
+        "{\"data\":[{}]}", "{\"data\":[{\"id\":1}]}", "{\"data\":[null]}",
+        "{\"data\":[]} {}", "{\"data\":[]} trailing", "{\"data\":[],\"bad\":}",
+        "{\"data\":[{\"id\":\"x\"}],}"] {
+        let rejected = try { parse_models_response_json(body)?; false }
+            catch { BotError { message } => message.contains("Invalid models response") }
+        assert rejected
+    }
+}
+
+test "providers formatting lists all entries and marks only active endpoint" {
+    let out = format_providers_list("https://api.openai.com/v1/")
+    assert out.starts_with("Providers\n")
+    assert out.contains("● openai")
+    assert !out.contains("● openai-codex")
+    assert out.split("●").len() == 2
+    assert out.contains("openrouter")
+    assert out.contains("http://127.0.0.1:11434/v1")
+    assert !format_providers_list("https://custom.example/v1").contains("●")
+    for p in builtin_providers() {
+        assert out.contains(p.base_url)
+    }
+}
+
+test "providers model formatting aligns columns and shows compact context" {
+    let .Some(openai) = find_provider("openai") else { assert false; return }
+    let out = format_models_list(openai, "gpt-4o-mini")
+    assert out == "OpenAI models\n● gpt-4o-mini  GPT-4o mini  128k\n  gpt-4.1      GPT-4.1      1M\n"
+    assert !format_models_list(openai, "unknown").contains("●")
+    let .Some(anthropic) = find_provider("anthropic") else { assert false; return }
+    assert format_models_list(anthropic, "").contains("200k")
+    let .Some(groq) = find_provider("groq") else { assert false; return }
+    assert format_models_list(groq, "").contains("128k")
+    let empty = openai.clone()
+    empty.models = []
+    assert format_models_list(empty, "") == "OpenAI models\n"
+}

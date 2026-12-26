@@ -1,13 +1,336 @@
-namespace bloodbot
+namespace bloodbot;
 
-pub fn greet() -> str {
-    "hello from bloodbot\n"
+pub layer DirectTools: Tools needs { std.sys.Fs, std.sys.Process, Store } {
+    fn schema() -> str { tools_schema_json() }
+    fn run(name: str, args_json: str, cfg: Config) -> str {
+        execute_tool(name, args_json, cfg)
+    }
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(greet())?
+pub layer InlineTuiUi(caps: TermCaps): Ui needs { std.sys.Stdio } {
+    fn emit(ev: Event) {
+        // run_turn always emits Token(content) before Done(content).
+        let text = match ev {
+            Event.Done(_) => render_event_commit(Event.Done(""), caps),
+            _ => render_event_commit(ev, caps),
+        }
+        try { std.sys.Stdio.write_out(text)? } catch { std.sys.IoError { .. } => {} }
+    }
 }
 
-test "greets" {
-    assert greet() == "hello from bloodbot\n"
+pub struct CliArgs {
+    help: bool, provider: str, model: str, session: str,
+    no_color: bool, prompt: str, error: str,
+}
+
+// args excludes argv[0]; -- ends option parsing.
+pub fn parse_cli_args(args: std.Vec<str>) -> CliArgs {
+    let out = CliArgs {
+        help: false, provider: "", model: "", session: "",
+        no_color: false, prompt: "", error: "",
+    }
+    let prompts: std.Vec<str> = []
+    let i: u64 = 0
+    let positional = false
+    while i < args.len() {
+        let arg = args[i]
+        if positional { prompts.push(arg.clone()) }
+        else if arg == "--" { positional = true }
+        else if arg == "-h" || arg == "--help" { out.help = true }
+        else if arg == "--no-color" { out.no_color = true }
+        else if arg == "--provider" || arg == "-p" || arg == "--model" ||
+            arg == "-m" || arg == "--session" || arg == "-s" {
+            if i + 1 >= args.len() || args[i + 1].starts_with("-") {
+                out.error = "Missing value for $arg"
+                return out
+            }
+            i = i + 1
+            if arg == "--provider" || arg == "-p" { out.provider = args[i].clone() }
+            else if arg == "--model" || arg == "-m" { out.model = args[i].clone() }
+            else { out.session = args[i].clone() }
+        } else if arg.starts_with("-") {
+            out.error = "Unknown option: $arg"
+            return out
+        } else { prompts.push(arg.clone()) }
+        i = i + 1
+    }
+    out.prompt = std.text.join(prompts, " ")
+    out
+}
+
+pub fn detect_term_caps(no_color: bool, term: str, cols: u64) -> TermCaps {
+    let dumb = term.is_empty() || term == "dumb"
+    TermCaps { color: !no_color && !dumb, unicode: !dumb,
+        width: if cols == 0 { 80 } else { cols } }
+}
+
+pub fn active_provider_id(cfg: Config) -> str {
+    let base = cfg.base_url.clone()
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    for provider in builtin_providers() {
+        if provider.base_url == base { return provider.id.clone() }
+    }
+    "custom"
+}
+
+pub fn resolve_credential(cfg: Config) -> Config
+    needs { std.sys.Fs, std.sys.Env } fails { BotError } {
+    let next = cfg.clone()
+    if !next.api_key.is_empty() { return next }
+    let id = active_provider_id(cfg)
+    if find_auth_entry(load_auth_entries(cfg.state_dir)?, id) is .Some(entry) {
+        next.api_key = entry.access_token.clone()
+    }
+    if next.api_key.is_empty() {
+        if find_provider(id) is .Some(provider) {
+            if !provider.api_key_env.is_empty() {
+                next.api_key = std.sys.Env.var(provider.api_key_env) ?? ""
+            }
+        }
+    }
+    next
+}
+
+fn cli_print(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(text)?
+}
+
+fn cli_state(cfg: Config) -> TuiState {
+    TuiState { provider_id: active_provider_id(cfg), model: cfg.model.clone(),
+        session_id: cfg.session_id.clone(), workspace_name: cfg.workspace.clone(),
+        status: "", busy: false, spinner_frame: 0 }
+}
+
+// read_in may return many lines at once. Preserve the unconsumed suffix and
+// accept a final unterminated line at EOF rather than losing it.
+fn cli_read_line(mut pending: std.Vec<u8>, mut eof: bool) -> Option<str>
+    needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    while true {
+        let end: u64 = 0
+        while end < pending.len() {
+            if pending[end] == 10 {
+                let line = std.text.from_utf8(pending.slice(0, end))?
+                pending = pending.slice(end + 1, pending.len())
+                return .Some(line)
+            }
+            end = end + 1
+        }
+        if eof {
+            if pending.is_empty() { return .None }
+            let line = std.text.from_utf8(pending)?
+            pending.clear()
+            return .Some(line)
+        }
+        let bytes = std.bytes.Bytes.new()
+        if std.sys.Stdio.read_in(mut bytes)? == 0 { eof = true }
+        // Retain bytes across reads so a UTF-8 scalar split by read_in is valid.
+        else {
+            for byte in bytes.view_of() { pending.push(byte) }
+        }
+    }
+    .None
+}
+
+fn cli_session_valid(id: str) -> bool {
+    !id.is_empty() && id != "." && id != ".." && !id.contains("/") &&
+        !id.contains("\\") && !id.contains("\u{0}")
+}
+
+fn cli_sessions(cfg: Config) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.join(cfg.state_dir, "sessions")
+    if !std.sys.Fs.exists(dir)? { return "No saved sessions.\n" }
+    let names: std.Vec<str> = []
+    for entry in std.sys.Fs.list(dir)? {
+        if entry.kind == std.sys.FileKind.File && entry.name.ends_with(".jsonl") {
+            names.push(entry.name[0..entry.name.len() - 6].clone())
+        }
+    }
+    names.sort()
+    if names.is_empty() { "No saved sessions.\n" } else { "${std.text.join(names, "\n")}\n" }
+}
+
+fn cli_login(id: str, state_dir: str) -> str needs { std.sys.Env } fails { BotError } {
+    let .Some(provider) = find_provider(id) else { fail bot_err("Unknown provider: $id") }
+    if provider.id == "openai-codex" {
+        let state = std.sys.Env.var("BLOODBOT_OAUTH_STATE") ?? "YOUR_RANDOM_STATE"
+        let challenge = std.sys.Env.var("BLOODBOT_OAUTH_CHALLENGE") ?? "YOUR_S256_PKCE_CHALLENGE"
+        return "Codex OAuth authorize URL:\n${build_codex_authorize_url(state, challenge)}\nReplace any YOUR_* placeholders before opening this URL. Use a fresh random state and S256 PKCE challenge (BLOODBOT_OAUTH_STATE / BLOODBOT_OAUTH_CHALLENGE); keep the matching verifier private.\nThis CLI does not run a callback listener or exchange authorization codes. Complete authorization with a compatible OAuth client, then set OPENAI_CODEX_TOKEN or save an OAuth AuthEntry in ${auth_path(state_dir)}.\nCodex Responses transport is not implemented; selecting Codex does not enable chat requests.\n"
+    }
+    if provider.api_key_env.is_empty() { return "${provider.name} does not require an API key.\n" }
+    "Set BLOODBOT_API_KEY or ${provider.api_key_env} before starting bloodbot.\nSaved provider keys in auth.json can also be created with set_api_key_credential; do not paste keys as prompts.\n"
+}
+
+fn cli_turn(text: str, cfg: Config)
+    needs { std.sys.Fs, Llm, Ui, Store, Tools } fails { BotError } {
+    if find_provider(active_provider_id(cfg)) is .Some(provider) {
+        if provider.wire != WireKind.OpenAiChat {
+            fail bot_err("Provider ${provider.id} requires a transport not implemented by this CLI; choose an OpenAI-compatible provider")
+        }
+    }
+    let _ = run_turn(text, cfg, format_skills_index(list_skills(cfg.state_dir)))?
+}
+
+fn cli_repl(mut cfg: Config, caps: TermCaps)
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, Llm, Ui, Store, Tools }
+    fails { std.sys.IoError, std.Malformed } {
+    cli_print(render_header(cli_state(cfg), caps))?
+    let pending: std.Vec<u8> = []
+    let eof = false
+    let counter: u64 = 0
+    while true {
+        cli_print(render_active_bar(cli_state(cfg), [], caps))?
+        let .Some(line) = cli_read_line(mut pending, mut eof)? else {
+            cli_print("\nGoodbye.\n")?
+            break
+        }
+        try {
+            match parse_slash_input(line) {
+                .Help => cli_print(format_slash_help())?,
+                .Providers => cli_print(format_providers_list(cfg.base_url))?,
+                .SetProvider(arg) => {
+                    let parts: std.Vec<str> = []
+                    for part in arg.replace("\t", " ").split(" ") {
+                        if !part.is_empty() { parts.push(part.clone()) }
+                    }
+                    if parts.is_empty() || parts.len() > 2 { fail bot_err("Usage: /provider <id> [model]") }
+                    let model = if parts.len() == 2 { parts[1].clone() } else { "" }
+                    let next = apply_provider(cfg, parts[0], model)?
+                    // Never leak the previous provider's resolved key to a new host.
+                    next.api_key = std.sys.Env.var("BLOODBOT_API_KEY") ?? ""
+                    cfg = resolve_credential(next)?
+                    cli_print("Provider: ${active_provider_id(cfg)} / ${cfg.model}\n")?
+                },
+                .Models(query) => {
+                    let .Some(provider) = find_provider(active_provider_id(cfg)) else {
+                        fail bot_err("No curated model catalog for custom endpoint")
+                    }
+                    if !query.is_empty() {
+                        let filtered: std.Vec<ModelSpec> = []
+                        for model in provider.models {
+                            if model.id.contains(query) || model.label.contains(query) { filtered.push(model.clone()) }
+                        }
+                        provider.models = filtered
+                    }
+                    cli_print(format_models_list(provider, cfg.model))?
+                },
+                .SetModel(model) => {
+                    if model.is_empty() { fail bot_err("Usage: /model <id>") }
+                    cfg.model = model.clone()
+                    cli_print("Model: ${cfg.model}\n")?
+                },
+                .Login(id) => cli_print(cli_login(id, cfg.state_dir)?)?,
+                .Logout(id) => {
+                    if id.is_empty() { fail bot_err("Usage: /logout <provider>") }
+                    remove_credential(cfg.state_dir, id)?
+                    if id == active_provider_id(cfg) { cfg.api_key = "" }
+                    cli_print("Removed saved credential for $id. Environment variables are unchanged.\n")?
+                },
+                .NewSession => {
+                    let found = false
+                    while !found {
+                        counter = counter + 1
+                        let id = "session-$counter"
+                        let path = std.path.join(std.path.join(cfg.state_dir, "sessions"), "$id.jsonl")
+                        if !std.sys.Fs.exists(path)? && id != cfg.session_id {
+                            cfg.session_id = id
+                            found = true
+                        }
+                    }
+                    cli_print("Session: ${cfg.session_id}\n")?
+                },
+                .Session(id) => {
+                    if !cli_session_valid(id) { fail bot_err("Invalid session identifier") }
+                    cfg.session_id = id.clone()
+                    cli_print("Session: $id\n")?
+                },
+                .Sessions => cli_print(cli_sessions(cfg)?)?,
+                .Skills => cli_print("${format_skills_index(list_skills(cfg.state_dir))}\n")?,
+                .SkillLoad(name) => cli_print("${load_skill(cfg.state_dir, name)?}\n")?,
+                .Memory(query) => {
+                    let hits = Store.search_memory(query, 10)?
+                    cli_print(if hits.is_empty() { "No matching memories.\n" } else { "${std.text.join(hits, "\n")}\n" })?
+                },
+                .Status => cli_print("Provider: ${active_provider_id(cfg)}\nModel: ${cfg.model}\nSession: ${cfg.session_id}\nWorkspace: ${cfg.workspace}\nAuth: ${mask_secret(cfg.api_key)}\n")?,
+                .Compact => cli_print("Context is compacted automatically to 200 messages per turn; saved history is unchanged.\n")?,
+                .Clear => cli_print("\x1b[2J\x1b[H${render_header(cli_state(cfg), caps)}")?,
+                .Quit => { cli_print("Goodbye.\n")?; break },
+                .Unknown(cmd) => cli_print("Unknown command $cmd. Try /help.\n")?,
+                .Prompt(text) => {
+                    if !text.is_empty() { cli_turn(text, cfg)? }
+                },
+            }
+        } catch {
+            BotError { message } => cli_print(render_event_commit(Event.Error(message), caps))?,
+            std.sys.IoError { kind, .. } => cli_print("Error: ${std.sys.IoKind.message(kind)}\n")?,
+        }
+    }
+}
+
+pub fn main() {
+    provide { std.sys.Host } {
+        try {
+            let argv = std.os.args()
+            let args = parse_cli_args(if argv.is_empty() { [] } else { argv.slice(1, argv.len()) })
+            if args.help {
+                cli_print("Usage: bloodbot [--provider ID] [--model ID] [--session ID] [--no-color] [--] [PROMPT...]\nAliases: -p, -m, -s, -h / --help\nNo prompt starts the inline scrollback REPL.\n\n${format_slash_help()}")?
+                return
+            }
+            if !args.error.is_empty() { fail bot_err("${args.error}. Use --help.") }
+            let cfg = load_config()
+            if !args.provider.is_empty() {
+                cfg = apply_provider(cfg, args.provider, "")?
+                cfg.api_key = std.sys.Env.var("BLOODBOT_API_KEY") ?? ""
+            }
+            if !args.model.is_empty() { cfg.model = args.model.clone() }
+            if !args.session.is_empty() { cfg.session_id = args.session.clone() }
+            if !cli_session_valid(cfg.session_id) { fail bot_err("Invalid session identifier") }
+            cfg = resolve_credential(cfg)?
+            let term = std.sys.Env.var("TERM") ?? "dumb"
+            let cols = std.num.parse_u64(std.sys.Env.var("COLUMNS") ?? "80") ?? 80
+            let caps = detect_term_caps(args.no_color || std.sys.Env.var("NO_COLOR").is_some(), term, cols)
+            let state_dir = cfg.state_dir.clone()
+            provide { jsonl_store(state_dir), OpenAiCurlLlm, DirectTools, InlineTuiUi(caps) } {
+                if args.prompt.is_empty() { cli_repl(mut cfg, caps)? }
+                else { cli_turn(args.prompt, cfg)? }
+            }
+        } catch {
+            BotError { message } => std.sys.Stdio.eprintln("Error: $message"),
+            std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("Error: ${std.sys.IoKind.message(kind)}"),
+            std.Malformed { .. } => std.sys.Stdio.eprintln("Error: stdin is not valid UTF-8"),
+        }
+    }
+}
+
+test "CLI options and positional prompt" {
+    let args = parse_cli_args(["-p", "ollama", "--model", "local", "-s", "demo", "--no-color", "hello", "world"])
+    assert args.provider == "ollama"
+    assert args.model == "local"
+    assert args.session == "demo"
+    assert args.no_color
+    assert args.prompt == "hello world"
+    assert args.error == ""
+}
+
+test "CLI interactive help missing values and literal options" {
+    assert parse_cli_args([]).prompt == ""
+    assert parse_cli_args(["--help"]).help
+    assert parse_cli_args(["-h"]).help
+    assert parse_cli_args(["--model"]).error == "Missing value for --model"
+    assert parse_cli_args(["-p", "--help"]).error == "Missing value for -p"
+    assert parse_cli_args(["--wat"]).error == "Unknown option: --wat"
+    assert parse_cli_args(["--", "--help", "-x"]).prompt == "--help -x"
+}
+
+test "terminal capabilities honor plain terminals and explicit widths" {
+    assert detect_term_caps(false, "xterm-256color", 120) == TermCaps { color: true, unicode: true, width: 120 }
+    assert detect_term_caps(true, "xterm", 0) == TermCaps { color: false, unicode: true, width: 80 }
+    assert detect_term_caps(false, "dumb", 1) == TermCaps { color: false, unicode: false, width: 1 }
+    assert !detect_term_caps(false, "", 80).color
+}
+
+test "session identifiers cannot escape the state directory" {
+    assert cli_session_valid("session-1")
+    assert !cli_session_valid("../other")
+    assert !cli_session_valid("")
+    assert !cli_session_valid("..")
 }

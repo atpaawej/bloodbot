@@ -1,0 +1,43 @@
+namespace bloodbot;
+
+pub fn default_config() -> Config {
+    Config {
+        base_url: "https://openrouter.ai/api/v1",
+        api_key: "",
+        model: "openai/gpt-4o-mini",
+        workspace: ".",
+        state_dir: ".bloodbot",
+        max_steps: 20,
+        shell_timeout_ms: 60000,
+        max_output_bytes: 32768,
+        session_id: "default",
+    }
+}
+
+fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
+    std.sys.Env.var(name) ?? fallback.clone()
+}
+
+fn env_u64(name: str, fallback: u64) -> u64 needs { std.sys.Env } {
+    if std.sys.Env.var(name) is .Some(value) {
+        std.num.parse_u64(value) ?? fallback
+    } else { fallback }
+}
+
+pub fn load_config() -> Config needs { std.sys.Env } {
+    let defaults = default_config()
+    let state_dir = if std.sys.Env.var("HOME") is .Some(home) {
+        if home.is_empty() { ".bloodbot" } else { std.path.join(home, ".bloodbot") }
+    } else { ".bloodbot" }
+    Config {
+        base_url: env_or("BLOODBOT_BASE_URL", env_or("OPENAI_BASE_URL", defaults.base_url)),
+        api_key: env_or("BLOODBOT_API_KEY", env_or("OPENAI_API_KEY", defaults.api_key)),
+        model: env_or("BLOODBOT_MODEL", defaults.model),
+        workspace: env_or("BLOODBOT_WORKSPACE", defaults.workspace),
+        state_dir: env_or("BLOODBOT_STATE_DIR", state_dir),
+        max_steps: env_u64("BLOODBOT_MAX_STEPS", defaults.max_steps),
+        shell_timeout_ms: env_u64("BLOODBOT_SHELL_TIMEOUT_MS", defaults.shell_timeout_ms),
+        max_output_bytes: env_u64("BLOODBOT_MAX_OUTPUT_BYTES", defaults.max_output_bytes),
+        session_id: env_or("BLOODBOT_SESSION", defaults.session_id),
+    }
+}

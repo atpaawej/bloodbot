@@ -1,0 +1,127 @@
+namespace bloodbot;
+
+fn auth_test_entry(provider: str, token: str) -> AuthEntry {
+    AuthEntry {
+        provider_id: provider.clone(), kind: "oauth", access_token: token.clone(),
+        refresh_token: "refresh", expires_at_ms: 400000, account_id: "account",
+    }
+}
+
+test "auth masks secrets without exposing short credentials or splitting Unicode" {
+    assert mask_secret("") == "(empty)"
+    assert mask_secret("abc") == "****"
+    assert mask_secret("12345678") == "****"
+    assert mask_secret("123456789") == "1234...6789"
+    assert mask_secret("abcd-secret-wxyz") == "abcd...wxyz"
+    assert mask_secret("你好世界一二三四五") == "你好世界...二三四五"
+}
+
+test "auth refresh buffer is inclusive and handles expired unknown and maximum timestamps" {
+    let entry = auth_test_entry("codex", "token")
+    assert !token_needs_refresh(entry, 99999)
+    assert token_needs_refresh(entry, 100000)
+    assert token_needs_refresh(entry, 400001)
+    entry.expires_at_ms = 0
+    assert !token_needs_refresh(entry, 500000)
+    entry.expires_at_ms = 1
+    entry.kind = "api_key"
+    assert !token_needs_refresh(entry, 500000)
+    entry.kind = "oauth"
+    entry.expires_at_ms = 18446744073709551615
+    assert token_needs_refresh(entry, 18446744073709551614)
+    assert !token_needs_refresh(entry, 0)
+}
+
+test "auth URL encoding preserves only RFC3986 unreserved bytes" {
+    assert url_encode_component("") == ""
+    assert url_encode_component("AZaz09-._~") == "AZaz09-._~"
+    assert url_encode_component(" +/&=?#%:\n") == "%20%2B%2F%26%3D%3F%23%25%3A%0A"
+    assert url_encode_component("你好") == "%E4%BD%A0%E5%A5%BD"
+}
+
+test "auth authorize URL includes Codex endpoints PKCE scopes and encoded state" {
+    assert codex_client_id() == "app_EMoamEEZ73f0CkXaXp7hrann"
+    assert codex_auth_url() == "https://auth.openai.com/oauth/authorize"
+    assert codex_token_url() == "https://auth.openai.com/oauth/token"
+    assert codex_redirect_uri() == "http://localhost:1455/auth/callback"
+    let url = build_codex_authorize_url("a&b", "c+d")
+    assert url.starts_with("https://auth.openai.com/oauth/authorize?response_type=code&")
+    assert url.contains("client_id=app_EMoamEEZ73f0CkXaXp7hrann")
+    assert url.contains("redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback")
+    assert url.contains("scope=openid%20profile%20email%20offline_access")
+    assert url.contains("code_challenge=c%2Bd&code_challenge_method=S256")
+    assert url.contains("&state=a%26b&")
+}
+
+test "auth token form bodies encode authorization codes verifiers and refresh tokens" {
+    assert build_codex_token_exchange_body("code &=+", "verifier/?") ==
+        "grant_type=authorization_code&client_id=app_EMoamEEZ73f0CkXaXp7hrann&code=code%20%26%3D%2B&code_verifier=verifier%2F%3F&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback"
+    assert build_codex_refresh_body("refresh &=+") ==
+        "grant_type=refresh_token&client_id=app_EMoamEEZ73f0CkXaXp7hrann&refresh_token=refresh%20%26%3D%2B"
+}
+
+test "auth parses OAuth token response and optional fields" {
+    let entry = parse_oauth_token_json("codex",
+        r#"{"access_token":"access","refresh_token":"refresh","expires_in":3600,"account_id":"acct"}"#, 1234)?
+    assert entry.provider_id == "codex"
+    assert entry.kind == "oauth"
+    assert entry.access_token == "access"
+    assert entry.refresh_token == "refresh"
+    assert entry.expires_at_ms == 3601234
+    assert entry.account_id == "acct"
+    let minimal = parse_oauth_token_json("other", r#"{"access_token":"token"}"#, 1234)?
+    assert minimal.refresh_token == ""
+    assert minimal.account_id == ""
+    assert minimal.expires_at_ms == 0
+    assert parse_oauth_token_json("codex", r#"{"access_token":"a","expires_in":0}"#, 1234)?.expires_at_ms == 1234
+    assert std.json.decode<AuthEntry>(std.json.encode(entry))? == entry
+}
+
+test "auth surfaces OAuth provider error description before error code" {
+    let description = try {
+        parse_oauth_token_json("codex", r#"{"error":"invalid_grant","error_description":"Sign in again"}"#, 0)?
+        ""
+    } catch { BotError { message } => message }
+    assert description == "Sign in again"
+    let code = try {
+        parse_oauth_token_json("codex", r#"{"error":"invalid_grant"}"#, 0)?
+        ""
+    } catch { BotError { message } => message }
+    assert code == "invalid_grant"
+}
+
+test "auth rejects malformed missing empty wrong type and overflowing OAuth responses" {
+    for body in ["{broken", "{}", "[]", "null", r#"{"access_token":""}"#,
+        r#"{"access_token":1}"#, r#"{"access_token":"a","expires_in":-1}"#,
+        r#"{"access_token":"a","expires_in":1.5}"#,
+        r#"{"access_token":"a","expires_in":"3600"}"#,
+        r#"{"access_token":"a","refresh_token":7}"#,
+        r#"{"access_token":"a"} {}"#,
+        r#"{"access_token":"a","expires_in":18446744073709551615}"#] {
+        let rejected = try { parse_oauth_token_json("codex", body, 1)?; false }
+            catch { BotError { .. } => true }
+        assert rejected
+    }
+    let overflow = try {
+        parse_oauth_token_json("codex", r#"{"access_token":"a","expires_in":1}"#, 18446744073709551615)?
+        false
+    } catch { BotError { message } => message == "OAuth token expiry is out of range" }
+    assert overflow
+}
+
+test "auth upsert find and remove preserve unrelated credentials and remove duplicates" {
+    let first = auth_test_entry("codex", "old")
+    let other = auth_test_entry("other", "other-token")
+    let updated = auth_test_entry("codex", "new")
+    let entries = upsert_auth_entry([], first)
+    assert entries == [first.clone()]
+    assert find_auth_entry(entries, "missing").is_none()
+    assert find_auth_entry(entries, "codex") == .Some(first.clone())
+    let replaced = upsert_auth_entry([first.clone(), other.clone(), first.clone()], updated)
+    assert replaced == [updated.clone(), other.clone()]
+    assert find_auth_entry(replaced, "codex") == .Some(updated.clone())
+    assert upsert_auth_entry([other.clone()], updated) == [other.clone(), updated.clone()]
+    assert remove_auth_entry([first.clone(), other.clone(), first.clone()], "codex") == [other.clone()]
+    assert remove_auth_entry([first.clone(), other.clone()], "absent") == [first.clone(), other.clone()]
+    assert remove_auth_entry([], "codex").is_empty()
+}

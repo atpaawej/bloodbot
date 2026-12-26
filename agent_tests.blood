@@ -1,0 +1,177 @@
+namespace bloodbot;
+
+// Stateless protocol fakes keep the entire call graph executable on the VM.
+// The second LLM response is reachable only after both correlated tool results.
+layer agent_protocol: Llm, Ui, Store, Tools {
+    fn load_session(session_id: str) -> std.Vec<Message> fails { BotError } {
+        let mode = session_id
+        if mode == "load" { fail bot_err("load failed") }
+        if mode == "history" {
+            [msg_system("stale"), msg_user("before"), msg_assistant("prior")]
+        } else { [] }
+    }
+    fn append_message(session_id: str, msg: Message) fails { BotError } {
+        let mode = session_id
+        if mode == "append" { fail bot_err("append failed") }
+        match msg.role {
+            .User => assert msg == msg_user("question"),
+            .Assistant => {
+                if msg.tool_calls.is_empty() {
+                    assert msg.content == if mode == "empty" { "" } else { "answer" }
+                } else {
+                    assert msg == msg_assistant_calls("checking", agent_calls())
+                }
+            },
+            .Tool => {
+                assert msg == msg_tool("a", "result:read") ||
+                    msg == msg_tool("b", "Error: unavailable")
+            },
+            .System => assert false,
+        }
+    }
+    fn search_memory(query: str, limit: u64) -> std.Vec<str> {
+        assert false
+        []
+    }
+    fn schema() -> str { "test-schema" }
+    fn run(name: str, args_json: str, cfg: Config) -> str {
+        assert args_json == "{}"
+        assert cfg.workspace == "/work"
+        assert name == "read" || name == "bad"
+        if name == "read" { "result:read" } else { "Error: unavailable" }
+    }
+    fn complete(messages: std.Vec<Message>, tools_json: str, cfg: Config) -> LlmResponse fails { BotError } {
+        let mode = cfg.session_id
+        assert mode != "zero"
+        assert tools_json == "test-schema"
+        assert cfg.workspace == "/work"
+        assert messages[0] == msg_system(build_system_prompt(cfg, "skill-index"))
+        if mode == "llm" { fail bot_err("llm failed") }
+        if mode == "history" {
+            assert messages == [
+                msg_system(build_system_prompt(cfg, "skill-index")),
+                msg_user("before"), msg_assistant("prior"), msg_user("question"),
+            ]
+        } else if messages.len() == 2 {
+            assert messages[1] == msg_user("question")
+            if mode == "tools" || mode == "limit" {
+                return LlmResponse { content: "checking", tool_calls: agent_calls(), finish_reason: "tool_calls" }
+            }
+        } else {
+            assert mode == "tools"
+            assert messages == [
+                msg_system(build_system_prompt(cfg, "skill-index")), msg_user("question"),
+                msg_assistant_calls("checking", agent_calls()),
+                msg_tool("a", "result:read"), msg_tool("b", "Error: unavailable"),
+            ]
+        }
+        LlmResponse { content: if mode == "empty" { "" } else { "answer" }, tool_calls: [], finish_reason: "stop" }
+    }
+    fn emit(ev: Event) {
+        match ev {
+            .Token(content) => {
+                assert content == "answer"
+            },
+            .Done(content) => {
+                assert content == "" || content == "answer"
+            },
+            .Error(content) => {
+                assert content == "max steps reached"
+            },
+            .ToolStart(name, args) => {
+                assert name == "read" || name == "bad"
+                assert args == "{}"
+            },
+            .ToolDone(name, ok, out) => {
+                if name == "read" {
+                    assert ok
+                    assert out == "result:read"
+                } else {
+                    assert name == "bad"
+                    assert !ok
+                    assert out == "Error: unavailable"
+                }
+            },
+        }
+    }
+}
+
+fn agent_calls() -> std.Vec<ToolCall> {
+    [ToolCall { id: "a", name: "read", args_json: "{}" },
+     ToolCall { id: "b", name: "bad", args_json: "{}" }]
+}
+
+fn agent_config(steps: u64, mode: str) -> Config {
+    Config { workspace: "/work", session_id: mode.clone(), max_steps: steps, ..default_config() }
+}
+
+test "agent prompt includes workspace direct tools and optional skill index" {
+    let cfg = agent_config(2, "final")
+    let prompt = build_system_prompt(cfg, "rust: /skills/rust/SKILL.md")
+    assert prompt.contains("/work")
+    assert prompt.contains("Execute tools directly")
+    assert prompt.contains("progressive disclosure")
+    assert prompt.contains("rust: /skills/rust/SKILL.md")
+    assert !build_system_prompt(cfg, "").contains("Available skills:")
+}
+
+test "agent compaction retains system and newest messages with bounded edges" {
+    let messages: std.Vec<Message> = [msg_system("rules"), msg_user("old"), msg_assistant("middle"), msg_user("new")]
+    assert compact_messages(messages, 3) == [msg_system("rules"), msg_assistant("middle"), msg_user("new")]
+    assert compact_messages(messages, 1) == [msg_system("rules")]
+    assert compact_messages(messages, 0).is_empty()
+    assert compact_messages(messages, 4) == messages
+    assert compact_messages(messages, 10) == messages
+    assert compact_messages([], 1).is_empty()
+    assert compact_messages([msg_user("old"), msg_user("new")], 1) == [msg_user("new")]
+}
+
+test "agent returns final answer through service adapters" {
+    provide { agent_protocol } {
+        assert run_turn("question", agent_config(1, "final"), "skill-index")? == "answer"
+    }
+}
+
+test "agent accepts empty completion without emitting an empty token" {
+    provide { agent_protocol } {
+        assert run_turn("question", agent_config(1, "empty"), "skill-index")? == ""
+    }
+}
+
+test "agent executes multiple tools and sends correlated results before completing" {
+    provide { agent_protocol } {
+        assert run_turn("question", agent_config(2, "tools"), "skill-index")? == "answer"
+    }
+}
+
+test "agent refreshes stale system prompt and retains prior conversation" {
+    provide { agent_protocol } {
+        assert run_turn("question", agent_config(1, "history"), "skill-index")? == "answer"
+    }
+}
+
+test "agent zero steps fails without an LLM request" {
+    provide { agent_protocol } {
+        let error = try { run_turn("question", agent_config(0, "zero"), "skill-index")?; "" }
+            catch { BotError { message } => message.clone() }
+        assert error == "max steps reached"
+    }
+}
+
+test "agent step limit fails after executing tool batch without claiming completion" {
+    provide { agent_protocol } {
+        let error = try { run_turn("question", agent_config(1, "limit"), "skill-index")?; "" }
+            catch { BotError { message } => message.clone() }
+        assert error == "max steps reached"
+    }
+}
+
+test "agent propagates store and LLM failures" {
+    for mode in ["load", "append", "llm"] {
+        provide { agent_protocol } {
+            let error = try { run_turn("question", agent_config(2, mode), "skill-index")?; "" }
+                catch { BotError { message } => message.clone() }
+            assert error == "${mode} failed"
+        }
+    }
+}

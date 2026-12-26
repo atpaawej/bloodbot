@@ -1,0 +1,226 @@
+namespace bloodbot;
+
+pub fn codex_client_id() -> str { "app_EMoamEEZ73f0CkXaXp7hrann" }
+pub fn codex_auth_url() -> str { "https://auth.openai.com/oauth/authorize" }
+pub fn codex_token_url() -> str { "https://auth.openai.com/oauth/token" }
+pub fn codex_redirect_uri() -> str { "http://localhost:1455/auth/callback" }
+
+@derive(std.Eq, std.Json)
+pub struct AuthEntry {
+    provider_id: str,
+    kind: str,
+    access_token: str,
+    refresh_token: str,
+    expires_at_ms: u64,
+    account_id: str,
+}
+
+pub fn auth_path(state_dir: str) -> str { std.path.join(state_dir, "auth.json") }
+
+pub fn mask_secret(s: str) -> str {
+    if s.is_empty() { return "(empty)" }
+    // Count scalars rather than slicing inside a UTF-8 character.
+    let boundaries: std.Vec<u64> = []
+    let i: u64 = 0
+    while i < s.len() {
+        if s.is_char_boundary(i) { boundaries.push(i) }
+        i = i + 1
+    }
+    if boundaries.len() <= 8 { return "****" }
+    "${s[0..boundaries[4]]}...${s[boundaries[boundaries.len() - 4]..s.len()]}"
+}
+
+pub fn token_needs_refresh(entry: AuthEntry, now_ms: u64) -> bool {
+    entry.kind == "oauth" && entry.expires_at_ms > 0 &&
+        (entry.expires_at_ms <= now_ms || entry.expires_at_ms - now_ms <= 300000)
+}
+
+pub fn url_encode_component(s: str) -> str {
+    let out = ""
+    let hex = "0123456789ABCDEF"
+    for byte in std.bytes.of_str(s) {
+        let n = byte.to_u64()
+        if (n >= 65 && n <= 90) || (n >= 97 && n <= 122) ||
+            (n >= 48 && n <= 57) || n == 45 || n == 46 || n == 95 || n == 126 {
+            std.text.push_scalar(mut out, n.to_u32())
+        } else {
+            out.push("%")
+            let high = n / 16
+            let low = n % 16
+            out.push(hex[high..high + 1])
+            out.push(hex[low..low + 1])
+        }
+    }
+    out
+}
+
+pub fn build_codex_authorize_url(state: str, code_challenge: str) -> str {
+    "${codex_auth_url()}?response_type=code&client_id=${codex_client_id()}&redirect_uri=${url_encode_component(codex_redirect_uri())}&scope=openid%20profile%20email%20offline_access&code_challenge=${url_encode_component(code_challenge)}&code_challenge_method=S256&id_token_add_organizations=true&codex_cli_simplified_flow=true&state=${url_encode_component(state)}&originator=opencode"
+}
+
+pub fn build_codex_token_exchange_body(code: str, code_verifier: str) -> str {
+    "grant_type=authorization_code&client_id=${codex_client_id()}&code=${url_encode_component(code)}&code_verifier=${url_encode_component(code_verifier)}&redirect_uri=${url_encode_component(codex_redirect_uri())}"
+}
+
+pub fn build_codex_refresh_body(refresh_token: str) -> str {
+    "grant_type=refresh_token&client_id=${codex_client_id()}&refresh_token=${url_encode_component(refresh_token)}"
+}
+
+pub fn parse_oauth_token_json(provider_id: str, body: str, now_ms: u64) -> AuthEntry fails { BotError } {
+    try {
+        let bytes = std.bytes.of_str(body)
+        let docs = std.json.Cursor.new(bytes)
+        docs.skip_value()?
+        if docs.next_doc()?.is_some() { fail bot_err("Invalid OAuth token JSON: multiple documents") }
+        let root = std.json.Cursor.new(bytes)
+        let description = root.str_or("error_description", "")?
+        if !description.is_empty() { fail bot_err(description) }
+        if root.opt_field("error")? is .Some(error) {
+            fail bot_err(error.as_str()?)
+        }
+        let token = root.field("access_token")?.as_str()?
+        if token.is_empty() { fail bot_err("OAuth response has an empty access_token") }
+        let expires_at_ms: u64 = 0
+        if root.opt_field("expires_in")? is .Some(seconds) {
+            let duration = seconds.as_u64()?
+            if duration > (18446744073709551615 - now_ms) / 1000 {
+                fail bot_err("OAuth token expiry is out of range")
+            }
+            expires_at_ms = now_ms + duration * 1000
+        }
+        AuthEntry {
+            provider_id: provider_id.clone(), kind: "oauth", access_token: move token,
+            refresh_token: root.str_or("refresh_token", "")?,
+            expires_at_ms,
+            account_id: root.str_or("account_id", "")?,
+        }
+    } catch {
+        std.json.Bad { .. } => fail bot_err("Invalid OAuth token JSON or response shape"),
+        _ => ?,
+    }
+}
+
+pub fn upsert_auth_entry(entries: std.Vec<AuthEntry>, entry: AuthEntry) -> std.Vec<AuthEntry> {
+    let out: std.Vec<AuthEntry> = []
+    let replaced = false
+    for old in entries {
+        if old.provider_id == entry.provider_id {
+            if !replaced { out.push(entry.clone()); replaced = true }
+        } else { out.push(old.clone()) }
+    }
+    if !replaced { out.push(entry.clone()) }
+    out
+}
+
+pub fn remove_auth_entry(entries: std.Vec<AuthEntry>, provider_id: str) -> std.Vec<AuthEntry> {
+    let out: std.Vec<AuthEntry> = []
+    for entry in entries {
+        if entry.provider_id != provider_id { out.push(entry.clone()) }
+    }
+    out
+}
+
+pub fn find_auth_entry(entries: std.Vec<AuthEntry>, provider_id: str) -> Option<AuthEntry> {
+    for entry in entries {
+        if entry.provider_id == provider_id { return .Some(entry.clone()) }
+    }
+    .None
+}
+
+pub fn load_auth_entries(state_dir: str) -> std.Vec<AuthEntry> needs { std.sys.Fs } fails { BotError } {
+    try {
+        let path = auth_path(state_dir)
+        if !std.sys.Fs.exists(path)? { return [] }
+        std.json.decode<std.Vec<AuthEntry>>(std.sys.Fs.read_text(path)?)?
+    } catch {
+        std.sys.IoError { .. } => fail bot_err("Cannot read credentials"),
+        std.Malformed { .. } => fail bot_err("Credentials are not UTF-8"),
+        std.json.Bad { .. } => fail bot_err("Invalid credentials JSON"),
+    }
+}
+
+fn auth_temp_dir(parent: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (pid, nonce) = std.sys.Fs.temp_seed("bloodbot-auth")
+    let attempt: u64 = 0
+    while attempt < 32 {
+        let path = std.path.join(parent, ".bloodbot-auth-$pid-$nonce-$attempt")
+        let created = try {
+            std.sys.Fs.create_dir_mode(path, 448)?
+            true
+        } catch {
+            std.sys.IoError { kind: .Exists, .. } => false,
+            _ => ?,
+        }
+        if created { return path }
+        attempt = attempt + 1
+    }
+    fail std.sys.io(.Exists, parent)
+}
+
+fn cleanup_auth_temp(path: str) needs { std.sys.Fs } {
+    try { std.sys.Fs.remove_tree(path)? } catch { std.sys.IoError { .. } => {} }
+}
+
+fn write_auth_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 384)?
+    defer { try { std.sys.Fs.close(move fd)? } catch { std.sys.IoError { .. } => {} } }
+    std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+}
+
+pub fn save_auth_entries(state_dir: str, entries: std.Vec<AuthEntry>) needs { std.sys.Fs } fails { BotError } {
+    try {
+        std.sys.Fs.make_dir_all(state_dir)?
+        let dir = auth_temp_dir(state_dir)?
+        defer cleanup_auth_temp(dir)
+        let path = std.path.join(dir, "auth.json")
+        write_auth_private(path, std.json.encode(entries))?
+        std.sys.Fs.rename(path, auth_path(state_dir))?
+    } catch { std.sys.IoError { .. } => fail bot_err("Cannot save credentials") }
+}
+
+pub fn set_api_key_credential(state_dir: str, provider_id: str, api_key: str) needs { std.sys.Fs } fails { BotError } {
+    let entry = AuthEntry {
+        provider_id: provider_id.clone(), kind: "api_key", access_token: api_key.clone(),
+        refresh_token: "", expires_at_ms: 0, account_id: "",
+    }
+    save_auth_entries(state_dir, upsert_auth_entry(load_auth_entries(state_dir)?, entry))?
+}
+
+pub fn remove_credential(state_dir: str, provider_id: str) needs { std.sys.Fs } fails { BotError } {
+    save_auth_entries(state_dir, remove_auth_entry(load_auth_entries(state_dir)?, provider_id))?
+}
+
+pub fn refresh_codex_oauth(entry: AuthEntry, now_ms: u64) -> AuthEntry
+    needs { std.sys.Process, std.sys.Fs } fails { BotError } {
+    if entry.kind != "oauth" { fail bot_err("Cannot refresh a non-OAuth credential") }
+    if entry.refresh_token.is_empty() { fail bot_err("OAuth credential has no refresh token; sign in again") }
+    try {
+        let dir = auth_temp_dir("/tmp")?
+        defer cleanup_auth_temp(dir)
+        let path = std.path.join(dir, "refresh.form")
+        write_auth_private(path, build_codex_refresh_body(entry.refresh_token))?
+        let cmd = std.sys.command("curl")
+        for arg in ["--silent", "--show-error", "--fail-with-body", "--connect-timeout", "15",
+            "--max-time", "60", "--request", "POST", "--header",
+            "Content-Type: application/x-www-form-urlencoded", "--data-binary", "@$path",
+            "--url", codex_token_url()] {
+            std.sys.arg(mut cmd, arg)
+        }
+        let output = std.sys.Process.run_status(cmd)?
+        if output.status != std.sys.Exit.Code(0) {
+            // Only provider error fields are surfaced; never echo token response bodies.
+            let detail = try {
+                parse_oauth_token_json(entry.provider_id, output.stdout, now_ms)?
+                "OAuth HTTP request failed"
+            } catch { BotError { message } => message }
+            fail bot_err("OAuth refresh failed: $detail")
+        }
+        let refreshed = parse_oauth_token_json(entry.provider_id, output.stdout, now_ms)?
+        if refreshed.refresh_token.is_empty() { refreshed.refresh_token = entry.refresh_token.clone() }
+        if refreshed.account_id.is_empty() { refreshed.account_id = entry.account_id.clone() }
+        refreshed
+    } catch {
+        std.sys.IoError { .. } => fail bot_err("Cannot execute curl or access OAuth request file"),
+        _ => ?,
+    }
+}

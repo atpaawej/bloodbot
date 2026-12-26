@@ -1,0 +1,155 @@
+namespace bloodbot;
+
+pub fn tools_schema_json() -> str {
+    r#"[
+{"type":"function","function":{"name":"read_file","description":"Read a UTF-8 file.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}}},
+{"type":"function","function":{"name":"write_file","description":"Write a UTF-8 file.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"],"additionalProperties":false}}},
+{"type":"function","function":{"name":"edit_file","description":"Replace the first exact occurrence of old_text.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"}},"required":["path","old_text","new_text"],"additionalProperties":false}}},
+{"type":"function","function":{"name":"list_dir","description":"List directory entries.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}}},
+{"type":"function","function":{"name":"search","description":"Recursively search UTF-8 files for a literal substring; return path, line and text.","parameters":{"type":"object","properties":{"query":{"type":"string"},"path":{"type":"string"}},"required":["query","path"],"additionalProperties":false}}},
+{"type":"function","function":{"name":"run_shell","description":"Run /bin/sh -c in the workspace with the configured timeout.","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"additionalProperties":false}}},
+{"type":"function","function":{"name":"skill_list","description":"List available skills; load one to read its full instructions.","parameters":{"type":"object","properties":{},"additionalProperties":false}}},
+{"type":"function","function":{"name":"skill_load","description":"Read a saved skill.","parameters":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}}},
+{"type":"function","function":{"name":"skill_save","description":"Save a skill with name, description and Markdown body.","parameters":{"type":"object","properties":{"name":{"type":"string"},"description":{"type":"string"},"body":{"type":"string"}},"required":["name","description","body"],"additionalProperties":false}}},
+{"type":"function","function":{"name":"memory_search","description":"Search stored conversation memory.","parameters":{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer","minimum":0}},"required":["query","limit"],"additionalProperties":false}}}
+]"#
+}
+
+pub fn truncate_output(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes { return s.clone() }
+    let end = s.floor_char_boundary(max_bytes)
+    "${s[0..end]}\n[output truncated]"
+}
+
+pub fn apply_exact_edit(content: str, old_text: str, new_text: str) -> str fails { BotError } {
+    if old_text.is_empty() { fail bot_err("old_text must not be empty") }
+    let start = try { content.find(old_text)? } catch {
+        std.NotFound { .. } => fail bot_err("old_text was not found"),
+    }
+    "${content[0..start]}$new_text${content[start + old_text.len()..]}"
+}
+
+pub fn resolve_path(workspace: str, path: str) -> str {
+    if path.starts_with("/") || workspace.is_empty() { return path.clone() }
+    if path.is_empty() { return workspace.clone() }
+    if workspace.ends_with("/") { "$workspace$path" } else { "$workspace/$path" }
+}
+
+@derive(std.Json)
+struct PathArgs { path: str }
+@derive(std.Json)
+struct WriteArgs { path: str, content: str }
+@derive(std.Json)
+struct EditArgs { path: str, old_text: str, new_text: str }
+@derive(std.Json)
+struct SearchArgs { query: str, path: str }
+@derive(std.Json)
+struct ShellArgs { command: str }
+@derive(std.Json)
+struct SkillNameArgs { name: str }
+@derive(std.Json)
+struct SkillSaveArgs { name: str, description: str, body: str }
+@derive(std.Json)
+struct MemoryArgs { query: str, limit: u64 }
+@derive(std.Json)
+struct EmptyToolArgs {}
+@derive(std.Json)
+struct SearchHit { path: str, line: u64, text: str }
+@derive(std.Json)
+struct ShellReply { status: str, timed_out: bool, output: str }
+
+fn search_files(path: str, query: str, mut hits: std.Vec<SearchHit>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // Fs.list distinguishes directories without following symlink entries recursively.
+    let entries = try { std.sys.Fs.list(path)? } catch { std.sys.IoError { .. } => {
+        let text = try { std.sys.Fs.read_text(path)? } catch { std.Malformed { .. } => return, _ => ? }
+        let line: u64 = 1
+        for value in text.lines() {
+            if value.contains(query) { hits.push(SearchHit { path: path.clone(), line: line, text: value.clone() }) }
+            line = line + 1
+        }
+        return
+    } }
+    for entry in entries {
+        let child = resolve_path(path, entry.name)
+        if entry.kind == std.sys.FileKind.Dir || entry.kind == std.sys.FileKind.File {
+            search_files(child, query, mut hits)?
+        }
+    }
+}
+
+pub fn execute_tool(name: str, args_json: str, cfg: Config) -> str needs { std.sys.Fs, std.sys.Process, Store } {
+    let result = try {
+        match name {
+            "read_file" => {
+                let args = std.json.decode<PathArgs>(args_json)?
+                truncate_output(std.sys.Fs.read_text(resolve_path(cfg.workspace, args.path))?, cfg.max_output_bytes)
+            },
+            "write_file" => {
+                let args = std.json.decode<WriteArgs>(args_json)?
+                let path = resolve_path(cfg.workspace, args.path)
+                std.sys.write_text(path, args.content)?
+                std.json.encode("Wrote $path")
+            },
+            "edit_file" => {
+                let args = std.json.decode<EditArgs>(args_json)?
+                let path = resolve_path(cfg.workspace, args.path)
+                let edited = apply_exact_edit(std.sys.Fs.read_text(path)?, args.old_text, args.new_text)?
+                std.sys.write_text(path, edited)?
+                std.json.encode("Edited $path")
+            },
+            "list_dir" => {
+                let args = std.json.decode<PathArgs>(args_json)?
+                let names: std.Vec<str> = []
+                for entry in std.sys.Fs.list(resolve_path(cfg.workspace, args.path))? {
+                    names.push(if entry.kind == std.sys.FileKind.Dir { "${entry.name}/" } else { entry.name.clone() })
+                }
+                names.sort()
+                std.json.encode(names)
+            },
+            "search" => {
+                let args = std.json.decode<SearchArgs>(args_json)?
+                let hits: std.Vec<SearchHit> = []
+                search_files(resolve_path(cfg.workspace, args.path), args.query, mut hits)?
+                std.json.encode(hits)
+            },
+            "run_shell" => {
+                let args = std.json.decode<ShellArgs>(args_json)?
+                let cmd = std.sys.command("/bin/sh")
+                std.sys.arg(mut cmd, "-c")
+                std.sys.arg(mut cmd, args.command)
+                std.sys.in_dir(mut cmd, cfg.workspace)
+                // Saturate conversion rather than overflowing on an untrusted config value.
+                std.sys.timeout(mut cmd, std.num.min(cfg.shell_timeout_ms, 18446744073709) * 1000000)
+                let output = std.sys.Process.run_status(cmd)?
+                let status = std.text.show(output.status)
+                std.json.encode(ShellReply {
+                    status: status, timed_out: output.timed_out,
+                    output: truncate_output("${output.stdout}${output.stderr}", cfg.max_output_bytes),
+                })
+            },
+            "skill_list" => {
+                std.json.decode<EmptyToolArgs>(args_json)?
+                format_skills_index(list_skills(cfg.state_dir))
+            },
+            "skill_load" => {
+                let args = std.json.decode<SkillNameArgs>(args_json)?
+                load_skill(cfg.state_dir, args.name)?
+            },
+            "skill_save" => {
+                let args = std.json.decode<SkillSaveArgs>(args_json)?
+                std.json.encode(save_skill(cfg.state_dir, args.name, args.description, args.body)?)
+            },
+            "memory_search" => {
+                let args = std.json.decode<MemoryArgs>(args_json)?
+                std.json.encode(Store.search_memory(args.query, args.limit)?)
+            },
+            _ => "Error: unknown tool $name",
+        }
+    } catch {
+        std.json.Bad { .. } => "Error: invalid arguments for $name",
+        std.sys.IoError { kind, path, .. } => "Error: ${std.sys.IoKind.message(kind)} ($path)",
+        std.Malformed { .. } => "Error: file is not valid UTF-8",
+        BotError { message } => "Error: $message",
+    }
+    result
+}

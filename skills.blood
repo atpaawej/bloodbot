@@ -1,0 +1,107 @@
+namespace bloodbot;
+
+fn skill_value(value: str) -> str {
+    let value = value.trim()
+    if value.len() >= 2 {
+        if value.starts_with("\"") && value.ends_with("\"") {
+            return try { std.json.decode<str>(value)? } catch { std.json.Bad { .. } => value[1..value.len() - 1].clone() }
+        }
+        if value.starts_with("'") && value.ends_with("'") { return value[1..value.len() - 1].clone() }
+    }
+    value
+}
+
+pub fn parse_skill_md(path: str, content: str) -> SkillInfo {
+    let parts = path.split("/")
+    let filename = parts[parts.len() - 1].clone()
+    let name = if filename.ends_with(".md") { filename[0..filename.len() - 3].clone() } else { filename.clone() }
+    let description = ""
+    let lines = content.lines()
+    let body_start: u64 = 0
+    if !lines.is_empty() && lines[0].trim() == "---" {
+        let end: u64 = 1
+        while end < lines.len() && lines[end].trim() != "---" { end = end + 1 }
+        if end < lines.len() {
+            body_start = end + 1
+            let i: u64 = 1
+            while i < end {
+                let line = lines[i].trim()
+                if line.starts_with("name:") {
+                    let value = skill_value(line[5..])
+                    if !value.is_empty() { name = value }
+                }
+                if line.starts_with("description:") { description = skill_value(line[12..]) }
+                i = i + 1
+            }
+        }
+    }
+    if description.is_empty() {
+        let i = body_start
+        while i < lines.len() {
+            if !lines[i].trim().is_empty() { description = lines[i].trim(); break }
+            i = i + 1
+        }
+    }
+    SkillInfo { name: name, description: description, path: path.clone() }
+}
+
+pub fn format_skills_index(skills: std.Vec<SkillInfo>) -> str {
+    let out = ""
+    for skill in skills {
+        if !out.is_empty() { out.push("\n") }
+        let name = skill.name.replace("\n", " ").replace("\r", " ")
+        let description = skill.description.replace("\n", " ").replace("\r", " ")
+        let path = skill.path.replace("\n", " ").replace("\r", " ")
+        out.push("- $name: $description ($path)")
+    }
+    out
+}
+
+fn skill_path(state_dir: str, name: str) -> str fails { BotError } {
+    if name.is_empty() || name == "." || name == ".." || name.contains("/") ||
+        name.contains("\\") || name.contains("\u{0}") {
+        fail bot_err("Invalid skill name: expected a directory name")
+    }
+    resolve_path(resolve_path(resolve_path(state_dir, "skills"), name), "SKILL.md")
+}
+
+pub fn list_skills(state_dir: str) -> std.Vec<SkillInfo> needs { std.sys.Fs } {
+    let skills: std.Vec<SkillInfo> = []
+    let root = resolve_path(state_dir, "skills")
+    try {
+        if !std.sys.Fs.exists(root)? { return skills }
+        let entries = std.sys.Fs.list(root)?
+        let names: std.Vec<str> = []
+        for entry in entries {
+            if entry.kind == std.sys.FileKind.Dir { names.push(entry.name.clone()) }
+        }
+        names.sort()
+        for name in names {
+            let path = resolve_path(resolve_path(root, name), "SKILL.md")
+            try {
+                if std.sys.Fs.exists(path)? {
+                    skills.push(parse_skill_md(path, std.sys.Fs.read_text(path)?))
+                }
+            } catch { std.sys.IoError { .. } => (), std.Malformed { .. } => () }
+        }
+    } catch { std.sys.IoError { .. } => () }
+    skills
+}
+
+pub fn load_skill(state_dir: str, name: str) -> str needs { std.sys.Fs } fails { BotError } {
+    let path = skill_path(state_dir, name)?
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => fail bot_err("Cannot load skill $name at $path"),
+        std.Malformed { .. } => fail bot_err("Skill $name is not UTF-8"),
+    }
+}
+
+pub fn save_skill(state_dir: str, name: str, description: str, body: str) -> str needs { std.sys.Fs } fails { BotError } {
+    let path = skill_path(state_dir, name)?
+    try {
+        std.sys.Fs.make_dir_all(resolve_path(resolve_path(state_dir, "skills"), name))?
+        let text = "---\nname: ${std.json.encode(name)}\ndescription: ${std.json.encode(description)}\n---\n$body\n"
+        std.sys.write_text(path, text)?
+        path
+    } catch { std.sys.IoError { .. } => fail bot_err("Cannot save skill $name at $path") }
+}

@@ -1,0 +1,88 @@
+namespace bloodbot;
+
+// Session identifiers are file stems, never paths.
+fn session_path(state_dir: str, session_id: str) -> str fails { BotError } {
+    if session_id.is_empty() || session_id == "." || session_id == ".." ||
+        session_id.contains("/") || session_id.contains("\\") || session_id.contains("\u{0}") {
+        fail bot_err("Invalid session identifier")
+    }
+    std.path.join(std.path.join(state_dir, "sessions"), "$session_id.jsonl")
+}
+
+fn read_messages(path: str) -> std.Vec<Message> needs { std.sys.Fs } fails { BotError } {
+    try {
+        if !std.sys.Fs.exists(path)? { return [] }
+        let text = std.sys.Fs.read_text(path)?
+        let messages: std.Vec<Message> = []
+        for line in text.lines() {
+            if !line.trim().is_empty() {
+                messages.push(std.json.decode<Message>(line)?)
+            }
+        }
+        messages
+    } catch {
+        std.sys.IoError { .. } => fail bot_err("Cannot read session $path"),
+        std.Malformed { .. } => fail bot_err("Session $path is not UTF-8"),
+        std.json.Bad { .. } => fail bot_err("Invalid session JSON in $path"),
+    }
+}
+
+fn append_session(state_dir: str, session_id: str, msg: Message) needs { std.sys.Fs } fails { BotError } {
+    let path = session_path(state_dir, session_id)?
+    try {
+        std.sys.Fs.make_dir_all(std.path.join(state_dir, "sessions"))?
+        let text = if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path)? } else { "" }
+        if !text.is_empty() && !text.ends_with("\n") { text.push("\n") }
+        text.push(std.json.encode(msg))
+        text.push("\n")
+        std.sys.write_text(path, text)?
+    } catch {
+        std.sys.IoError { .. } => fail bot_err("Cannot append session $path"),
+        std.Malformed { .. } => fail bot_err("Session $path is not UTF-8"),
+    }
+}
+
+fn ascii_lower(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        std.text.push_scalar(mut out, if c >= 65 && c <= 90 { c + 32 } else { c })
+    }
+    out
+}
+
+fn search_sessions(state_dir: str, query: str, limit: u64) -> std.Vec<str> needs { std.sys.Fs } fails { BotError } {
+    let matches: std.Vec<str> = []
+    if limit == 0 { return matches }
+    let dir = std.path.join(state_dir, "sessions")
+    try {
+        if !std.sys.Fs.exists(dir)? { return matches }
+        let needle = ascii_lower(query)
+        for entry in std.sys.Fs.list(dir)? {
+            if entry.kind == std.sys.FileKind.File && entry.name.ends_with(".jsonl") {
+                for msg in read_messages(std.path.join(dir, entry.name))? {
+                    if ascii_lower(msg.content).contains(needle) {
+                        matches.push(msg.content.clone())
+                        if matches.len() == limit { return matches }
+                    }
+                }
+            }
+        }
+        matches
+    } catch {
+        std.sys.IoError { .. } => fail bot_err("Cannot search sessions in $dir"),
+        _ => ?,
+    }
+}
+
+/// JSONL storage backed only by Fs; desktop and terminal roots can wire the same layer.
+pub layer jsonl_store(state_dir: str): Store needs { std.sys.Fs } {
+    fn append_message(session_id: str, msg: Message) fails { BotError } {
+        append_session(state_dir, session_id, msg)?
+    }
+    fn load_session(session_id: str) -> std.Vec<Message> fails { BotError } {
+        read_messages(session_path(state_dir, session_id)?)?
+    }
+    fn search_memory(query: str, limit: u64) -> std.Vec<str> fails { BotError } {
+        search_sessions(state_dir, query, limit)?
+    }
+}

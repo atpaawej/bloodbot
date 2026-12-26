@@ -1,0 +1,129 @@
+namespace bloodbot;
+
+test "default config is deterministic" {
+    let cfg = default_config()
+    assert cfg.base_url == "https://openrouter.ai/api/v1"
+    assert cfg.api_key == ""
+    assert cfg.model == "openai/gpt-4o-mini"
+    assert cfg.workspace == "."
+    assert cfg.state_dir == ".bloodbot"
+    assert cfg.max_steps == 20
+    assert cfg.shell_timeout_ms == 60000
+    assert cfg.max_output_bytes == 32768
+    assert cfg.session_id == "default"
+}
+
+test "message constructors preserve role content and tool metadata" {
+    let system = msg_system("rules")
+    assert system.role == Role.System
+    assert system.content == "rules"
+    assert system.tool_call_id == ""
+    assert system.tool_calls.is_empty()
+    let user = msg_user("question")
+    assert user.role == Role.User
+    assert user.content == "question"
+    assert user.tool_calls.is_empty()
+    assert user.tool_call_id == ""
+    let assistant = msg_assistant("answer")
+    assert assistant.role == Role.Assistant
+    assert assistant.content == "answer"
+    assert assistant.tool_calls.is_empty()
+    assert assistant.tool_call_id == ""
+    let calls: std.Vec<ToolCall> = [ToolCall { id: "c1", name: "shell", args_json: r#"{"cmd":"pwd"}"# }]
+    let called = msg_assistant_calls("checking", calls)
+    assert called.role == Role.Assistant
+    assert called.content == "checking"
+    assert called.tool_call_id == ""
+    assert called.tool_calls == calls
+    let tool = msg_tool("c1", "result")
+    assert tool.role == Role.Tool
+    assert tool.content == "result"
+    assert tool.tool_call_id == "c1"
+    assert tool.tool_calls.is_empty()
+}
+
+test "store creates sessions and round trips all message metadata in order" {
+    provide { std.sys.MemFs, jsonl_store("/state") } {
+        assert Store.load_session("new")?.is_empty()
+        assert Store.search_memory("anything", 10)?.is_empty()
+        let calls: std.Vec<ToolCall> = [ToolCall { id: "one", name: "shell", args_json: r#"{"cmd":"echo \"hi\""}"# }]
+        let first = msg_user("hello\n世界")
+        let second = msg_assistant_calls("", calls)
+        let third = msg_tool("one", "hi")
+        Store.append_message("new", first)?
+        Store.append_message("new", second)?
+        Store.append_message("new", third)?
+        let loaded = Store.load_session("new")?
+        assert loaded.len() == 3
+        assert loaded[0] == first
+        assert loaded[1] == second
+        assert loaded[2] == third
+        assert Store.load_session("other")?.is_empty()
+        let text = std.sys.Fs.read_text("/state/sessions/new.jsonl")?
+        assert text.ends_with("\n")
+        assert text.lines().len() == 3
+    }
+}
+
+test "store search spans sessions ignores other files and respects limits" {
+    provide { std.sys.MemFs, jsonl_store("/memory") } {
+        Store.append_message("a", msg_user("Alpha BETA"))?
+        Store.append_message("a", msg_assistant("unrelated"))?
+        Store.append_message("b", msg_tool("id", "beta two"))?
+        std.sys.write_text("/memory/sessions/ignored.txt", "not json")?
+        let found = Store.search_memory("BeTa", 10)?
+        assert found.len() == 2
+        assert found.contains("Alpha BETA")
+        assert found.contains("beta two")
+        assert Store.search_memory("beta", 1)?.len() == 1
+        assert Store.search_memory("beta", 0)?.is_empty()
+        assert Store.search_memory("absent", 10)?.is_empty()
+    }
+}
+
+test "store rejects paths and reports corrupt JSON as BotError" {
+    provide { std.sys.MemFs, jsonl_store("/errors") } {
+        let rejected = try { Store.append_message("../escape", msg_user("x"))?; false }
+            catch { BotError { .. } => true }
+        assert rejected
+        std.sys.Fs.make_dir_all("/errors/sessions")?
+        std.sys.write_text("/errors/sessions/bad.jsonl", "{broken}\n")?
+        let corrupt = try { Store.load_session("bad")?; false }
+            catch { BotError { message } => message.contains("Invalid session JSON") }
+        assert corrupt
+    }
+}
+
+test "store append separates an existing unterminated JSONL record" {
+    provide { std.sys.MemFs, jsonl_store("/lines") } {
+        std.sys.Fs.make_dir_all("/lines/sessions")?
+        std.sys.write_text("/lines/sessions/a.jsonl", std.json.encode(msg_user("first")))?
+        Store.append_message("a", msg_user("second"))?
+        let loaded = Store.load_session("a")?
+        assert loaded.len() == 2
+        assert loaded[0].content == "first"
+        assert loaded[1].content == "second"
+    }
+}
+
+test "store maps filesystem write failure to BotError" {
+    provide { std.sys.Fs.Empty, jsonl_store("/denied") } {
+        let denied = try { Store.append_message("a", msg_user("x"))?; false }
+            catch { BotError { message } => message.contains("Cannot append session") }
+        assert denied
+    }
+}
+
+test "message JSON escapes content and round trips all roles" {
+    let calls: std.Vec<ToolCall> = [ToolCall { id: "one", name: "shell", args_json: r#"{"cmd":"echo \"hi\""}"# }]
+    let messages = [
+        msg_system("a"),
+        msg_user("\"quoted\"\n世界"),
+        msg_assistant("c"),
+        msg_tool("id", "d"),
+        msg_assistant_calls("", calls),
+    ]
+    for msg in messages {
+        assert std.json.decode<Message>(std.json.encode(msg))? == msg
+    }
+}

@@ -1,0 +1,211 @@
+namespace bloodbot;
+
+@derive(Copy, std.Eq)
+pub enum WireKind { OpenAiChat, OpenAiResponses, Anthropic }
+
+@derive(Copy, std.Eq)
+pub enum AuthKind { ApiKey, OAuth, None }
+
+@derive(std.Eq)
+pub struct ModelSpec { id: str, label: str, context_window: u64, supports_tools: bool }
+
+@derive(std.Eq)
+pub struct ProviderSpec {
+    id: str,
+    name: str,
+    base_url: str,
+    api_key_env: str,
+    wire: WireKind,
+    auth_kind: AuthKind,
+    default_model: str,
+    models: std.Vec<ModelSpec>,
+}
+
+fn registry_model(id: str, label: str, context_window: u64, supports_tools: bool) -> ModelSpec {
+    ModelSpec { id: id.clone(), label: label.clone(), context_window, supports_tools }
+}
+
+fn registry_provider(id: str, name: str, base_url: str, api_key_env: str,
+    wire: WireKind, auth_kind: AuthKind, models: std.Vec<ModelSpec>) -> ProviderSpec {
+    ProviderSpec {
+        id: id.clone(), name: name.clone(), base_url: base_url.clone(),
+        api_key_env: api_key_env.clone(), wire, auth_kind,
+        default_model: models[0].id.clone(), models: models.clone(),
+    }
+}
+
+/// Curated starting points, not an exhaustive or live model catalog.
+/// The first model is the default; discovery does not require credentials or I/O.
+pub fn builtin_providers() -> std.Vec<ProviderSpec> {
+    [
+        registry_provider("openrouter", "OpenRouter", "https://openrouter.ai/api/v1",
+            "OPENROUTER_API_KEY", .OpenAiChat, .ApiKey, [
+                registry_model("openai/gpt-4o-mini", "GPT-4o mini", 128000, true),
+                registry_model("anthropic/claude-sonnet-4", "Claude Sonnet 4", 200000, true),
+            ]),
+        registry_provider("openai", "OpenAI", "https://api.openai.com/v1",
+            "OPENAI_API_KEY", .OpenAiChat, .ApiKey, [
+                registry_model("gpt-4o-mini", "GPT-4o mini", 128000, true),
+                registry_model("gpt-4.1", "GPT-4.1", 1047576, true),
+            ]),
+        registry_provider("openai-codex", "ChatGPT / Codex", "https://chatgpt.com/backend-api/codex",
+            "OPENAI_CODEX_TOKEN", .OpenAiResponses, .OAuth, [
+                registry_model("gpt-5-codex", "GPT-5 Codex", 400000, true),
+                registry_model("gpt-5.1-codex", "GPT-5.1 Codex", 400000, true),
+            ]),
+        registry_provider("anthropic", "Anthropic", "https://api.anthropic.com/v1",
+            "ANTHROPIC_API_KEY", .Anthropic, .ApiKey, [
+                registry_model("claude-sonnet-4-20250514", "Claude Sonnet 4", 200000, true),
+                registry_model("claude-opus-4-20250514", "Claude Opus 4", 200000, true),
+            ]),
+        registry_provider("google", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai",
+            "GEMINI_API_KEY", .OpenAiChat, .ApiKey, [
+                registry_model("gemini-2.5-flash", "Gemini 2.5 Flash", 1048576, true),
+                registry_model("gemini-2.5-pro", "Gemini 2.5 Pro", 1048576, true),
+            ]),
+        registry_provider("deepseek", "DeepSeek", "https://api.deepseek.com/v1",
+            "DEEPSEEK_API_KEY", .OpenAiChat, .ApiKey, [
+                registry_model("deepseek-chat", "DeepSeek Chat", 128000, true),
+                registry_model("deepseek-reasoner", "DeepSeek Reasoner", 128000, true),
+            ]),
+        registry_provider("groq", "Groq", "https://api.groq.com/openai/v1",
+            "GROQ_API_KEY", .OpenAiChat, .ApiKey, [
+                registry_model("llama-3.3-70b-versatile", "Llama 3.3 70B", 131072, true),
+                registry_model("llama-3.1-8b-instant", "Llama 3.1 8B", 131072, true),
+            ]),
+        registry_provider("xai", "xAI", "https://api.x.ai/v1",
+            "XAI_API_KEY", .OpenAiChat, .ApiKey, [
+                registry_model("grok-3", "Grok 3", 131072, true),
+                registry_model("grok-3-mini", "Grok 3 mini", 131072, true),
+            ]),
+        registry_provider("mistral", "Mistral", "https://api.mistral.ai/v1",
+            "MISTRAL_API_KEY", .OpenAiChat, .ApiKey, [
+                registry_model("mistral-small-latest", "Mistral Small", 128000, true),
+                registry_model("mistral-large-latest", "Mistral Large", 128000, true),
+            ]),
+        registry_provider("ollama", "Ollama", "http://127.0.0.1:11434/v1",
+            "", .OpenAiChat, .None, [
+                registry_model("qwen3:8b", "Qwen 3 8B", 40960, true),
+                registry_model("llama3.2:3b", "Llama 3.2 3B", 131072, true),
+            ]),
+    ]
+}
+
+fn registry_id_equal(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0
+    while i < a.len() {
+        let left = a.byte(i)
+        let right = b.byte(i)
+        if left >= 65 && left <= 90 { left = left + 32 }
+        if right >= 65 && right <= 90 { right = right + 32 }
+        if left != right { return false }
+        i = i + 1
+    }
+    true
+}
+
+pub fn find_provider(id: str) -> Option<ProviderSpec> {
+    for provider in builtin_providers() {
+        if registry_id_equal(provider.id, id) { return .Some(provider.clone()) }
+    }
+    .None
+}
+
+/// Model IDs are provider-owned and matched exactly, including case.
+pub fn find_model(p: ProviderSpec, model_id: str) -> Option<ModelSpec> {
+    for model in p.models {
+        if model.id == model_id { return .Some(model.clone()) }
+    }
+    .None
+}
+
+/// Credentials are preserved. Environment lookup and OAuth belong to callers.
+/// An override may name a live model that is absent from the curated catalog.
+pub fn apply_provider(cfg: Config, provider_id: str, model_override: str) -> Config fails { BotError } {
+    let .Some(provider) = find_provider(provider_id) else {
+        fail bot_err("Unknown provider: $provider_id")
+    }
+    let next = cfg.clone()
+    next.base_url = provider.base_url.clone()
+    next.model = if model_override.is_empty() { provider.default_model.clone() } else { model_override.clone() }
+    next
+}
+
+pub fn parse_models_response_json(body: str) -> std.Vec<str> fails { BotError } {
+    try {
+        let bytes = std.bytes.of_str(body)
+        let doc = std.json.Cursor.new(bytes)
+        doc.skip_value()?
+        if doc.next_doc()?.is_some() { fail bot_err("Invalid models response: multiple JSON documents") }
+        let root = std.json.Cursor.new(bytes)
+        let data = root.field("data")?
+        let models: std.Vec<str> = []
+        while data.next_elem()? is .Some(model) {
+            models.push(model.field("id")?.as_str()?)
+        }
+        models
+    } catch {
+        std.json.Bad { .. } => fail bot_err("Invalid models response JSON or response shape"),
+        _ => ?,
+    }
+}
+
+fn registry_pad(text: str, width: u64) -> str {
+    let out = text.clone()
+    while out.len() < width { out.push(" ") }
+    out
+}
+
+fn registry_context(window: u64) -> str {
+    if window >= 1000000 {
+        let millions = window / 1000000
+        return "${millions}M"
+    }
+    if window >= 1000 && window % 1000 == 0 {
+        let thousands = window / 1000
+        return "${thousands}k"
+    }
+    if window >= 1024 && window % 1024 == 0 {
+        let thousands = window / 1024
+        return "${thousands}k"
+    }
+    if window >= 1000 {
+        let thousands = window / 1000
+        return "${thousands}k"
+    }
+    "$window"
+}
+
+pub fn format_providers_list(active_base_url: str) -> str {
+    let providers = builtin_providers()
+    let id_width: u64 = 0
+    let name_width: u64 = 0
+    for p in providers {
+        if p.id.len() > id_width { id_width = p.id.len() }
+        if p.name.len() > name_width { name_width = p.name.len() }
+    }
+    let active = active_base_url.clone()
+    while active.ends_with("/") { active = active[0..active.len() - 1].clone() }
+    let out = "Providers\n"
+    for p in providers {
+        let marker = if p.base_url == active { "●" } else { " " }
+        out.push("$marker ${registry_pad(p.id, id_width)}  ${registry_pad(p.name, name_width)}  ${p.base_url}\n")
+    }
+    out
+}
+
+pub fn format_models_list(p: ProviderSpec, active_model: str) -> str {
+    let id_width: u64 = 0
+    let label_width: u64 = 0
+    for model in p.models {
+        if model.id.len() > id_width { id_width = model.id.len() }
+        if model.label.len() > label_width { label_width = model.label.len() }
+    }
+    let out = "${p.name} models\n"
+    for model in p.models {
+        let marker = if model.id == active_model { "●" } else { " " }
+        out.push("$marker ${registry_pad(model.id, id_width)}  ${registry_pad(model.label, label_width)}  ${registry_context(model.context_window)}\n")
+    }
+    out
+}

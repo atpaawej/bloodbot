@@ -1,0 +1,168 @@
+namespace bloodbot;
+
+pub fn role_str(r: Role) -> str {
+    match r {
+        .System => "system",
+        .User => "user",
+        .Assistant => "assistant",
+        .Tool => "tool",
+    }
+}
+
+pub fn chat_endpoint(base_url: str) -> str {
+    let base = base_url.clone()
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    if base.ends_with("/chat/completions") { base } else { "$base/chat/completions" }
+}
+
+/// `tools_json` is an already encoded OpenAI tools array, or empty to omit tools.
+pub fn build_chat_request_json(messages: std.Vec<Message>, tools_json: str, model: str) -> str {
+    let encoded: std.Vec<str> = []
+    for msg in messages {
+        let item = "{\"role\":"
+        item.push(std.json.encode(role_str(msg.role)))
+        item.push(",\"content\":")
+        item.push(std.json.encode(msg.content))
+        if msg.role == Role.Tool {
+            item.push(",\"tool_call_id\":")
+            item.push(std.json.encode(msg.tool_call_id))
+        }
+        if msg.role == Role.Assistant && !msg.tool_calls.is_empty() {
+            let calls: std.Vec<str> = []
+            for call in msg.tool_calls {
+                let wire = "{\"type\":\"function\",\"id\":"
+                wire.push(std.json.encode(call.id))
+                wire.push(",\"function\":{\"name\":")
+                wire.push(std.json.encode(call.name))
+                wire.push(",\"arguments\":")
+                wire.push(std.json.encode(call.args_json))
+                wire.push("}}")
+                calls.push(move wire)
+            }
+            item.push(",\"tool_calls\":[")
+            item.push(std.text.join(calls, ","))
+            item.push("]")
+        }
+        item.push("}")
+        encoded.push(move item)
+    }
+    let out = "{\"model\":"
+    out.push(std.json.encode(model))
+    out.push(",\"messages\":[")
+    out.push(std.text.join(encoded, ","))
+    out.push("]")
+    if !tools_json.trim().is_empty() {
+        out.push(",\"tools\":")
+        out.push(tools_json)
+    }
+    out.push("}")
+    out
+}
+
+pub fn parse_chat_response_json(body: str) -> LlmResponse fails { BotError } {
+    try {
+        let bytes = std.bytes.of_str(body)
+        let docs = std.json.Cursor.new(bytes)
+        docs.skip_value()?
+        if docs.next_doc()?.is_some() { fail bot_err("Invalid LLM response: multiple JSON documents") }
+        let root = std.json.Cursor.new(bytes)
+        if root.opt_field("error")? is .Some(error) {
+            fail bot_err(error.str_or("message", "LLM API returned an error")?)
+        }
+        let choice = root.field("choices")?.index(0)?
+        let message = choice.field("message")?
+        let calls: std.Vec<ToolCall> = []
+        if message.opt_field("tool_calls")? is .Some(array) {
+            let iter = array
+            while iter.next_elem()? is .Some(call) {
+                let function = call.field("function")?
+                calls.push(ToolCall {
+                    id: call.field("id")?.as_str()?,
+                    name: function.field("name")?.as_str()?,
+                    args_json: function.field("arguments")?.as_str()?,
+                })
+            }
+        }
+        LlmResponse {
+            content: message.str_or("content", "")?,
+            tool_calls: move calls,
+            finish_reason: choice.str_or("finish_reason", "")?,
+        }
+    } catch {
+        std.json.Bad { .. } => fail bot_err("Invalid LLM response JSON or response shape"),
+        _ => ?,
+    }
+}
+
+fn llm_temp_dir() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (pid, nonce) = std.sys.Fs.temp_seed("bloodbot-llm")
+    let attempt: u64 = 0
+    while attempt < 32 {
+        let path = "/tmp/bloodbot-llm-$pid-$nonce-$attempt"
+        let created = try {
+            std.sys.Fs.create_dir_mode(path, 448)?
+            true
+        } catch {
+            std.sys.IoError { kind: .Exists, .. } => false,
+            _ => ?,
+        }
+        if created { return path }
+        attempt = attempt + 1
+    }
+    fail std.sys.io(.Exists, "/tmp/bloodbot-llm")
+}
+
+// The directory was created exclusively; never clean up user-selected paths.
+fn cleanup_llm_temp(path: str) needs { std.sys.Fs } {
+    try { std.sys.Fs.remove_tree(path)? } catch {
+        // Best effort on every exit path.
+        std.sys.IoError { .. } => {},
+    }
+}
+
+pub fn curl_complete(messages: std.Vec<Message>, tools_json: str, cfg: Config) -> LlmResponse
+    needs { std.sys.Process, std.sys.Fs } fails { BotError } {
+    try {
+        let dir = llm_temp_dir()?
+        defer cleanup_llm_temp(dir)
+        let path = std.path.join(dir, "request.json")
+        std.sys.write_text(path, build_chat_request_json(messages, tools_json, cfg.model))?
+        let cmd = std.sys.command("curl")
+        std.sys.arg(mut cmd, "-sS")
+        std.sys.arg(mut cmd, "-X")
+        std.sys.arg(mut cmd, "POST")
+        std.sys.arg(mut cmd, "--fail-with-body")
+        std.sys.arg(mut cmd, "-H")
+        std.sys.arg(mut cmd, "Content-Type: application/json")
+        if !cfg.api_key.is_empty() {
+            std.sys.arg(mut cmd, "-H")
+            std.sys.arg(mut cmd, "Authorization: Bearer ${cfg.api_key}")
+        }
+        std.sys.arg(mut cmd, "--data-binary")
+        std.sys.arg(mut cmd, "@$path")
+        std.sys.arg(mut cmd, "--url")
+        std.sys.arg(mut cmd, chat_endpoint(cfg.base_url))
+        let output = std.sys.Process.run_status(cmd)?
+        if output.status != std.sys.Exit.Code(0) {
+            // Preserve the provider's useful error message on HTTP failures.
+            if !output.stdout.trim().is_empty() {
+                let detail = try {
+                    parse_chat_response_json(output.stdout)?
+                    "HTTP request failed"
+                } catch { BotError { message } => message }
+                fail bot_err("LLM request failed: $detail; ${output.stderr}")
+            }
+            fail bot_err("curl failed: ${output.stderr}")
+        }
+        parse_chat_response_json(output.stdout)?
+    } catch {
+        std.sys.IoError { .. } => fail bot_err("Cannot execute curl or access LLM request file"),
+        _ => ?,
+    }
+}
+
+pub layer OpenAiCurlLlm: Llm needs { std.sys.Process, std.sys.Fs } {
+    fn complete(messages: std.Vec<Message>, tools_json: str, cfg: Config) -> LlmResponse fails { BotError } {
+        curl_complete(messages, tools_json, cfg)?
+    }
+}

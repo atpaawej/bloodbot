@@ -1,0 +1,196 @@
+namespace bloodbot;
+
+priv fn tui_test_state() -> TuiState {
+    TuiState {
+        provider_id: "openrouter", model: "test-model", session_id: "test-session",
+        workspace_name: "~/bloodbot", status: "", busy: false, spinner_frame: 0,
+    }
+}
+
+priv fn tui_plain_caps() -> TermCaps {
+    TermCaps { color: false, unicode: true, width: 80 }
+}
+
+test "tui defaults and cursor row counts" {
+    assert default_term_caps() == TermCaps { color: true, unicode: true, width: 80 }
+    assert count_lines("") == 0
+    assert count_lines("one") == 1
+    assert count_lines("one\ntwo") == 2
+    assert count_lines("\n") == 2
+    assert count_lines("one\n") == 2
+    assert count_lines("世界\n❯ ") == 2
+    assert count_lines("\x1b[2mstatus\x1b[0m\r") == 1
+}
+
+test "tui clamp is UTF8 safe with a conservative cell budget" {
+    assert clamp_cols("", 4) == ""
+    assert clamp_cols("hello", 0) == ""
+    assert clamp_cols("hello", 3) == "hel"
+    assert clamp_cols("hello", 5) == "hello"
+    assert clamp_cols("hello", 50) == "hello"
+    assert clamp_cols("a世界", 3) == "a"
+    assert clamp_cols("a世界", 4) == "a世"
+    assert clamp_cols("😀x", 3) == ""
+    assert clamp_cols("😀x", 4) == "😀"
+    assert clamp_cols("é", 2) == "e"
+}
+
+test "tui spinner wraps all unicode and ASCII frames" {
+    let unicode = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+    let i: u64 = 0
+    for glyph in unicode {
+        assert spinner_glyph(i, true) == glyph
+        assert spinner_glyph(i + 10, true) == glyph
+        i = i + 1
+    }
+    let ascii = ["-", "\\", "|", "/"]
+    i = 0
+    for glyph in ascii {
+        assert spinner_glyph(i, false) == glyph
+        assert spinner_glyph(i + 4, false) == glyph
+        i = i + 1
+    }
+}
+
+test "tui erase touches only occupied active rows" {
+    assert render_erase_lines(0) == ""
+    assert render_erase_lines(1) == "\r\x1b[2K"
+    assert render_erase_lines(2) == "\r\x1b[1A\x1b[J"
+    assert render_erase_lines(12) == "\r\x1b[11A\x1b[J"
+}
+
+test "tui two line header has restrained metadata and optional color" {
+    let state = tui_test_state()
+    let caps = tui_plain_caps()
+    let plain = render_header(state, caps)
+    assert plain == "bloodbot  ~/bloodbot\nopenrouter · test-model · test-session\n"
+    assert !plain.contains("\x1b")
+    caps.color = true
+    let colored = render_header(state, caps)
+    assert colored.contains("\x1b[1mbloodbot\x1b[0m")
+    assert colored.contains("\x1b[2m")
+    assert count_lines(colored) == 3
+    caps.color = false
+    caps.unicode = false
+    assert render_header(state, caps).contains("openrouter / test-model / test-session")
+    caps.width = 4
+    assert render_header(state, caps) == "blo\nope\n"
+    caps.width = 0
+    assert render_header(state, caps) == "\n\n"
+}
+
+test "tui event commits match every Event variant" {
+    let caps = tui_plain_caps()
+    assert render_user_commit("hello\nworld", caps) == "\n❯ hello\nworld\n"
+    assert render_event_commit(Event.Token("hello\n世界"), caps) == "hello\n世界"
+    assert render_event_commit(Event.ToolStart("read", "file.txt"), caps) == "  ● read file.txt\n"
+    assert render_event_commit(Event.ToolDone("read", true, "2 lines"), caps) == "  ⎿ ok read: 2 lines\n"
+    assert render_event_commit(Event.ToolDone("read", false, "missing"), caps) == "  ⎿ err read: missing\n"
+    assert render_event_commit(Event.Done("hello\nworld"), caps) == "\n\nhello\nworld\n"
+    assert render_event_commit(Event.Done(""), caps) == "\n"
+    assert render_event_commit(Event.Error("offline"), caps) == "\nError: offline\n"
+    caps.color = true
+    assert render_event_commit(Event.ToolDone("read", true, "done"), caps).contains("\x1b[2m")
+    assert render_event_commit(Event.Error("offline"), caps) == "\n\x1b[31mError: offline\x1b[0m\n"
+    caps.color = false
+    caps.unicode = false
+    assert render_user_commit("hello", caps) == "\n> hello\n"
+    assert render_event_commit(Event.ToolStart("read", "file"), caps) == "  * read file\n"
+    assert render_event_commit(Event.ToolDone("read", true, "done"), caps) == "  `- ok read: done\n"
+}
+
+test "tui suggestions are bounded compact and descriptions are muted" {
+    let caps = tui_plain_caps()
+    let items: std.Vec<str> = ["/help Show help", "/model Select model", "/quit"]
+    assert render_slash_suggestions(items, 0, caps) == ""
+    assert render_slash_suggestions([], 5, caps) == ""
+    assert render_slash_suggestions(items, 2, caps) == "  /help Show help\n  /model Select model\n"
+    assert render_slash_suggestions(items, 10, caps).ends_with("  /quit\n")
+    caps.color = true
+    assert render_slash_suggestions(items, 1, caps) == "  /help\x1b[2m Show help\x1b[0m\n"
+    caps.color = false
+    caps.width = 1
+    assert render_slash_suggestions(items, 1, caps) == "\n"
+}
+
+test "tui active waits animate but idle status and slash menus do not" {
+    let state = tui_test_state()
+    let caps = tui_plain_caps()
+    assert render_active_bar(state, [], caps) == "❯ "
+    state.spinner_frame = 7
+    assert render_active_bar(state, [], caps) == "❯ "
+    state.status = "Ready"
+    assert render_active_bar(state, ["/help Help"], caps) == "Ready\n  /help Help\n❯ "
+    state.busy = true
+    state.spinner_frame = 0
+    assert render_active_bar(state, [], caps) == "⠋ Ready\n❯ "
+    state.status = ""
+    assert render_active_bar(state, [], caps) == "⠋ Thinking\n❯ "
+    caps.unicode = false
+    assert render_active_bar(state, [], caps) == "- Thinking\n> "
+    assert count_lines(render_active_bar(state, ["/a", "/b", "/c", "/d", "/e", "/f"], caps)) == 7
+}
+
+test "tui active metadata cannot inject new rows or terminal controls" {
+    let state = tui_test_state()
+    let caps = tui_plain_caps()
+    state.status = "Ready\nnext\r\t\x1b[31m"
+    let active = render_active_bar(state, ["/help\ninjected"], caps)
+    assert count_lines(active) == 3
+    assert !active.contains("\x1b")
+    caps.width = 12
+    state.status = "a very long status"
+    let narrow = render_active_bar(state, ["/help long description"], caps)
+    for row in narrow.split("\n") { assert row.len() <= 11 }
+}
+
+test "tui dirty gate returns exact deltas and updates caller state" {
+    let gate = new_frame_gate()
+    assert gate.last_active == ""
+    assert gate.active_lines == 0
+    assert next_active_frame(mut gate, "") == ""
+    assert next_active_frame(mut gate, "❯ ") == "❯ "
+    assert gate.last_active == "❯ "
+    assert gate.active_lines == 1
+    assert next_active_frame(mut gate, "❯ ") == ""
+    assert next_active_frame(mut gate, "⠋ Thinking\n❯ ") == "\r\x1b[2K⠋ Thinking\n❯ "
+    assert gate.active_lines == 2
+    assert next_active_frame(mut gate, "⠋ Thinking\n❯ ") == ""
+    assert next_active_frame(mut gate, "❯ ") == "\r\x1b[1A\x1b[J❯ "
+    assert gate.active_lines == 1
+    assert next_active_frame(mut gate, "") == "\r\x1b[2K"
+    assert gate.active_lines == 0
+    assert next_active_frame(mut gate, "") == ""
+}
+
+test "tui all renderer paths stay in normal scrollback" {
+    let state = tui_test_state()
+    for color in [false, true] {
+        for unicode in [false, true] {
+            let caps = TermCaps { color: color, unicode: unicode, width: 80 }
+            state.busy = true
+            let gate = new_frame_gate()
+            let outputs = [
+                render_header(state, caps),
+                render_user_commit("hello", caps),
+                render_event_commit(Event.Token("hello"), caps),
+                render_event_commit(Event.ToolStart("read", "file"), caps),
+                render_event_commit(Event.ToolDone("read", true, "done"), caps),
+                render_event_commit(Event.ToolDone("read", false, "missing"), caps),
+                render_event_commit(Event.Done("reply"), caps),
+                render_event_commit(Event.Error("offline"), caps),
+                render_slash_suggestions(["/help Help"], 5, caps),
+                next_active_frame(mut gate, render_active_bar(state, ["/help Help"], caps)),
+                next_active_frame(mut gate, render_active_bar(state, [], caps)),
+                render_erase_lines(3),
+            ]
+            for output in outputs {
+                assert !output.contains("\x1b[?1049")
+                assert !output.contains("\x1b[?1047")
+                assert !output.contains("\x1b[?47")
+                assert !output.contains("\x1b[2J")
+                assert !output.contains("\x1b[H")
+            }
+        }
+    }
+}
