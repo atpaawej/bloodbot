@@ -67,7 +67,7 @@ test "tui two line header has restrained metadata and optional color" {
     assert !plain.contains("\x1b")
     caps.color = true
     let colored = render_header(state, caps)
-    assert colored.contains("\x1b[1mbloodbot\x1b[0m")
+    assert colored.contains("\x1b[1m\x1b[38;2;220;31;58mbloodbot\x1b[0m")
     assert colored.contains("\x1b[2m")
     assert count_lines(colored) == 3
     caps.color = false
@@ -91,7 +91,7 @@ test "tui event commits match every Event variant" {
     assert render_event_commit(Event.Error("offline"), caps) == "\nError: offline\n"
     caps.color = true
     assert render_event_commit(Event.ToolDone("read", true, "done"), caps).contains("\x1b[2m")
-    assert render_event_commit(Event.Error("offline"), caps) == "\n\x1b[31mError: offline\x1b[0m\n"
+    assert render_event_commit(Event.Error("offline"), caps) == "\n\x1b[38;2;255;66;88mError: offline\x1b[0m\n"
     caps.color = false
     caps.unicode = false
     assert render_user_commit("hello", caps) == "\n> hello\n"
@@ -273,4 +273,21 @@ test "tui responsive sizes and visual cells" {
         assert !output.contains("\x1b[?1049")
         assert !output.contains("\x1b[?47")
     }
+}
+
+test "blood theme uses official blood-lang palette and honors no-color" {
+    let theme = blood_theme()
+    assert theme.primary == "\x1b[38;2;220;31;58m"
+    assert theme.rose == "\x1b[38;2;255;147;174m"
+    assert theme.crimson == "\x1b[38;2;255;66;88m"
+    let color_caps = TermCaps { color: true, unicode: true, width: 80 }
+    let header = render_header(tui_test_state(), color_caps)
+    assert header.contains("220;31;58")
+    let items: std.Vec<PickerItem> = [PickerItem { value: "openrouter", label: "openrouter", detail: "OpenRouter" }]
+    let prompt = render_prompt(PromptSpec { title: "Login", input: "", mask: false, items, selected: 0, empty_hint: "" }, color_caps)
+    assert prompt.contains("220;31;58")
+    assert prompt.contains("255;147;174")
+    assert !prompt.contains("\x1b[1;36m")
+    let plain_header = render_header(tui_test_state(), tui_plain_caps())
+    assert !plain_header.contains("\x1b[")
 }

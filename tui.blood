@@ -149,9 +149,31 @@ pub fn render_erase_lines(count: u64) -> str {
     "\r\x1b[${up}A\x1b[J"
 }
 
-priv fn tui_muted(text: str, caps: TermCaps) -> str {
+@derive(std.Eq)
+pub struct Theme {
+    primary: str,
+    rose: str,
+    crimson: str,
+    muted: str,
+}
+
+// Official Blood palette from blood-lang.org/Home.css.
+pub fn blood_theme() -> Theme {
+    Theme {
+        primary: "\x1b[38;2;220;31;58m",
+        rose: "\x1b[38;2;255;147;174m",
+        crimson: "\x1b[38;2;255;66;88m",
+        muted: "\x1b[2m",
+    }
+}
+
+priv fn tui_style(code: str, text: str, caps: TermCaps) -> str {
     if text.is_empty() { return "" }
-    if caps.color { "\x1b[2m${text}\x1b[0m" } else { text.clone() }
+    if caps.color { "${code}${text}\x1b[0m" } else { text.clone() }
+}
+
+priv fn tui_muted(text: str, caps: TermCaps) -> str {
+    tui_style(blood_theme().muted, text, caps)
 }
 
 // Metadata must stay on one row and cannot emit terminal controls.
@@ -191,7 +213,9 @@ pub fn render_header(state: TuiState, caps: TermCaps) -> str {
     let suffix = first[title.len()..first.len()].clone()
     let sep = if caps.unicode { " · " } else { " / " }
     let metadata = tui_row("${state.provider_id}${sep}${state.model}${sep}${state.session_id}", caps)
-    let heading = if caps.color && !title.is_empty() { "\x1b[1m${title}\x1b[0m" } else { title.clone() }
+    let heading = if caps.color && !title.is_empty() {
+        "\x1b[1m${blood_theme().primary}${title}\x1b[0m"
+    } else { title.clone() }
     "${heading}${tui_muted(suffix, caps)}\n${tui_muted(metadata, caps)}\n"
 }
 
@@ -208,8 +232,12 @@ pub fn render_event_commit(ev: Event, caps: TermCaps) -> str {
         Event.Token(text) => text.clone(),
         Event.ToolStart(name, summary) => {
             let mark = if caps.unicode { "●" } else { "*" }
+            let styled_mark = tui_style(blood_theme().primary, mark, caps)
             let line = tui_row("  ${mark} ${format_tool_summary(name, summary)}", caps)
-            "${line}\n"
+            let out = if line.starts_with("  ${mark}") {
+                "  ${styled_mark}${line[2 + mark.len()..line.len()]}"
+            } else { line }
+            "${out}\n"
         },
         Event.ToolDone(name, ok, summary) => {
             let mark = if caps.unicode { "⎿" } else { "`-" }
@@ -222,7 +250,7 @@ pub fn render_event_commit(ev: Event, caps: TermCaps) -> str {
         },
         Event.Error(text) => {
             let line = "Error: ${tui_inline(text)}"
-            if caps.color { "\n\x1b[31m${line}\x1b[0m\n" } else { "\n${line}\n" }
+            "\n${tui_style(blood_theme().crimson, line, caps)}\n"
         },
     }
 }
@@ -253,7 +281,12 @@ pub fn render_active_bar(state: TuiState, suggestions: std.Vec<str>, caps: TermC
         } else {
             status.clone()
         }
-        out.push(tui_muted(tui_row(line, caps), caps))
+        let styled_line = if state.busy {
+            tui_style(blood_theme().crimson, tui_row(line, caps), caps)
+        } else {
+            tui_muted(tui_row(line, caps), caps)
+        }
+        out.push(styled_line)
         out.push("\n")
     }
     out.push(render_slash_suggestions(suggestions, 5, caps))
@@ -316,7 +349,11 @@ pub fn render_prompt_sized(spec: PromptSpec, caps: TermCaps, size: TermSize) -> 
         n = n + 1
     }
     let prompt = if caps.unicode { "❯" } else { ">" }
-    let line = tui_row("${prompt} ${input}", caps)
+    let styled_prompt = tui_style(blood_theme().primary, prompt, caps)
+    let raw_line = tui_row("${prompt} ${input}", caps)
+    let line = if raw_line.starts_with(prompt) {
+        "${styled_prompt}${raw_line[prompt.len()..raw_line.len()]}"
+    } else { raw_line }
     let heading = if spec.title.is_empty() { "" } else { "${tui_muted(tui_row(spec.title, caps), caps)}\n" }
     let out = "${heading}${tui_muted(rule.clone(), caps)}\n${line}\n${tui_muted(rule, caps)}"
     if !spec.items.is_empty() {
@@ -333,7 +370,9 @@ pub fn render_prompt_sized(spec: PromptSpec, caps: TermCaps, size: TermSize) -> 
                 tui_row("${mark} ${item.label}", caps)
             } else { tui_row("${mark} ${label}${item.detail}", caps) }
             out.push("\n")
-            if i == spec.selected && caps.color { out.push("\x1b[1;36m${row}\x1b[0m") }
+            if i == spec.selected && caps.color {
+                out.push("\x1b[1m${blood_theme().rose}${row}\x1b[0m")
+            }
             else { out.push(tui_muted(row, caps)) }
             i = i + 1
         }
