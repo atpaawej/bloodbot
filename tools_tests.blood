@@ -70,9 +70,9 @@ struct TestToolFunction { name: str, description: str, parameters: TestToolParam
 @derive(std.Json)
 struct TestToolDefinition { r#type: str, function: TestToolFunction }
 
-test "tools schema is valid JSON with all ten function definitions" {
+test "tools schema is valid JSON with all twelve function definitions" {
     let definitions = std.json.decode<std.Vec<TestToolDefinition>>(tools_schema_json())?
-    assert definitions.len() == 10
+    assert definitions.len() == 12
     let names: std.Vec<str> = []
     for definition in definitions {
         assert definition.r#type == "function"
@@ -80,13 +80,13 @@ test "tools schema is valid JSON with all ten function definitions" {
         assert !definition.function.description.is_empty()
         names.push(definition.function.name.clone())
     }
-    assert names == ["read", "write", "edit", "ls", "search", "bash", "skill_list", "skill_load", "skill_save", "memory_search"]
+    assert names == ["web_search", "web_fetch", "read", "write", "edit", "ls", "search", "bash", "skill_list", "skill_load", "skill_save", "memory_search"]
 }
 
 
 test "tools registry supplies schema and lookup" {
     let specs = builtin_tool_specs()
-    assert specs.len() == 10
+    assert specs.len() == 12
     for spec in specs {
         assert find_tool_spec(spec.name) == .Some(spec.clone())
         assert tools_schema_json().contains(spec.parameters_json)
