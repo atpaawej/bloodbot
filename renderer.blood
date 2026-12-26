@@ -31,6 +31,11 @@ priv fn renderer_park(cursor_up: u64, cursor_col: u64) -> str {
     else { "" }
 }
 
+priv fn renderer_sync_wrap(frame: str) -> str {
+    if frame.is_empty() { return "" }
+    "\x1b[?2026h\x1b[?25l${frame}\x1b[?25h\x1b[?2026l"
+}
+
 pub fn set_footer_frame(mut st: RendererState, footer: str, cols: u64, cursor_up: u64, cursor_col: u64) -> str {
     if footer == st.footer_text && st.parked_up == cursor_up && st.cursor_col == cursor_col { return "" }
     let out = render_erase_footer(mut st)
@@ -40,7 +45,7 @@ pub fn set_footer_frame(mut st: RendererState, footer: str, cols: u64, cursor_up
     st.footer_text = footer.clone()
     st.parked_up = cursor_up
     st.cursor_col = cursor_col
-    out
+    renderer_sync_wrap(out)
 }
 
 pub fn commit_above_footer(mut st: RendererState, block: str, footer: str, cols: u64, cursor_up: u64, cursor_col: u64) -> str {
@@ -53,5 +58,5 @@ pub fn commit_above_footer(mut st: RendererState, block: str, footer: str, cols:
     st.footer_text = footer.clone()
     st.parked_up = cursor_up
     st.cursor_col = cursor_col
-    out
+    renderer_sync_wrap(out)
 }

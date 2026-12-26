@@ -299,3 +299,17 @@ The worker redraws a 1–3 row dim thought window and composer atomically, and
 never includes answer Markdown in its status row. A blank line precedes replies.
 Remaining limitation: the worker releases its footer when HTTP returns; persistent
 composer repaint during synchronous tool execution is not implemented or proved.
+
+### Synchronized output, cursor hide/show, dirty-frame gate, and exact visual row accounting — 2026-12-26
+
+- **`renderer.blood`**: Wrapped non-empty frame outputs in `set_footer_frame` and `commit_above_footer` with DEC mode 2026 synchronized output + cursor hide/show (`\x1b[?2026h\x1b[?25l` … `\x1b[?25h\x1b[?2026l`). No-op dirty-gated frames still emit `""`.
+- **`http.blood`**: Updated `http_post_json_live` streaming worker with synchronized output + cursor hide/show on `draw()`, `erase()`, thought collapse, and guaranteed `finally` restore; added dirty-frame gating (`last_key`); added ANSI-stripped `vwidth()` / `vrows()` accounting to prevent soft-wrap ghost rows.
+- **`renderer_tests.blood`**: Updated exact-equality assertions to verify the synchronized-output + cursor-hide/show wrapper.
+- **`tools/ci/bloodbot_e2e.py`**: Added assertions in `visual_streaming` checking `\x1b[?2026h`, `\x1b[?2026l`, `\x1b[?25l`, and `\x1b[?25h` appear in `stream_raw`.
+- `bash tools/ci/verify.sh` → **exit `0`**:
+  - `ok: check`
+  - Harness self-tests: **2/2 scenarios passed**
+  - Native tests: **117/117 passed** (`listed=0 picked=117 executed=10 passed=117 failed=0 skipped=0 refused=0 cached=107`)
+  - Binary build: `ok: built bloodbot.main -> build/bloodbot`
+  - Real CLI/PTY E2E: **10/10 scenarios passed** (`help`, `tools`, `error`, `codex_responses`, `anthropic_messages`, `pty`, `login_wizard`, `slash_menu`, `codex_oauth`, `visual_streaming`)
+- Still unverified / remaining: routing all `http.blood` / `term.blood` / `app.blood` stdout exclusively through `renderer.blood`; persistent composer repaint during synchronous tool execution; 100-turn stress run not re-run for this diff; live paid-provider visual inspection; Anthropic SSE; macOS/arm64.

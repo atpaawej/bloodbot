@@ -226,6 +226,9 @@ def scenario(binary, kind):
                         stream_raw = raw.decode(errors='replace')
                         rendered = screen.text()
                         assert '∴ Thought for' in stream_raw, stream_raw
+                        # Synchronized output & cursor hide/show wrap every live frame!
+                        assert '\x1b[?2026h' in stream_raw and '\x1b[?2026l' in stream_raw, stream_raw
+                        assert '\x1b[?25l' in stream_raw and '\x1b[?25h' in stream_raw, stream_raw
                         for line in stream_raw.splitlines():
                             if 'Thinking… (' in line:
                                 assert not any(token in line for token in ('###', '|---|', '**bold**')), line
