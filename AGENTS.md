@@ -13,6 +13,7 @@ Blood package (`package.blood` + `.blood` files) — lightweight Hermes-style pe
 
 - Read [ARCHITECTURE.md](ARCHITECTURE.md) before adding modules or changing effect boundaries.
 - Keep `agent.blood` decoupled behind `Llm`, `Ui`, `Store`, and `Tools` so the planned desktop UI can attach cleanly.
+- **ADR-001 (MANDATORY — human override only):** No agent may supersede or weaken the single-owner inline TUI architecture defined in [ARCHITECTURE.md](ARCHITECTURE.md) (`ADR-001`). Specifically: one terminal owner/state for the full session, no erasing/recreating the composer on Enter/tool calls/EOF, no `http.blood` composer or raw mode, no per-event fake `RendererState`, no `stream_handoff.json` temp handoff for live draft/queue, no `stty` flapping, and row-diffed live rendering with 0 bytes emitted for unchanged rows.
 - Do **not** add permission/policy layers or messaging gateways (Telegram/Discord/etc.) unless explicitly requested.
 - When delegating work to parallel agents, keep file ownership non-overlapping around `effects.blood`:
   - Core: `effects.blood`, `config.blood`, `store.blood`, `core_tests.blood`
