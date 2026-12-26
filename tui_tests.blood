@@ -59,7 +59,7 @@ test "tui erase touches only occupied active rows" {
     assert render_erase_lines(12) == "\r\x1b[11A\x1b[J"
 }
 
-test "tui two line header has restrained metadata and optional color" {
+test "tui header has restrained metadata and optional color" {
     let state = tui_test_state()
     let caps = tui_plain_caps()
     let plain = render_header(state, caps)
@@ -69,7 +69,7 @@ test "tui two line header has restrained metadata and optional color" {
     let colored = render_header(state, caps)
     assert colored.contains("\x1b[1m\x1b[38;2;220;31;58mbloodbot\x1b[0m")
     assert colored.contains("\x1b[2m")
-    assert count_lines(colored) == 3
+    assert count_lines(colored) == 4
     caps.color = false
     caps.unicode = false
     assert render_header(state, caps).contains("openrouter / test-model / test-session")
@@ -77,6 +77,30 @@ test "tui two line header has restrained metadata and optional color" {
     assert render_header(state, caps) == "blo\ntes\n"
     caps.width = 0
     assert render_header(state, caps) == "\n\n"
+}
+
+test "tui Blood Bat header respects capabilities and never wraps" {
+    let state = tui_test_state()
+    state.model = "very-long-model-name-世界-very-long-model-name-very-long-model-name"
+    state.workspace_name = "/very/long/workspace/世界/with/a/very-long-final-directory-name-that-must-be-clamped"
+    for width in [1u64, 4, 59, 60, 80, 120] {
+        for color in [false, true] {
+            for unicode in [false, true] {
+                let caps = TermCaps { color: color, unicode: unicode, width: width }
+                let header = render_header(state, caps)
+                let mascot = color && unicode && width >= 60
+                assert header.contains("▜▄█▄█▄▛") == mascot
+                assert header.contains("▀███▀") == mascot
+                assert header.contains("▘ ▀ ▝") == mascot
+                if mascot {
+                    assert header.contains("220;31;58")
+                    assert count_lines(header) == 4
+                }
+                if !color { assert !header.contains("\x1b") }
+                for line in header.split("\n") { assert visible_width(line) < caps.width }
+            }
+        }
+    }
 }
 
 test "tui event commits match every Event variant" {

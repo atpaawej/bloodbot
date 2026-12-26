@@ -296,6 +296,18 @@ pub fn render_header(state: TuiState, caps: TermCaps) -> str {
     if layout_tier(caps.width) == .Narrow {
         return "${tui_muted(title, caps)}\n${tui_muted(tui_row(state.model, caps), caps)}\n"
     }
+    if caps.color && caps.unicode {
+        // Eleven cells of art/padding; each text row still reserves the rightmost cell.
+        let text_caps = caps
+        text_caps.width = caps.width - 11
+        let heading = tui_style("\x1b[1m${blood_theme().primary}", tui_row("bloodbot", text_caps), caps)
+        let metadata = tui_row("${state.provider_id} · ${state.model} · ${state.session_id}", text_caps)
+        let directory = tui_row(workspace, text_caps)
+        let top = tui_style(blood_theme().primary, " ▜▄█▄█▄▛   ", caps)
+        let middle = tui_style(blood_theme().primary, "  ▀███▀    ", caps)
+        let bottom = tui_style(blood_theme().primary, "  ▘ ▀ ▝    ", caps)
+        return "${top}${heading}\n${middle}${tui_muted(metadata, caps)}\n${bottom}${tui_muted(directory, caps)}\n"
+    }
     let first = tui_row("bloodbot  ${workspace}", caps)
     let suffix = first[title.len()..first.len()].clone()
     let sep = if caps.unicode { " · " } else { " / " }

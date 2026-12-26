@@ -1043,3 +1043,42 @@ no paid provider calls or real user state. View tools and confirmed Remove are
 implemented but were not individually exercised through their new menu entries;
 existing tool discovery/calls and quick removal were exercised. No commits or
 pushes.
+
+## Blood-Bat header — 2026-12-27
+
+`render_header` displays the three-row crimson mascot for color + Unicode
+terminals at widths >= 60. Compact text remains for NO_COLOR, ASCII, and
+narrow terminals. Focused coverage checks all three glyph rows, official
+crimson, and visible row widths with long Unicode metadata at widths
+1, 4, 59, 60, 80, and 120 across every color/Unicode combination.
+
+`bash tools/ci/verify.sh` exited **0** against the native `build/bloodbot`,
+using temporary workspace/state directories and local HTTP/OAuth/MCP stand-ins:
+
+```text
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=198 executed=198 passed=198 failed=0 skipped=0 refused=0
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+PASS: mcp
+13/13 scenarios passed
+```
+
+No E2E header assertions needed adjustment. No paid APIs or real user files
+were used. Live providers and other operating systems remain unverified.
+No commit or push. Only tui.blood, tui_tests.blood, and VERIFYING.md were edited;
+the existing modified Python bytecode cache was left alone.
