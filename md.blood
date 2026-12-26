@@ -13,8 +13,8 @@ priv fn md_inline(line: str, caps: TermCaps) -> str {
     let bold = false
     let code = false
     while i < line.len() {
-        let tick = line[i..i + 1] == "`"
-        let stars = !code && i + 1 < line.len() && line[i..i + 2] == "**"
+        let tick = line.byte(i) == 96
+        let stars = !code && i + 1 < line.len() && line.byte(i) == 42 && line.byte(i + 1) == 42
         if tick || stars {
             out.push(line[start..i])
             if tick { code = !code } else { bold = !bold }

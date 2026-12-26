@@ -188,7 +188,7 @@ def scenario(binary, kind):
                             self.end_headers()
                             chunks = [
                                 ('data: ' + json.dumps({'choices': [{'delta': {'reasoning_content': 'checking layout'}, 'finish_reason': None}]}) + '\n\n', 0.25),
-                                ('data: ' + json.dumps({'choices': [{'delta': {'content': 'Hello **bold** and `code`\n```txt\ninside\n```'}, 'finish_reason': 'stop'}]}) + '\n\n', 0.25),
+                                ('data: ' + json.dumps({'choices': [{'delta': {'content': 'Hello **bold** — it’s `code` 🚀\n```txt\ninside\n```'}, 'finish_reason': 'stop'}]}) + '\n\n', 0.25),
                                 ('data: [DONE]\n\n', 0.05),
                             ]
                             for chunk, delay in chunks:

@@ -32,3 +32,13 @@ test "md headings bullets unicode and ascii" {
     caps.unicode = false
     assert render_md_block("- item", caps) == "- item"
 }
+
+test "markdown handles multi-byte UTF-8 quotes em-dashes and emoji safely" {
+    let caps = TermCaps { color: true, unicode: true, width: 80 }
+    let rendered = render_md_block("I’m **ready** — try `hi` 🚀", caps)
+    assert rendered.contains("I’m ")
+    assert rendered.contains("\x1b[1mready\x1b[0m")
+    assert rendered.contains("—")
+    assert rendered.contains("🚀")
+    assert !rendered.contains("**")
+}
