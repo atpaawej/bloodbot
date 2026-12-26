@@ -536,3 +536,43 @@ JSONL integrity | True
 ```
 
 Verified behaviors: multiline composer (`Ctrl+J` + bracketed CRLF paste + CR submit), live streaming diagnostics/verbs/reasoning/Unicode tables/singular `1 line` bash summary, Agent Skills multi-root discovery (`.agents/skills/demo-skill/SKILL.md` appearing live as `/demo-skill`), and two-column slash palette without the old `select_bg` (`\x1b[48;2;46;21;26m`). Only owned processes were stopped. No `.blood` files edited. No commit or push.
+
+### Silent LLM auto-titling — 2026-12-26
+
+Target: `build/bloodbot` (Linux x86_64, Clang 21.1.8 + Blood 0.0.19), CLI and real PTY inside temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR` with the local HTTP stand-in only.
+
+Changes (owned files only: `session.blood`, `session_tests.blood`, `llm.blood`, `app.blood`, `tools/ci/bloodbot_e2e.py`, `VERIFYING.md`):
+- **`session.blood`**: Added pure helpers `is_generic_prompt`, `clean_generated_title`, and `should_auto_title`.
+- **`session_tests.blood`**: Added 3 unit test cases covering generic greeting/filler detection, markdown/quote/prefix/newline stripping & 48-col clipping, and custom/fork/generic `should_auto_title` guards.
+- **`llm.blood`**: Added `complete_quiet(messages, cfg)` using non-streaming `http_post_json_headers` (12000 ms timeout) with zero TTY output, routing cleanly across OpenAI Chat, Codex Responses, and Anthropic Messages.
+- **`app.blood`**: Tracked `has_custom_title` in `cli_repl` (reset on `/session`, `/sessions` resume, `/fork`, deleting active session; set on `/title` and `/new <title>` / `/clear <title>`) and wired silent `cli_maybe_auto_title` after `cli_sync_session_after_turn`, silently keeping the fallback title on any failure.
+- **`tools/ci/bloodbot_e2e.py`**:
+  - Local HTTP stand-in detects the auto-title system prompt and returns `'"Fix login redirect."'` (verifying quote and trailing-period stripping end-to-end).
+  - Extended `sessions` real-PTY scenario proving: generic greeting (`"hii"`) does NOT trigger a title call; first real turn silently updates `index.json` to `"Fix login redirect"` with zero `Thinking…`/prompt/title leak after `E2E_FINAL_REPLY`; explicit `/title Custom Name` is never overwritten by subsequent turns.
+  - Updated `tui_reliability` request assertions to filter out silent auto-title requests when inspecting chat turn payloads.
+
+Exact `bash tools/ci/verify.sh` output (**exit 0**, 19s):
+
+```text
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=149 executed=11 passed=149 failed=0 skipped=0 refused=0 cached=138
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+12/12 scenarios passed
+```
+
+Not verified: live paid-provider auto-title latency/quality (local HTTP stand-in used only) and macOS/arm64 execution. No commit or push.

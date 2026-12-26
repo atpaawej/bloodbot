@@ -81,6 +81,135 @@ pub fn make_title_from_prompt(prompt: str) -> str {
     "${clamp_cols(clean, 47).trim()}…"
 }
 
+fn is_title_trim_punct(c: u32) -> bool {
+    c == 32 || c == 9 || c == 10 || c == 13 ||
+    c == 46 || c == 33 || c == 63 || c == 44 || c == 59 || c == 58 || c == 45 || c == 95 || c == 126
+}
+
+fn normalize_generic_prompt(prompt: str) -> str {
+    let lower = ascii_lower(prompt.trim())
+    let raw = ""
+    let last_space = false
+    let last_c: u32 = 0
+    for c in lower.chars() {
+        let is_sp = c == 32 || c == 9 || c == 10 || c == 13
+        if is_sp {
+            if !raw.is_empty() && !last_space {
+                std.text.push_scalar(mut raw, 32)
+                last_space = true
+                last_c = 32
+            }
+        } else {
+            if c != last_c || last_space {
+                std.text.push_scalar(mut raw, c)
+                last_c = c + 0
+            }
+            last_space = false
+        }
+    }
+    while raw.len() > 0 {
+        let kept: std.Vec<u32> = []
+        for c in raw.chars() { kept.push(c + 0) }
+        if kept.is_empty() || !is_title_trim_punct(kept[kept.len() - 1]) { break }
+        let next = ""
+        let i: u64 = 0
+        while i + 1 < kept.len() {
+            std.text.push_scalar(mut next, kept[i])
+            i = i + 1
+        }
+        raw = next
+    }
+    raw.trim()
+}
+
+pub fn is_generic_prompt(prompt: str) -> bool {
+    let norm = normalize_generic_prompt(prompt)
+    norm.is_empty() ||
+        norm == "hi" ||
+        norm == "hey" ||
+        norm == "helo" ||
+        norm == "yo" ||
+        norm == "sup" ||
+        norm == "ok" ||
+        norm == "okay" ||
+        norm == "thanks" ||
+        norm == "thank you" ||
+        norm == "thx" ||
+        norm == "ty" ||
+        norm == "test" ||
+        norm == "testing" ||
+        norm == "help" ||
+        norm == "what can you do" ||
+        norm == "who are you"
+}
+
+fn is_title_quote(c: u32) -> bool {
+    c == 34 || c == 39 || c == 96 || c == 8220 || c == 8221 || c == 8216 || c == 8217
+}
+
+fn strip_title_wrapping_punct(text: str) -> str {
+    let chars: std.Vec<u32> = []
+    for c in text.chars() { chars.push(c + 0) }
+    let start: u64 = 0
+    while start < chars.len() {
+        let c = chars[start]
+        if c == 32 || c == 9 || c == 35 || c == 42 || c == 96 || is_title_quote(c) {
+            start = start + 1
+        } else { break }
+    }
+    let end = chars.len()
+    while end > start {
+        let c = chars[end - 1]
+        if c == 32 || c == 9 || c == 42 || c == 96 || c == 46 || is_title_quote(c) {
+            end = end - 1
+        } else { break }
+    }
+    let out = ""
+    let i = start
+    while i < end {
+        std.text.push_scalar(mut out, chars[i])
+        i = i + 1
+    }
+    out
+}
+
+pub fn clean_generated_title(raw: str) -> str {
+    let first = ""
+    for line in raw.lines() {
+        let trimmed = strip_title_wrapping_punct(line.trim())
+        if !trimmed.is_empty() {
+            first = trimmed
+            break
+        }
+    }
+    if first.is_empty() { return "" }
+    let clean = tui_inline(first)
+    let stripped = ""
+    for c in clean.chars() {
+        if c != 42 && c != 96 {
+            std.text.push_scalar(mut stripped, c)
+        }
+    }
+    clean = strip_title_wrapping_punct(stripped)
+    let lower = ascii_lower(clean)
+    if lower.starts_with("title:") {
+        clean = strip_title_wrapping_punct(clean[6..].clone())
+    }
+    if clean.is_empty() { return "" }
+    if visible_width(clean) <= 48 { return clean }
+    "${clamp_cols(clean, 47).trim()}…"
+}
+
+pub fn should_auto_title(info: SessionInfo, prompt: str, has_custom_title: bool) -> bool {
+    if has_custom_title || !info.parent_id.is_empty() { return false }
+    let cur = info.title.trim()
+    let needs_title = cur.is_empty() ||
+        cur == info.id ||
+        cur == "Untitled session" ||
+        is_generic_prompt(cur)
+    needs_title && !is_generic_prompt(prompt)
+}
+
 pub fn format_session_age(updated_ms: u64, now_ms: u64) -> str {
     if updated_ms == 0 || now_ms <= updated_ms { return "just now" }
     let secs = (now_ms - updated_ms) / 1000

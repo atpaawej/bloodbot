@@ -323,6 +323,26 @@ pub fn anthropic_complete(messages: std.Vec<Message>, tools_json: str, cfg: Conf
     if response.status < 200 || response.status >= 300 { fail bot_err("Anthropic HTTP ${response.status}: ${response.body}") }
     parse_anthropic_response_json(response.body)?
 }
+
+/// Non-streaming, silent LLM completion (never writes to the TTY).
+pub fn complete_quiet(messages: std.Vec<Message>, cfg: Config) -> str
+    needs { std.sys.Process, std.sys.Fs } fails { BotError } {
+    let parsed = if cfg.base_url.contains("/backend-api/codex") || cfg.base_url.trim().ends_with("/responses") {
+        let response = http_post_json_headers(codex_responses_endpoint(cfg.base_url), ["Authorization: Bearer ${cfg.api_key}", "Accept: text/event-stream"], build_codex_responses_request_json(messages, "", cfg.model), 12000)?
+        if response.status < 200 || response.status >= 300 { fail bot_err("Responses HTTP ${response.status}: ${response.body}") }
+        parse_codex_responses_body(response.body)?
+    } else if cfg.base_url.contains("api.anthropic.com") || cfg.base_url.trim().ends_with("/messages") {
+        let response = http_post_json_headers(anthropic_messages_endpoint(cfg.base_url), ["x-api-key: ${cfg.api_key}", "anthropic-version: 2023-06-01"], build_anthropic_request_json(messages, "", cfg.model), 12000)?
+        if response.status < 200 || response.status >= 300 { fail bot_err("Anthropic HTTP ${response.status}: ${response.body}") }
+        parse_anthropic_response_json(response.body)?
+    } else {
+        let body = build_chat_request_json(messages, "", cfg.model)
+        let response = http_post_json_headers(chat_endpoint(cfg.base_url), ["Authorization: Bearer ${cfg.api_key}"], body, 12000)?
+        if response.status < 200 || response.status >= 300 { fail bot_err("LLM HTTP ${response.status}: ${response.body}") }
+        if response.body.trim().starts_with("data:") || response.body.trim().starts_with(":") { parse_openai_sse_body(response.body)? } else { parse_chat_response_json(response.body)? }
+    }
+    parsed.content
+}
 pub fn fetch_models_for_provider(base_url: str, api_key: str, wire: WireKind, timeout_ms: u64) -> std.Vec<str>
     needs { std.sys.Process, std.sys.Fs } fails { BotError } {
     let url = models_endpoint(base_url)

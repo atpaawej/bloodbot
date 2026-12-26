@@ -86,3 +86,50 @@ test "session sorting orders most recently updated first" {
     assert list[1].id == "c"
     assert list[2].id == "a"
 }
+
+test "is_generic_prompt catches greetings and fillers" {
+    assert is_generic_prompt("hi")
+    assert is_generic_prompt("hii")
+    assert is_generic_prompt("HIII!!!")
+    assert is_generic_prompt("hey")
+    assert is_generic_prompt("Hello!")
+    assert is_generic_prompt("yo")
+    assert is_generic_prompt("sup?")
+    assert is_generic_prompt("ok")
+    assert is_generic_prompt("Okay.")
+    assert is_generic_prompt("thanks!")
+    assert is_generic_prompt("test")
+    assert is_generic_prompt("what can you do?")
+    assert is_generic_prompt("what can you doo")
+    assert is_generic_prompt("   ...  ")
+    assert !is_generic_prompt("Fix login redirect bug")
+    assert !is_generic_prompt("Explain how effects work in Blood")
+    assert !is_generic_prompt("Add auto-titling to sessions")
+}
+
+test "clean_generated_title strips markdown quotes prefixes and clips" {
+    assert clean_generated_title("") == ""
+    assert clean_generated_title("   \n  \"\"  ") == ""
+    assert clean_generated_title("\"Fix login redirect.\"") == "Fix login redirect"
+    assert clean_generated_title("**Title: `Fix login redirect.`**") == "Fix login redirect"
+    assert clean_generated_title("# Title: Refactor session store\nExtra explanation") == "Refactor session store"
+    assert clean_generated_title("title: 'Add quiet LLM call.'") == "Add quiet LLM call"
+    let long_clean = clean_generated_title("Implement silent automatic session title generation across all configured providers")
+    assert long_clean.ends_with("…")
+    assert visible_width(long_clean) <= 48
+}
+
+test "should_auto_title respects custom titles forks and generic prompts" {
+    let base = new_session_info("ses_1", "", "hii", "/repo", 1000)
+    assert should_auto_title(base, "Fix login redirect", false)
+    assert !should_auto_title(base, "hello!", false)
+    assert !should_auto_title(base, "Fix login redirect", true)
+    let untitled = new_session_info("ses_1", "", "Untitled session", "/repo", 1000)
+    assert should_auto_title(untitled, "Fix login redirect", false)
+    let by_id = new_session_info("ses_1", "", "ses_1", "/repo", 1000)
+    assert should_auto_title(by_id, "Fix login redirect", false)
+    let forked = new_session_info("ses_2", "ses_1", "hii", "/repo", 1000)
+    assert !should_auto_title(forked, "Fix login redirect", false)
+    let named = new_session_info("ses_1", "", "Existing real title", "/repo", 1000)
+    assert !should_auto_title(named, "Fix login redirect", false)
+}

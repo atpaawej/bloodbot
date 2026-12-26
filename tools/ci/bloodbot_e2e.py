@@ -35,8 +35,10 @@ def server(error=False, tools=False):
             body['authorization']=self.headers.get('Authorization')
             requests.append((self.path, body))
             index = len(requests)-1
-            msg = {'role': 'assistant', 'content': 'E2E_FINAL_REPLY'}
-            if tools and index < 3:
+            msgs = body.get('messages', [])
+            is_title_req = any(m.get('role') == 'system' and 'session title' in m.get('content', '').lower() for m in msgs)
+            msg = {'role': 'assistant', 'content': '"Fix login redirect."' if is_title_req else 'E2E_FINAL_REPLY'}
+            if tools and index < 3 and not is_title_req:
                 name, args = [('write', {'path':'proof.txt','content':'verified\n'}), ('read', {'path':'proof.txt'}), ('bash', {'command':'cat proof.txt > shell-proof.txt'})][index]
                 msg = {'role':'assistant','content':None,'tool_calls':[{'id':f'call{index}','type':'function','function':{'name':name,'arguments':json.dumps(args)}}]}
             payload = json.dumps({'error':{'message':'synthetic unauthorized'}} if error else {'choices':[{'message':msg,'finish_reason':'stop'}]}).encode()
@@ -120,14 +122,16 @@ def scenario(binary, kind):
             def composer():
                 return [''.join(row).rstrip() for row in screen.lines if ''.join(row).startswith('❯')][-1]
             def submit(expected):
-                count = len(requests)
+                def chat_reqs():
+                    return [r for r in requests if not any(m.get('role') == 'system' and 'session title' in m.get('content', '').lower() for m in r[1].get('messages', []))]
+                count = len(chat_reqs())
                 os.write(master, b'\r')
                 deadline = time.monotonic() + 15
-                while len(requests) == count or 'E2E_FINAL_REPLY' not in raw.decode(errors='replace'):
+                while len(chat_reqs()) == count or 'E2E_FINAL_REPLY' not in raw.decode(errors='replace'):
                     assert time.monotonic() < deadline, raw.decode(errors='replace')
                     drain()
                 drain(.3)
-                body = requests[-1][1]
+                body = chat_reqs()[-1][1]
                 users = [m for m in body['messages'] if m['role'] == 'user']
                 assert users[-1]['content'] == expected, users
                 raw.clear()
@@ -150,17 +154,19 @@ def scenario(binary, kind):
                 lines = [''.join(row).rstrip() for row in screen.lines]
                 pidx = [i for i, line in enumerate(lines) if line.startswith('❯')][-1]
                 assert lines[pidx] == '❯ hello' and lines[pidx + 1] == '  world', lines[pidx:pidx + 3]
-                assert len(requests) == 2, requests
+                assert len([r for r in requests if not any(m.get('role') == 'system' and 'session title' in m.get('content', '').lower() for m in r[1].get('messages', []))]) == 2, requests
                 submit('hello\nworld')
                 # Ctrl+J (LF) inserts a newline in the composer; CR submits both lines.
-                count = len(requests)
+                def chat_reqs_now():
+                    return [r for r in requests if not any(m.get('role') == 'system' and 'session title' in m.get('content', '').lower() for m in r[1].get('messages', []))]
+                count = len(chat_reqs_now())
                 os.write(master, b'line1\x0aline2\r')
                 deadline = time.monotonic() + 15
-                while len(requests) == count or 'E2E_FINAL_REPLY' not in raw.decode(errors='replace'):
+                while len(chat_reqs_now()) == count or 'E2E_FINAL_REPLY' not in raw.decode(errors='replace'):
                     assert time.monotonic() < deadline, raw.decode(errors='replace')
                     drain()
                 drain(.3)
-                users = [m for m in requests[-1][1]['messages'] if m['role'] == 'user']
+                users = [m for m in chat_reqs_now()[-1][1]['messages'] if m['role'] == 'user']
                 assert users[-1]['content'] == 'line1\nline2', users
                 raw.clear()
                 # Force a same-text repaint after resizing with an ignored key.
@@ -280,12 +286,43 @@ def scenario(binary, kind):
                         return (state/'sessions'/f'{sid}.jsonl').read_bytes()
                     expect('new session'); expect('\x1b[?2004h'); expect('❯')
                     assert index()==[], index()
-                    command('session proof first message', 'E2E_FINAL_REPLY')
-                    # /status is a synchronization barrier after the turn is saved.
+                    # 1. Generic greeting turn must NOT trigger a permanent LLM title.
+                    title_reqs_before = [r for r in requests if any(m.get('role') == 'system' and 'session title' in m.get('content', '').lower() for m in r[1].get('messages', []))]
+                    command('hii', 'E2E_FINAL_REPLY')
                     command('/status', 'Auth:')
                     saved=index(); assert len(saved)==1, saved
                     original=saved[0]['id']
-                    assert saved[0]['title']=='session proof first message', saved
+                    assert saved[0]['title']=='hii', saved
+                    title_reqs_after_greet = [r for r in requests if any(m.get('role') == 'system' and 'session title' in m.get('content', '').lower() for m in r[1].get('messages', []))]
+                    assert len(title_reqs_after_greet) == len(title_reqs_before), title_reqs_after_greet
+                    # 2. First real turn silently auto-updates index.json title without leaking to terminal.
+                    raw.clear()
+                    os.write(master, b'session proof first message\r')
+                    expect('E2E_FINAL_REPLY')
+                    expect('\x1b[?2004h')
+                    expect('❯')
+                    turn_out = raw.decode(errors='replace')
+                    assert 'session title' not in turn_out.lower(), turn_out
+                    assert 'Fix login redirect' not in turn_out, turn_out
+                    after_reply = turn_out.split('E2E_FINAL_REPLY', 1)[1]
+                    assert 'Thinking…' not in after_reply, after_reply
+                    command('/status', 'Auth:')
+                    saved=index(); assert len(saved)==1, saved
+                    assert saved[0]['id']==original, saved
+                    assert saved[0]['title']=='Fix login redirect', saved
+                    title_reqs_after_real = [r for r in requests if any(m.get('role') == 'system' and 'session title' in m.get('content', '').lower() for m in r[1].get('messages', []))]
+                    assert len(title_reqs_after_real) == len(title_reqs_before) + 1, title_reqs_after_real
+                    # 3. Explicit /title Custom Name is never overwritten on subsequent turns.
+                    command('/title Custom Name', 'Title: Custom Name')
+                    assert next(s for s in index() if s['id']==original)['title']=='Custom Name'
+                    command('another real follow-up question', 'E2E_FINAL_REPLY')
+                    command('/status', 'Auth:')
+                    assert next(s for s in index() if s['id']==original)['title']=='Custom Name'
+                    title_reqs_after_custom = [r for r in requests if any(m.get('role') == 'system' and 'session title' in m.get('content', '').lower() for m in r[1].get('messages', []))]
+                    assert len(title_reqs_after_custom) == len(title_reqs_after_real), title_reqs_after_custom
+                    # Restore expected title label for the rest of the session flow assertions.
+                    command('/title session proof first message', 'Title: session proof first message')
+                    saved=index()
                     original_body=entries(original)
                     command('/new', 'new session')
                     assert index()==saved
