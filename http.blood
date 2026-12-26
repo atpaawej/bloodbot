@@ -2,22 +2,26 @@ namespace bloodbot;
 
 pub struct HttpResponse { status: u64, body: str }
 
-priv fn http_request(url: str, token: str, body: str, content_type: str, timeout_ms: u64) -> HttpResponse
+priv fn http_request_headers(url: str, extra_headers: std.Vec<str>, body: str, content_type: str, timeout_ms: u64) -> HttpResponse
     needs { std.sys.Process, std.sys.Fs } fails { BotError } {
-    if token.contains("\r") || token.contains("\n") { fail bot_err("Invalid bearer token") }
+    let header_text = ""
+    for header in extra_headers {
+        if header.contains("\r") || header.contains("\n") { fail bot_err("Invalid HTTP header") }
+        header_text.push("$header\n")
+    }
     try {
         let dir = auth_temp_dir("/tmp")?
         defer cleanup_auth_temp(dir)
         let headers = std.path.join(dir, "headers")
         let request = std.path.join(dir, "request")
         let response = std.path.join(dir, "response")
-        write_auth_private(headers, "Authorization: Bearer $token\n")?
+        write_auth_private(headers, header_text)?
         write_auth_private(request, body)?
         write_auth_private(response, "")?
         let cmd = std.sys.command("curl")
         let seconds = timeout_ms / 1000 + 1
         for arg in ["--silent", "--show-error", "--max-time", "$seconds", "--output", response.clone(), "--write-out", "%{http_code}", "--url", url.clone()] { std.sys.arg(mut cmd, arg) }
-        if !token.is_empty() { for arg in ["--header", "@$headers"] { std.sys.arg(mut cmd, arg) } }
+        if !extra_headers.is_empty() { for arg in ["--header", "@$headers"] { std.sys.arg(mut cmd, arg) } }
         if !content_type.is_empty() {
             for arg in ["--header", "Content-Type: $content_type", "--data-binary", "@$request"] { std.sys.arg(mut cmd, arg) }
         }
@@ -34,13 +38,26 @@ priv fn http_request(url: str, token: str, body: str, content_type: str, timeout
 
 pub fn http_get(url: str, bearer_token: str, timeout_ms: u64) -> HttpResponse
     needs { std.sys.Process, std.sys.Fs } fails { BotError } {
-    http_request(url, bearer_token, "", "", timeout_ms)?
+    let headers: std.Vec<str> = []
+    if !bearer_token.is_empty() { headers.push("Authorization: Bearer $bearer_token") }
+    http_request_headers(url, headers, "", "", timeout_ms)?
 }
 pub fn http_post_json(url: str, bearer_token: str, body: str, timeout_ms: u64) -> HttpResponse
     needs { std.sys.Process, std.sys.Fs } fails { BotError } {
-    http_request(url, bearer_token, body, "application/json", timeout_ms)?
+    let headers: std.Vec<str> = []
+    if !bearer_token.is_empty() { headers.push("Authorization: Bearer $bearer_token") }
+    http_request_headers(url, headers, body, "application/json", timeout_ms)?
 }
 pub fn http_post_form(url: str, body: str, timeout_ms: u64) -> HttpResponse
     needs { std.sys.Process, std.sys.Fs } fails { BotError } {
-    http_request(url, "", body, "application/x-www-form-urlencoded", timeout_ms)?
+    http_request_headers(url, [], body, "application/x-www-form-urlencoded", timeout_ms)?
+}
+
+pub fn http_get_headers(url: str, headers: std.Vec<str>, timeout_ms: u64) -> HttpResponse
+    needs { std.sys.Process, std.sys.Fs } fails { BotError } {
+    http_request_headers(url, headers, "", "", timeout_ms)?
+}
+pub fn http_post_json_headers(url: str, headers: std.Vec<str>, body: str, timeout_ms: u64) -> HttpResponse
+    needs { std.sys.Process, std.sys.Fs } fails { BotError } {
+    http_request_headers(url, headers, body, "application/json", timeout_ms)?
 }

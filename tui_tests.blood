@@ -233,17 +233,17 @@ test "prompt masking filtering title and cursor" {
 }
 
  test "activity summaries are compact" {
-    assert format_tool_summary("read_file", "{\"path\":\"main.blood\"}") == "read_file main.blood"
-    assert format_tool_summary("run_shell", "{\"command\":\"git status\"}") == "run_shell git status"
+    assert format_tool_summary("read", "{\"path\":\"main.blood\"}") == "read main.blood"
+    assert format_tool_summary("bash", "{\"command\":\"git status\"}") == "bash git status"
     assert format_tool_summary("search", "{\"query\":\"hello\"}") == "search hello"
-    assert format_tool_summary("read_file", "bad\njson") == "read_file bad json"
+    assert format_tool_summary("read", "bad\njson") == "read bad json"
     assert activity_verb(8) == "Thinking"
     assert activity_verb(7) == "Refining"
     assert pulse_glyph(6, true) == "·"
     assert pulse_glyph(2, false) == "*"
     assert format_thought_summary(2400) == "∴ Thought for 2.4s"
     assert format_thought_summary(100) == "∴ Thought for 0.1s"
-    assert render_event_commit(Event.ToolDone("read_file", true, "a\nb"), tui_plain_caps()) == "  ⎿ ok read_file: a b\n"
+    assert render_event_commit(Event.ToolDone("read", true, "a\nb"), tui_plain_caps()) == "  ⎿ ok read: a b\n"
 }
 
 
@@ -290,4 +290,13 @@ test "blood theme uses official blood-lang palette and honors no-color" {
     assert !prompt.contains("\x1b[1;36m")
     let plain_header = render_header(tui_test_state(), tui_plain_caps())
     assert !plain_header.contains("\x1b[")
+}
+
+test "tui summaries follow registry summary keys" {
+    for spec in builtin_tool_specs() {
+        let args = r#"{"path":"path-value","command":"command-value","query":"query-value","name":"name-value"}"#
+        let expected = if spec.summary_key.is_empty() { args.clone() } else { "${spec.summary_key}-value" }
+        assert format_tool_summary(spec.name, args) == "${spec.name} ${clamp_cols(expected, 120)}"
+    }
+    assert format_tool_summary("unknown", "{}") == "unknown {}"
 }

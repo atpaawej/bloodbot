@@ -48,7 +48,7 @@ def main():
                 marker = f'TURN_{turn:03d}_OK'
                 msg = {'role': 'assistant', 'content': marker}
                 if turn % 10 == 0 and stage < 2:
-                    name = ('write_file', 'read_file')[stage]
+                    name = ('write', 'read')[stage]
                     arguments = {'path': f'proof-{turn}.txt'}
                     if stage == 0:
                         arguments['content'] = marker + '\n'

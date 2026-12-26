@@ -136,7 +136,21 @@ Target: `build/bloodbot` (Linux x86_64, Clang 21.1.8 + Blood 0.0.19) inside temp
   - Latency min/median/p95/max: **75.5 / 100.2 / 317.0 / 468.3 ms**
   - RSS turns 1/25/50/75/100: **2752 / 2792 / 2836 / 2868 / 2920 kB** (+168 kB)
   - No alternate screen · terminal restored cleanly.
-- Not verified: live OpenAI browser approval/subscription entitlement, native Codex Responses/Anthropic transports, macOS/arm64 execution.
+### Full provider transports, ToolSpec, and multi-provider /models — 2026-12-26
+
+Target: `build/bloodbot` (Linux x86_64, Clang 21.1.8 + Blood 0.0.19) with temporary workspace/state directories and local HTTP/OAuth stand-ins.
+
+- `bash tools/ci/verify.sh` → **exit `0`**:
+  - `blood check`: passed
+  - Harness self-tests: **2/2 passed**
+  - Native tests: **94/94 passed**
+  - Real CLI/PTY E2E: **9/9 passed** (`help`, `tools`, `error`, `codex_responses`, `anthropic_messages`, `pty`, `login_wizard`, `slash_menu`, `codex_oauth`)
+- `python3 tools/ci/stress_100_e2e.py --binary build/bloodbot --turns 100` → **exit `0`**:
+  - **100/100** turns · **240/240** JSONL records (exact order & markers)
+  - Latency min/median/p95/max: **76.4 / 83.9 / 172.4 / 568.5 ms**
+  - RSS turns 1/25/50/75/100: **2900 / 2940 / 2992 / 3016 / 3076 kB** (+176 kB)
+  - No alternate screen · terminal restored cleanly.
+- Not verified: live paid-provider calls (OpenRouter/Anthropic/OpenAI), live Codex Responses inference against `chatgpt.com` with user's subscription token, macOS/arm64 execution.
 
 ## Readability and activity formatting verification
 
@@ -187,3 +201,22 @@ Partial architecture/OAuth integration verification (2026-12-26):
 - Stress output observed: `Completed turns | 100/100`, `Exit code | 0`, `No alternate screen | True`, `Terminal restored | True`, `JSONL integrity | True`. This stress log predates completion of the current verification build, so it is not proof of the final binary.
 - Line counts: main.blood 135, term.blood 179, app.blood 230, http.blood 46.
 - UNVERIFIED: dedicated Codex OAuth fixture scenario is not implemented; 8/8 requirement not met. OAuth listener URL visibility while `run_status` waits needs correction/verification in auth.blood (outside assigned ownership). Full verify invocation with the former placeholder-based PTY expectation is still pending its OAuth timeout. No completion claim.
+
+### Partial wiring verification — 2026-12-26
+
+Not ready to ship. `blood check` passed; native tests 94/94; binary built.
+`bash tools/ci/verify.sh` exited 1: 7/8 E2E scenarios passed (help,
+tools, error, pty, login_wizard, slash_menu, codex_oauth). The obsolete
+transport-refusal assertion failed after enabling transports; it contacted the
+public Anthropic endpoint with the harness credential and received HTTP 401.
+This scenario must be replaced with local transport stand-ins before rerunning.
+The required 10-scenario suite is not implemented or proved.
+
+Isolated PTY stress run exited 0: 100/100 turns, 240/240 JSONL records in exact
+order, terminal restored, no alternate screen. Latency min/median/p95/max:
+71.407/78.129/97.475/103.314 ms; RSS 2844 to 3024 kB (+180 kB).
+
+Outstanding: cross-provider cached inline model picker, Codex post-login model
+picker, local Responses and Anthropic E2E scenarios, and real-pass proof of
+OAuth refresh and startup restoration. Existing passing tests do not prove
+those new branches.

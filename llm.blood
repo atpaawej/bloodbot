@@ -98,12 +98,14 @@ pub fn curl_complete(messages: std.Vec<Message>, tools_json: str, cfg: Config) -
     needs { std.sys.Process, std.sys.Fs } fails { BotError } {
     let response = http_post_json(chat_endpoint(cfg.base_url), cfg.api_key, build_chat_request_json(messages, tools_json, cfg.model), 120000)?
     if response.status < 200 || response.status >= 300 { fail bot_err("LLM HTTP ${response.status}: ${response.body}") }
-    parse_chat_response_json(response.body)?
+    if response.body.trim().starts_with("data:") || response.body.trim().starts_with(":") { parse_openai_sse_body(response.body)? } else { parse_chat_response_json(response.body)? }
 }
 
 pub layer OpenAiCurlLlm: Llm needs { std.sys.Process, std.sys.Fs } {
     fn complete(messages: std.Vec<Message>, tools_json: str, cfg: Config) -> LlmResponse fails { BotError } {
-        curl_complete(messages, tools_json, cfg)?
+        if cfg.base_url.contains("/backend-api/codex") || cfg.base_url.trim().ends_with("/responses") { codex_responses_complete(messages, tools_json, cfg)? }
+        else if cfg.base_url.contains("api.anthropic.com") || cfg.base_url.trim().ends_with("/messages") { anthropic_complete(messages, tools_json, cfg)? }
+        else { curl_complete(messages, tools_json, cfg)? }
     }
 }
 
@@ -116,7 +118,214 @@ pub fn models_endpoint(base_url: str) -> str {
 
 pub fn fetch_models_curl(base_url: str, api_key: str, timeout_ms: u64) -> std.Vec<str>
     needs { std.sys.Process, std.sys.Fs } fails { BotError } {
-    let response = http_get(models_endpoint(base_url), api_key, timeout_ms)?
+    fetch_models_for_provider(base_url, api_key, .OpenAiChat, timeout_ms)?
+}
+
+pub fn codex_responses_endpoint(base_url: str) -> str {
+    let base = base_url.clone()
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    if base.ends_with("/responses") { base } else { "$base/responses" }
+}
+pub fn anthropic_messages_endpoint(base_url: str) -> str {
+    let base = base_url.clone()
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    if base == "https://api.anthropic.com" { base.push("/v1") }
+    if base.ends_with("/messages") { base } else { "$base/messages" }
+}
+
+pub fn parse_anthropic_response_json(body: str) -> LlmResponse fails { BotError } {
+    try {
+        let bytes = std.bytes.of_str(body)
+        let root = std.json.Cursor.new(bytes)
+        if root.opt_field("error")? is .Some(error) { fail bot_err(error.str_or("message", "Anthropic API error")?) }
+        let content = ""
+        let calls: std.Vec<ToolCall> = []
+        let blocks = root.field("content")?
+        while blocks.next_elem()? is .Some(block) {
+            let kind = block.field("type")?.as_str()?
+            if kind == "text" { content.push(block.field("text")?.as_str()?) }
+            if kind == "tool_use" {
+                calls.push(ToolCall { id: block.field("id")?.as_str()?, name: block.field("name")?.as_str()?, args_json: json_raw_text(block.field("input")?)? })
+            }
+        }
+        LlmResponse { content, tool_calls: move calls, finish_reason: root.str_or("stop_reason", "")? }
+    } catch { std.json.Bad { .. } => fail bot_err("Invalid Anthropic response JSON"), _ => ? }
+}
+
+fn json_raw_text(cursor: std.json.Cursor) -> str fails { std.json.Bad } {
+    let raw = cursor.raw()?
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(raw)
+    // JSON input has already been validated as UTF-8 by the cursor.
+    try { out.to_str()? } catch { std.Malformed { .. } => "null" }
+}
+
+fn native_tools(tools_json: str, anthropic: bool) -> str {
+    if tools_json.trim().is_empty() { return "[]" }
+    try {
+        let bytes = std.bytes.of_str(tools_json)
+        let array = std.json.Cursor.new(bytes)
+        let tools: std.Vec<str> = []
+        while array.next_elem()? is .Some(tool) {
+            let f = tool.field("function")?
+            let name = std.json.encode(f.field("name")?.as_str()?)
+            let description = std.json.encode(f.str_or("description", "")?)
+            let parameters = if f.opt_field("parameters")? is .Some(p) { json_raw_text(p)? } else { "{}" }
+            if anthropic { tools.push("{\"name\":$name,\"description\":$description,\"input_schema\":$parameters}") }
+            else { tools.push("{\"type\":\"function\",\"name\":$name,\"description\":$description,\"parameters\":$parameters}") }
+        }
+        "[${std.text.join(tools, ",")}]"
+    } catch { std.json.Bad { .. } => "[]" }
+}
+
+pub fn build_codex_responses_request_json(messages: std.Vec<Message>, tools_json: str, model: str) -> str {
+    let instructions: std.Vec<str> = []
+    let input: std.Vec<str> = []
+    for msg in messages {
+        let text = std.json.encode(msg.content)
+        if msg.role == Role.System { instructions.push(msg.content.clone()) }
+        if msg.role == Role.User { input.push("{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":$text}]}") }
+        if msg.role == Role.Assistant {
+            if !msg.content.is_empty() { input.push("{\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":$text}]}") }
+            for call in msg.tool_calls {
+                input.push("{\"type\":\"function_call\",\"call_id\":${std.json.encode(call.id)},\"name\":${std.json.encode(call.name)},\"arguments\":${std.json.encode(call.args_json)}}")
+            }
+        }
+        if msg.role == Role.Tool { input.push("{\"type\":\"function_call_output\",\"call_id\":${std.json.encode(msg.tool_call_id)},\"output\":$text}") }
+    }
+    "{\"model\":${std.json.encode(model)},\"instructions\":${std.json.encode(std.text.join(instructions, "\n"))},\"input\":[${std.text.join(input, ",")}],\"tools\":${native_tools(tools_json, false)},\"store\":false,\"stream\":true}"
+}
+
+pub fn build_anthropic_request_json(messages: std.Vec<Message>, tools_json: str, model: str) -> str {
+    let system: std.Vec<str> = []
+    let input: std.Vec<str> = []
+    for msg in messages {
+        if msg.role == Role.System { system.push(msg.content.clone()) }
+        else {
+            let blocks: std.Vec<str> = []
+            if msg.role == Role.Tool { blocks.push("{\"type\":\"tool_result\",\"tool_use_id\":${std.json.encode(msg.tool_call_id)},\"content\":${std.json.encode(msg.content)}}") }
+            else {
+                if !msg.content.is_empty() { blocks.push("{\"type\":\"text\",\"text\":${std.json.encode(msg.content)}}") }
+                for call in msg.tool_calls { blocks.push("{\"type\":\"tool_use\",\"id\":${std.json.encode(call.id)},\"name\":${std.json.encode(call.name)},\"input\":${call.args_json}}") }
+            }
+            let role = if msg.role == Role.Assistant { "assistant" } else { "user" }
+            input.push("{\"role\":${std.json.encode(role)},\"content\":[${std.text.join(blocks, ",")}]}")
+        }
+    }
+    "{\"model\":${std.json.encode(model)},\"system\":${std.json.encode(std.text.join(system, "\n"))},\"messages\":[${std.text.join(input, ",")}],\"tools\":${native_tools(tools_json, true)},\"max_tokens\":4096}"
+}
+
+pub fn parse_openai_sse_body(body: str) -> LlmResponse fails { BotError } {
+    try {
+        let content = ""
+        let calls: std.Vec<ToolCall> = []
+        let finish = ""
+        for line in body.lines() {
+            if line.starts_with("data:") {
+                let data = line[5..line.len()].trim()
+                if data == "[DONE]" { break }
+                if data.is_empty() { continue }
+                let bytes = std.bytes.of_str(data)
+                let root = std.json.Cursor.new(bytes)
+                if root.opt_field("error")? is .Some(e) { fail bot_err(e.str_or("message", "LLM stream error")?) }
+                let choices = root.field("choices")?
+                while choices.next_elem()? is .Some(choice) {
+                    if choice.u64_or("index", 0)? == 0 {
+                        finish = choice.str_or("finish_reason", finish)?
+                        let delta = choice.field("delta")?
+                        content.push(delta.str_or("content", "")?)
+                        if delta.opt_field("tool_calls")? is .Some(parts) {
+                            while parts.next_elem()? is .Some(part) {
+                                let index = part.field("index")?.as_u64()?
+                                if index > calls.len() { fail bot_err("Invalid streamed tool index") }
+                                if index == calls.len() { calls.push(ToolCall { id: "", name: "", args_json: "" }) }
+                                calls[index].id.push(part.str_or("id", "")?)
+                                if part.opt_field("function")? is .Some(f) {
+                                    calls[index].name.push(f.str_or("name", "")?)
+                                    calls[index].args_json.push(f.str_or("arguments", "")?)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        LlmResponse { content, tool_calls: move calls, finish_reason: finish }
+    } catch { std.json.Bad { .. } => fail bot_err("Invalid OpenAI stream"), _ => ? }
+}
+
+fn parse_responses_json(body: str) -> LlmResponse fails { BotError } {
+    try {
+        let bytes = std.bytes.of_str(body)
+        let root = std.json.Cursor.new(bytes)
+        if root.opt_field("error")? is .Some(e) { fail bot_err(e.str_or("message", "Responses API error")?) }
+        let output = root.field("output")?
+        let content = ""
+        let calls: std.Vec<ToolCall> = []
+        while output.next_elem()? is .Some(item) {
+            let kind = item.str_or("type", "")?
+            if kind == "function_call" { calls.push(ToolCall { id: item.field("call_id")?.as_str()?, name: item.field("name")?.as_str()?, args_json: item.field("arguments")?.as_str()? }) }
+            if kind == "message" {
+                let blocks = item.field("content")?
+                while blocks.next_elem()? is .Some(block) { if block.str_or("type", "")? == "output_text" { content.push(block.field("text")?.as_str()?) } }
+            }
+        }
+        LlmResponse { content, tool_calls: move calls, finish_reason: root.str_or("status", "completed")? }
+    } catch { std.json.Bad { .. } => fail bot_err("Invalid Responses JSON"), _ => ? }
+}
+
+pub fn parse_codex_responses_body(body: str) -> LlmResponse fails { BotError } {
+    if body.trim().starts_with("{") { return parse_responses_json(body)? }
+    try {
+        let content = ""
+        let calls: std.Vec<ToolCall> = []
+        let finish = ""
+        for line in body.lines() {
+            if !line.starts_with("data:") { continue }
+            let data = line[5..line.len()].trim()
+            if data == "[DONE]" { break }
+            if data.is_empty() { continue }
+            let bytes = std.bytes.of_str(data)
+            let root = std.json.Cursor.new(bytes)
+            let kind = root.str_or("type", "")?
+            if kind == "error" { fail bot_err(root.str_or("message", "Responses stream error")?) }
+            if kind == "response.failed" { fail bot_err("Responses request failed") }
+            if kind == "response.output_text.delta" { content.push(root.field("delta")?.as_str()?) }
+            if kind == "response.output_item.done" {
+                let item = root.field("item")?
+                if item.str_or("type", "")? == "function_call" { calls.push(ToolCall { id: item.field("call_id")?.as_str()?, name: item.field("name")?.as_str()?, args_json: item.field("arguments")?.as_str()? }) }
+            }
+            if kind == "response.completed" {
+                let response = root.field("response")?
+                if response.opt_field("output")? is .Some(output) {
+                    let parsed = parse_responses_json(json_raw_text(response)?)?
+                    if !parsed.content.is_empty() || !parsed.tool_calls.is_empty() { return parsed }
+                }
+                finish = response.str_or("status", "completed")?
+            }
+        }
+        LlmResponse { content, tool_calls: move calls, finish_reason: finish }
+    } catch { std.json.Bad { .. } => fail bot_err("Invalid Responses stream"), _ => ? }
+}
+
+pub fn codex_responses_complete(messages: std.Vec<Message>, tools_json: str, cfg: Config) -> LlmResponse
+    needs { std.sys.Process, std.sys.Fs } fails { BotError } {
+    let response = http_post_json_headers(codex_responses_endpoint(cfg.base_url), ["Authorization: Bearer ${cfg.api_key}", "Accept: text/event-stream"], build_codex_responses_request_json(messages, tools_json, cfg.model), 120000)?
+    if response.status < 200 || response.status >= 300 { fail bot_err("Responses HTTP ${response.status}: ${response.body}") }
+    parse_codex_responses_body(response.body)?
+}
+pub fn anthropic_complete(messages: std.Vec<Message>, tools_json: str, cfg: Config) -> LlmResponse
+    needs { std.sys.Process, std.sys.Fs } fails { BotError } {
+    let response = http_post_json_headers(anthropic_messages_endpoint(cfg.base_url), ["x-api-key: ${cfg.api_key}", "anthropic-version: 2023-06-01"], build_anthropic_request_json(messages, tools_json, cfg.model), 120000)?
+    if response.status < 200 || response.status >= 300 { fail bot_err("Anthropic HTTP ${response.status}: ${response.body}") }
+    parse_anthropic_response_json(response.body)?
+}
+pub fn fetch_models_for_provider(base_url: str, api_key: str, wire: WireKind, timeout_ms: u64) -> std.Vec<str>
+    needs { std.sys.Process, std.sys.Fs } fails { BotError } {
+    let headers: std.Vec<str> = []
+    if wire == WireKind.Anthropic { headers.push("x-api-key: $api_key"); headers.push("anthropic-version: 2023-06-01") }
+    else { if !api_key.is_empty() { headers.push("Authorization: Bearer $api_key") } }
+    let response = http_get_headers(models_endpoint(base_url), headers, timeout_ms)?
     if response.status < 200 || response.status >= 300 { fail bot_err("Models HTTP ${response.status}") }
     parse_models_response_json(response.body)?
 }

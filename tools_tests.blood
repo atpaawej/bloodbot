@@ -80,6 +80,18 @@ test "tools schema is valid JSON with all ten function definitions" {
         assert !definition.function.description.is_empty()
         names.push(definition.function.name.clone())
     }
-    assert names == ["read_file", "write_file", "edit_file", "list_dir", "search", "run_shell", "skill_list", "skill_load", "skill_save", "memory_search"]
+    assert names == ["read", "write", "edit", "ls", "search", "bash", "skill_list", "skill_load", "skill_save", "memory_search"]
 }
 
+
+test "tools registry supplies schema and lookup" {
+    let specs = builtin_tool_specs()
+    assert specs.len() == 10
+    for spec in specs {
+        assert find_tool_spec(spec.name) == .Some(spec.clone())
+        assert tools_schema_json().contains(spec.parameters_json)
+        assert tools_schema_json().contains(std.json.encode(spec.name))
+        assert !spec.description.is_empty()
+    }
+    assert find_tool_spec("missing") == .None
+}

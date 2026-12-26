@@ -35,7 +35,7 @@ def server(error=False, tools=False):
             index = len(requests)-1
             msg = {'role': 'assistant', 'content': 'E2E_FINAL_REPLY'}
             if tools and index < 3:
-                name, args = [('write_file', {'path':'proof.txt','content':'verified\n'}), ('read_file', {'path':'proof.txt'}), ('run_shell', {'command':'cat proof.txt > shell-proof.txt'})][index]
+                name, args = [('write', {'path':'proof.txt','content':'verified\n'}), ('read', {'path':'proof.txt'}), ('bash', {'command':'cat proof.txt > shell-proof.txt'})][index]
                 msg = {'role':'assistant','content':None,'tool_calls':[{'id':f'call{index}','type':'function','function':{'name':name,'arguments':json.dumps(args)}}]}
             payload = json.dumps({'error':{'message':'synthetic unauthorized'}} if error else {'choices':[{'message':msg,'finish_reason':'stop'}]}).encode()
             self.send_response(401 if error else 200)
@@ -104,10 +104,59 @@ def scenario(binary, kind):
             assert messages[-1]['content']=='E2E_FINAL_REPLY' and len(requests)==4
         elif kind=='error':
             code,out=run(binary,env,'hello'); assert (code!=0 or 'Error:' in out) and '401' in out, out
-        elif kind=='transport':
-            for provider in ('anthropic','openai-codex'):
-                code,out=run(binary,env,'--provider',provider,'hello'); assert 'transport not implemented' in out, out
-            assert not requests
+        elif kind=='codex_responses':
+            hits = []
+            class RespHandler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, *args): pass
+                def do_POST(self):
+                    body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                    hits.append((self.path, self.headers.get('Authorization'), body))
+                    if len(hits) == 1:
+                        sse = (
+                            'data: ' + json.dumps({'type': 'response.output_item.done', 'item': {'type': 'function_call', 'call_id': 'c1', 'name': 'write', 'arguments': json.dumps({'path': 'codex.txt', 'content': 'codex-ok\n'})}}) + '\n\n'
+                            'data: ' + json.dumps({'type': 'response.completed', 'response': {'output': [{'type': 'function_call', 'call_id': 'c1', 'name': 'write', 'arguments': json.dumps({'path': 'codex.txt', 'content': 'codex-ok\n'})}]}}) + '\n\n'
+                        ).encode()
+                    else:
+                        sse = (
+                            'data: ' + json.dumps({'type': 'response.output_text.delta', 'delta': 'CODEX_OK'}) + '\n\n'
+                            'data: ' + json.dumps({'type': 'response.completed', 'response': {'output': []}}) + '\n\n'
+                        ).encode()
+                    self.send_response(200); self.send_header('Content-Type', 'text/event-stream')
+                    self.send_header('Content-Length', str(len(sse))); self.end_headers(); self.wfile.write(sse)
+            srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), RespHandler)
+            thr = threading.Thread(target=srv.serve_forever, daemon=True); thr.start()
+            try:
+                cenv = dict(env, BLOODBOT_BASE_URL=f'http://127.0.0.1:{srv.server_port}/backend-api/codex', BLOODBOT_API_KEY='codex-test-tok')
+                code, out = run(binary, cenv, '--session', 'codex', 'run codex')
+                assert code == 0 and out.count('CODEX_OK') == 1, out
+                assert (workspace/'codex.txt').read_text() == 'codex-ok\n'
+                assert hits[0][0] == '/backend-api/codex/responses' and hits[0][1] == 'Bearer codex-test-tok'
+            finally:
+                srv.shutdown(); srv.server_close(); thr.join()
+        elif kind=='anthropic_messages':
+            hits = []
+            class AnthHandler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, *args): pass
+                def do_POST(self):
+                    body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                    hits.append((self.path, self.headers.get('x-api-key'), self.headers.get('anthropic-version'), body))
+                    if len(hits) == 1:
+                        msg = {'content': [{'type': 'tool_use', 'id': 'tu1', 'name': 'write', 'input': {'path': 'anth.txt', 'content': 'anth-ok\n'}}], 'stop_reason': 'tool_use'}
+                    else:
+                        msg = {'content': [{'type': 'text', 'text': 'ANTH_OK'}], 'stop_reason': 'end_turn'}
+                    payload = json.dumps(msg).encode()
+                    self.send_response(200); self.send_header('Content-Type', 'application/json')
+                    self.send_header('Content-Length', str(len(payload))); self.end_headers(); self.wfile.write(payload)
+            srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), AnthHandler)
+            thr = threading.Thread(target=srv.serve_forever, daemon=True); thr.start()
+            try:
+                aenv = dict(env, BLOODBOT_BASE_URL=f'http://127.0.0.1:{srv.server_port}/v1/messages', BLOODBOT_API_KEY='anth-test-key')
+                code, out = run(binary, aenv, '--session', 'anth', 'run anth')
+                assert code == 0 and out.count('ANTH_OK') == 1, out
+                assert (workspace/'anth.txt').read_text() == 'anth-ok\n'
+                assert hits[0][0] == '/v1/messages' and hits[0][1] == 'anth-test-key' and hits[0][2] == '2023-06-01'
+            finally:
+                srv.shutdown(); srv.server_close(); thr.join()
         else:
             if kind=='login_wizard': env.pop('BLOODBOT_API_KEY',None)
             master,slave=pty.openpty()
@@ -172,7 +221,9 @@ def scenario(binary, kind):
                             except OSError:
                                 assert time.monotonic() < deadline, 'callback listener never became ready'
                                 time.sleep(0.05)
-                        expect('Connected:')
+                        expect('Choose model')
+                        os.write(master, b'\n')
+                        expect('Connected: openai-codex /')
                         assert stat.S_IMODE((state/'auth.json').stat().st_mode) == 0o600
                         entries = json.loads((state/'auth.json').read_text())
                         assert any(e['provider_id'] == 'openai-codex' and e['kind'] == 'oauth' and e['access_token'] == 'fake-codex-access' for e in entries), entries
@@ -194,8 +245,13 @@ def scenario(binary, kind):
                             if needle in text and (absent is None or absent not in text): return text
                             assert time.monotonic()<deadline, text
                     def assert_cursor_on(prefix):
-                        rows=[i for i,r in enumerate(screen.lines) if ''.join(r).startswith(prefix)]
-                        assert rows and screen.row==rows[-1] and screen.col==len(prefix), (prefix, screen.row, screen.col, screen.text())
+                        deadline=time.monotonic()+5
+                        while True:
+                            rows=[i for i,r in enumerate(screen.lines) if ''.join(r).startswith(prefix)]
+                            if rows and screen.row==rows[-1] and screen.col==len(prefix): return
+                            assert time.monotonic()<deadline, (prefix, screen.row, screen.col, screen.text())
+                            if select.select([master],[],[],.05)[0]:
+                                data=os.read(master,65536); raw.extend(data); screen.feed(data)
                     visible('❯')
                     assert_cursor_on('❯ ')
                     os.write(master,b'/')
@@ -246,7 +302,7 @@ def scenario(binary, kind):
                     assert not screen.saw_alt_screen
                     return
                 # Prompt against the isolated endpoint before switching to curated Ollama.
-                for command, expected in [('hello','E2E_FINAL_REPLY'),('/help','show commands'),('/providers','OpenRouter'),('/provider ollama','Provider: ollama'),('/models','Ollama models'),('/model local-proof','Model: local-proof'),('/status','Auth:'),('/new','Session: session-1')]:
+                for command, expected in [('hello','E2E_FINAL_REPLY'),('/help','show commands'),('/providers','OpenRouter'),('/provider ollama','Provider: ollama'),('/models\n','Model:'),('/model local-proof','Model: local-proof'),('/status','Auth:'),('/new','Session: session-1')]:
                     raw.clear(); os.write(master,(command+'\n').encode()); expect(expected)
                     if command.startswith('/login'): expect('https://auth.openai.com/')
                 raw.clear(); os.write(master,b'/clear\n'); expect('bloodbot')
@@ -257,7 +313,7 @@ def scenario(binary, kind):
 
 def main():
     parser=argparse.ArgumentParser(); parser.add_argument('--self-test',action='store_true'); parser.add_argument('--binary',default='build/bloodbot'); args=parser.parse_args()
-    tests=[('terminal screen',self_screen),('HTTP stand-in',self_http)] if args.self_test else [(name,lambda name=name:scenario(str(Path(args.binary).resolve()),name)) for name in ('help','tools','error','transport','pty','login_wizard','slash_menu','codex_oauth')]
+    tests=[('terminal screen',self_screen),('HTTP stand-in',self_http)] if args.self_test else [(name,lambda name=name:scenario(str(Path(args.binary).resolve()),name)) for name in ('help','tools','error','codex_responses','anthropic_messages','pty','login_wizard','slash_menu','codex_oauth')]
     failures=0
     for name, test in tests:
         try: test(); print('PASS:',name)

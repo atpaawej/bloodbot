@@ -120,3 +120,42 @@ test "providers model formatting aligns columns and shows compact context" {
     empty.models = []
     assert format_models_list(empty, "") == "OpenAI models\n"
 }
+
+test "providers cache freshness handles expiry future and zero TTL" {
+    let entry = CachedModels { provider_id: "openai", fetched_at_ms: 100, models: [] }
+    assert cache_is_fresh(entry, 100, 10)
+    assert cache_is_fresh(entry, 109, 10)
+    assert !cache_is_fresh(entry, 110, 10)
+    assert !cache_is_fresh(entry, 99, 10)
+    assert !cache_is_fresh(entry, 100, 0)
+}
+
+test "providers cache upsert replaces deduplicates and preserves other providers" {
+    let a = CachedModels { provider_id: "a", fetched_at_ms: 1, models: ["old"] }
+    let b = CachedModels { provider_id: "b", fetched_at_ms: 2, models: [] }
+    let next = CachedModels { provider_id: "a", fetched_at_ms: 3, models: ["new"] }
+    assert upsert_models_cache([], a) == [a.clone()]
+    assert upsert_models_cache([b.clone()], a) == [b.clone(), a.clone()]
+    assert upsert_models_cache([a.clone(), b.clone(), a.clone()], next) == [next.clone(), b.clone()]
+}
+
+test "providers cache lookup matches exact provider identity" {
+    let a = CachedModels { provider_id: "a", fetched_at_ms: 1, models: ["x"] }
+    assert find_models_cache([a.clone()], "a") == .Some(a.clone())
+    assert find_models_cache([a.clone()], "A").is_none()
+    assert find_models_cache([], "a").is_none()
+}
+
+test "providers saved selection JSON roundtrip" {
+    let state = SavedProviderState { provider_id: "custom", model: "模型\"test", base_url: "http://localhost/v1" }
+    assert std.json.decode<SavedProviderState>(std.json.encode(state))? == state
+    assert provider_state_path("/tmp/state") == "/tmp/state/config.json"
+}
+
+test "providers cached models JSON roundtrip" {
+    let entry = CachedModels { provider_id: "custom", fetched_at_ms: 18446744073709551615, models: ["模型", "a\"b"] }
+    assert std.json.decode<CachedModels>(std.json.encode(entry))? == entry
+    let entries: std.Vec<CachedModels> = [entry.clone()]
+    assert std.json.decode<std.Vec<CachedModels>>(std.json.encode(entries))? == [entry]
+    assert models_cache_path("/tmp/state") == "/tmp/state/models-cache.json"
+}

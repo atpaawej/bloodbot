@@ -110,11 +110,12 @@ priv struct TuiSummaryArgs { path: str = "", command: str = "", query: str = "",
 pub fn format_tool_summary(name: str, args_json: str) -> str {
     let preview = try {
         let args = std.json.decode<TuiSummaryArgs>(args_json)?
-        match name {
-            "read_file" | "write_file" | "edit_file" | "list_dir" => args.path,
-            "run_shell" => args.command,
-            "search" | "memory_search" => args.query,
-            "skill_load" | "skill_save" => args.name,
+        let key = if find_tool_spec(name) is .Some(spec) { spec.summary_key } else { "" }
+        match key {
+            "path" => args.path,
+            "command" => args.command,
+            "query" => args.query,
+            "name" => args.name,
             _ => "",
         }
     } catch { std.json.Bad { .. } => "" }

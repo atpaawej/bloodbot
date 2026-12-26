@@ -21,11 +21,11 @@ pub struct ProviderSpec {
     models: std.Vec<ModelSpec>,
 }
 
-fn registry_model(id: str, label: str, context_window: u64, supports_tools: bool) -> ModelSpec {
+priv fn registry_model(id: str, label: str, context_window: u64, supports_tools: bool) -> ModelSpec {
     ModelSpec { id: id.clone(), label: label.clone(), context_window, supports_tools }
 }
 
-fn registry_provider(id: str, name: str, base_url: str, api_key_env: str,
+priv fn registry_provider(id: str, name: str, base_url: str, api_key_env: str,
     wire: WireKind, auth_kind: AuthKind, models: std.Vec<ModelSpec>) -> ProviderSpec {
     ProviderSpec {
         id: id.clone(), name: name.clone(), base_url: base_url.clone(),
@@ -208,4 +208,74 @@ pub fn format_models_list(p: ProviderSpec, active_model: str) -> str {
         out.push("$marker ${registry_pad(model.id, id_width)}  ${registry_pad(model.label, label_width)}  ${registry_context(model.context_window)}\n")
     }
     out
+}
+
+@derive(std.Eq, std.Json)
+pub struct SavedProviderState { provider_id: str, model: str, base_url: str }
+
+pub fn provider_state_path(state_dir: str) -> str {
+    std.path.join(state_dir, "config.json")
+}
+
+pub fn load_provider_state(state_dir: str) -> Option<SavedProviderState> needs { std.sys.Fs } {
+    try { .Some(std.json.decode<SavedProviderState>(std.sys.Fs.read_text(provider_state_path(state_dir))?)?) }
+    catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+        std.json.Bad { .. } => .None,
+    }
+}
+
+pub fn save_provider_state(state_dir: str, state: SavedProviderState) needs { std.sys.Fs } fails { BotError } {
+    try {
+        std.sys.Fs.make_dir_all(state_dir)?
+        std.sys.write_text(provider_state_path(state_dir), std.json.encode(state))?
+    } catch { std.sys.IoError { .. } => fail bot_err("Cannot save provider selection") }
+}
+
+@derive(std.Eq, std.Json)
+pub struct CachedModels { provider_id: str, fetched_at_ms: u64, models: std.Vec<str> }
+
+pub fn models_cache_path(state_dir: str) -> str {
+    std.path.join(state_dir, "models-cache.json")
+}
+
+/// Future timestamps are invalid; an entry expires exactly at its TTL.
+pub fn cache_is_fresh(entry: CachedModels, now_ms: u64, ttl_ms: u64) -> bool {
+    now_ms >= entry.fetched_at_ms && now_ms - entry.fetched_at_ms < ttl_ms
+}
+
+pub fn load_models_cache(state_dir: str) -> std.Vec<CachedModels> needs { std.sys.Fs } {
+    try { std.json.decode<std.Vec<CachedModels>>(std.sys.Fs.read_text(models_cache_path(state_dir))?)? }
+    catch {
+        std.sys.IoError { .. } => [],
+        std.Malformed { .. } => [],
+        std.json.Bad { .. } => [],
+    }
+}
+
+pub fn save_models_cache(state_dir: str, entries: std.Vec<CachedModels>) needs { std.sys.Fs } fails { BotError } {
+    try {
+        std.sys.Fs.make_dir_all(state_dir)?
+        std.sys.write_text(models_cache_path(state_dir), std.json.encode(entries))?
+    } catch { std.sys.IoError { .. } => fail bot_err("Cannot save models cache") }
+}
+
+pub fn upsert_models_cache(entries: std.Vec<CachedModels>, entry: CachedModels) -> std.Vec<CachedModels> {
+    let out: std.Vec<CachedModels> = []
+    let replaced = false
+    for old in entries {
+        if old.provider_id == entry.provider_id {
+            if !replaced { out.push(entry.clone()); replaced = true }
+        } else { out.push(old.clone()) }
+    }
+    if !replaced { out.push(entry.clone()) }
+    out
+}
+
+pub fn find_models_cache(entries: std.Vec<CachedModels>, provider_id: str) -> Option<CachedModels> {
+    for entry in entries {
+        if entry.provider_id == provider_id { return .Some(entry.clone()) }
+    }
+    .None
 }

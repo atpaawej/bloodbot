@@ -110,3 +110,59 @@ test "models endpoint normalization" {
     assert models_endpoint("https://example.com/v1/models/") == "https://example.com/v1/models"
     assert models_endpoint("https://example.com/v1/chat/completions/") == "https://example.com/v1/models"
 }
+
+test "llm native endpoints" {
+    assert codex_responses_endpoint("https://chatgpt.com/backend-api/codex/") == "https://chatgpt.com/backend-api/codex/responses"
+    assert codex_responses_endpoint("https://example/responses/") == "https://example/responses"
+    assert anthropic_messages_endpoint("https://api.anthropic.com") == "https://api.anthropic.com/v1/messages"
+    assert anthropic_messages_endpoint("https://example/v1/messages/") == "https://example/v1/messages"
+}
+test "llm native requests preserve roles and schemas" {
+    let messages: std.Vec<Message> = [msg_system("rules"), msg_user("hello"), msg_assistant_calls("yes", [ToolCall { id: "c", name: "read", args_json: "{}" }]), msg_tool("c", "result")]
+    let tools = r#"[{"type":"function","function":{"name":"read","description":"Read","parameters":{"type":"object"}}}]"#
+    let codex = build_codex_responses_request_json(messages, tools, "m")
+    let bytes = std.bytes.of_str(codex)
+    let root = std.json.Cursor.new(bytes)
+    assert root.field("instructions")?.as_str()? == "rules"
+    assert root.field("stream")?.as_bool()?
+    assert !root.field("store")?.as_bool()?
+    assert root.field("input")?.index(2)?.field("type")?.as_str()? == "function_call"
+    assert root.field("input")?.index(3)?.field("type")?.as_str()? == "function_call_output"
+    assert root.field("tools")?.index(0)?.field("name")?.as_str()? == "read"
+    let native = build_anthropic_request_json(messages, tools, "m")
+    let ab = std.bytes.of_str(native)
+    let a = std.json.Cursor.new(ab)
+    assert a.field("system")?.as_str()? == "rules"
+    assert a.field("max_tokens")?.as_u64()? == 4096
+    assert a.field("messages")?.index(1)?.field("content")?.index(1)?.field("type")?.as_str()? == "tool_use"
+    assert a.field("messages")?.index(2)?.field("content")?.index(0)?.field("type")?.as_str()? == "tool_result"
+    assert a.field("tools")?.index(0)?.field("input_schema")?.field("type")?.as_str()? == "object"
+}
+test "llm anthropic text tools and error" {
+    let r = parse_anthropic_response_json(r#"{"content":[{"type":"text","text":"hello"},{"type":"tool_use","id":"c","name":"read","input":{"path":"a"}}],"stop_reason":"tool_use"}"#)?
+    assert r.content == "hello"
+    assert r.tool_calls[0].args_json == r#"{"path":"a"}"#
+    assert r.finish_reason == "tool_use"
+    let failed = try { parse_anthropic_response_json(r#"{"error":{"message":"bad key"}}"#)?; false } catch { BotError { message } => message == "bad key" }
+    assert failed
+}
+test "llm codex plain JSON" {
+    let r = parse_codex_responses_body(r#"{"output":[{"type":"message","content":[{"type":"output_text","text":"hi"}]},{"type":"function_call","call_id":"c","name":"read","arguments":"{}"}],"status":"completed"}"#)?
+    assert r.content == "hi"
+    assert r.tool_calls[0].id == "c"
+}
+test "llm codex SSE text and tool" {
+    let r = parse_codex_responses_body("event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"call_id\":\"c\",\"name\":\"read\",\"arguments\":\"{}\"}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n")?
+    assert r.content == "hi"
+    assert r.tool_calls[0].name == "read"
+    assert r.finish_reason == "completed"
+    let failed = try { parse_codex_responses_body("data: {\"type\":\"error\",\"message\":\"oops\"}\n")?; false } catch { BotError { message } => message == "oops" }
+    assert failed
+}
+test "llm OpenAI SSE fragments comments and done" {
+    let r = parse_openai_sse_body(": keep-alive\ndata: {\"choices\":[{\"delta\":{\"content\":\"he\",\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"re\",\"arguments\":\"{\"}}]}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"llo\",\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"ad\",\"arguments\":\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\ndata: invalid\n")?
+    assert r.content == "hello"
+    assert r.tool_calls[0].name == "read"
+    assert r.tool_calls[0].args_json == "{}"
+    assert r.finish_reason == "tool_calls"
+}
