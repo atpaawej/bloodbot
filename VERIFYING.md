@@ -313,3 +313,25 @@ composer repaint during synchronous tool execution is not implemented or proved.
   - Binary build: `ok: built bloodbot.main -> build/bloodbot`
   - Real CLI/PTY E2E: **10/10 scenarios passed** (`help`, `tools`, `error`, `codex_responses`, `anthropic_messages`, `pty`, `login_wizard`, `slash_menu`, `codex_oauth`, `visual_streaming`)
 - Still unverified / remaining: routing all `http.blood` / `term.blood` / `app.blood` stdout exclusively through `renderer.blood`; persistent composer repaint during synchronous tool execution; 100-turn stress run not re-run for this diff; live paid-provider visual inspection; Anthropic SSE; macOS/arm64.
+
+### Renderer consolidation (`term.blood`), persistent tool-call composer (`main.blood`), and 100-turn stress test — 2026-12-26
+
+- **`tui.blood`**: Added `render_composer_footer(caps)` as the single source of truth for the 3-row hairline composer footer.
+- **`term.blood`**: Replaced manual `parked_up` / `render_erase_lines` / `next_active_frame` / `render_prompt_cursor` tracking in `cli_prompt` with `renderer.blood`'s `RendererState` (`new_renderer`, `set_footer_frame`, `render_erase_footer`), giving every keystroke and picker frame synchronized output, cursor hide/show, dirty gating, and exact `visual_rows` accounting. Added `cli_is_tty()`.
+- **`main.blood`**: Updated `InlineTuiUi(caps, is_tty)` to commit `ToolStart` above the persistent `render_composer_footer(caps)` via `commit_above_footer` on TTYs, keep the composer visible during synchronous tool execution, and erase + commit `ToolDone` via `render_erase_footer` so the next LLM call starts cleanly. Non-TTY pipes receive plain scrollback output without footer escape sequences.
+- `bash tools/ci/verify.sh` → **exit `0`**:
+  - `ok: check`
+  - Harness self-tests: **2/2 scenarios passed**
+  - Native tests: **117/117 passed** (`listed=0 picked=117 executed=7 passed=117 failed=0 skipped=0 refused=0 cached=110`)
+  - Binary build: `ok: built bloodbot.main -> build/bloodbot`
+  - Real CLI/PTY E2E: **10/10 scenarios passed** (`help`, `tools`, `error`, `codex_responses`, `anthropic_messages`, `pty`, `login_wizard`, `slash_menu`, `codex_oauth`, `visual_streaming`)
+- `python3 tools/ci/stress_100_e2e.py --binary build/bloodbot --turns 100` → **exit `0`**:
+  - Owned PID: `146525`
+  - Completed turns: **100/100** · JSONL records: **240/240** (exact ordering & unique final markers)
+  - Latency ms min / median / p95 / max: **166.848 / 241.102 / 537.302 / 731.095**
+  - RSS turns 1 / 25 / 50 / 75 / 100: **2936 / 2968 / 3032 / 3040 / 3092 kB** (+156 kB)
+  - No alternate screen: **True** · Terminal restored: **True**
+- Still honestly unverified / blocked by environment or Blood 0.0.19 stdlib:
+  - `http.blood` live streaming worker still writes directly to `/proc/$PPID/fd/1` because Blood 0.0.19 `std.sys.Process` only provides blocking `run_status` (no streaming child pipes yet).
+  - Dedicated slow-tool PTY assertion verifying the composer mid-tool-execution has not been added to `bloodbot_e2e.py`.
+  - Live paid-provider visual inspection, Anthropic SSE streaming, and macOS/arm64 execution.

@@ -59,12 +59,11 @@ pub fn cli_prompt(title: str, initial: str, mask: bool, live_commands: bool, ite
     let selected: u64 = 0
     let dismissed = false
     let escape: u64 = 0
-    let gate = new_frame_gate()
-    let parked_up: u64 = 0
+    let renderer = new_renderer()
     defer {
         try {
-            if parked_up > 0 { cli_print("\x1b[${parked_up}B")? }
-            cli_print(render_erase_lines(gate.active_lines))?
+            let erased = render_erase_footer(mut renderer)
+            if !erased.is_empty() { cli_print("\x1b[?2026h\x1b[?25l${erased}\x1b[?25h\x1b[?2026l")? }
         }
         catch { std.sys.IoError { .. } => {} }
     }
@@ -77,15 +76,15 @@ pub fn cli_prompt(title: str, initial: str, mask: bool, live_commands: bool, ite
         caps.width = size.cols
         let displayed = prompt_displayed(text, mask, caps)
         let rendered = render_prompt_sized(PromptSpec { title: title.clone(), input: text.clone(), mask, items: if open { choices.clone() } else { [] }, selected, empty_hint: empty_hint.clone() }, caps, size)
-        if rendered != gate.last_active {
-            if parked_up > 0 { cli_print("\x1b[${parked_up}B")?; parked_up = 0 }
-            cli_print(next_active_frame(mut gate, rendered))?
-            let cursor_seq = render_prompt_cursor(gate.active_lines, !title.is_empty(), displayed, caps)
-            if !cursor_seq.is_empty() {
-                cli_print(cursor_seq)?
-                parked_up = prompt_cursor_up(gate.active_lines, !title.is_empty())
-            }
-        }
+        let rows = visual_rows(rendered, size.cols)
+        let cursor_up = prompt_cursor_up(rows, !title.is_empty())
+        let prompt = if caps.unicode { "❯ " } else { "> " }
+        let budget = if caps.width > 0 { caps.width - 1 } else { 0 }
+        let shown = clamp_cols(tui_inline("${prompt}${displayed}"), budget)
+        let cursor_col = 1 + visible_width(shown)
+        if cursor_col > caps.width && caps.width > 0 { cursor_col = caps.width }
+        let frame = set_footer_frame(mut renderer, rendered, size.cols, cursor_up, cursor_col)
+        if !frame.is_empty() { cli_print(frame)? }
         if pending.is_empty() {
             let bytes = std.bytes.Bytes.new()
             let size = std.sys.Stdio.read_in(mut bytes)?
@@ -163,6 +162,10 @@ pub fn cli_compose(caps: TermCaps, mut pending: std.Vec<u8>, mut eof: bool) -> O
     }
 }
 
+
+pub fn cli_is_tty() -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    cli_terminal("test -t 0 </proc/$$PPID/fd/0 && test -t 1 </proc/$$PPID/fd/1 && echo 1")? == "1"
+}
 
 pub fn cli_term_size() -> TermSize needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let parts = cli_terminal("stty size </proc/$$PPID/fd/0 2>/dev/null || stty size </dev/tty 2>/dev/null")?.split(" ")

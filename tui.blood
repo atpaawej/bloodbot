@@ -473,6 +473,17 @@ pub fn render_waiting_line(frame: u64, verb_step: u64, elapsed_ms: u64, caps: Te
     "${glyph} ${activity_verb(verb_step)}${dots} ${elapsed}"
 }
 
+pub fn render_composer_footer(caps: TermCaps) -> str {
+    let rule = ""
+    let n: u64 = 0
+    while n + 1 < caps.width {
+        rule.push(if caps.unicode { "─" } else { "-" })
+        n = n + 1
+    }
+    let prompt = if caps.unicode { "❯" } else { ">" }
+    "${tui_muted(rule.clone(), caps)}\n${tui_style(blood_theme().primary, prompt, caps)} \n${tui_muted(rule, caps)}"
+}
+
 pub fn render_thought_done(elapsed_ms: u64, caps: TermCaps) -> str {
     let summary = format_thought_summary(elapsed_ms)
     let text = if caps.unicode { summary.clone() } else { summary["∴ ".len()..summary.len()].clone() }
