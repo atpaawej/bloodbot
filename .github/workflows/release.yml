@@ -24,8 +24,10 @@ jobs:
         include:
           - os: ubuntu-latest
             target: linux-x86_64
+            blood_asset: blood-0.0.19-linux-x86_64.tar.gz
           - os: macos-latest
             target: darwin-arm64
+            blood_asset: blood-0.0.19-macos-arm64.tar.gz
 
     steps:
       - name: Checkout repository
@@ -33,21 +35,25 @@ jobs:
 
       - name: Install Blood ${{ env.BLOOD_VERSION }}
         shell: bash
+        env:
+          BLOOD_ASSET: ${{ matrix.blood_asset }}
         run: |
           set -euo pipefail
-          installer_url="https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh"
-          installer="$(mktemp)"
-          trap 'rm -f "$installer"' EXIT
-          if ! curl -fsSL "$installer_url" -o "$installer"; then
-            echo "::error::Failed to download Blood installer from $installer_url" >&2
+          url="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${BLOOD_ASSET}"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL "$url" -o "$tmp/$BLOOD_ASSET"
+          mkdir -p "$HOME/.blood"
+          tar -xzf "$tmp/$BLOOD_ASSET" -C "$HOME/.blood"
+          blood_bin="$(find "$HOME/.blood" -type f -name blood | head -n 1)"
+          if [ -z "$blood_bin" ]; then
+            echo "::error::Could not locate blood binary after extracting $BLOOD_ASSET" >&2
+            find "$HOME/.blood" -maxdepth 3 >&2
             exit 1
           fi
-          if ! sh "$installer" --version "$BLOOD_VERSION"; then
-            echo "::error::Failed to install Blood toolchain version $BLOOD_VERSION" >&2
-            exit 1
-          fi
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-          "$HOME/.blood/bin/blood" --version
+          chmod +x "$blood_bin"
+          echo "$(dirname "$blood_bin")" >> "$GITHUB_PATH"
+          "$blood_bin" --version
 
       - name: Check and build bloodbot
         shell: bash
