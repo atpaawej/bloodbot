@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "skills": {
+    "verify": {
+      "source": "atpaawej/verify-anything",
+      "sourceType": "github",
+      "skillPath": "skills/verify/SKILL.md",
+      "computedHash": "1a13ba5d751da99709eb5d8e5d5e882ce15cf07c0b81aa3fc1d11216800dc2c3"
+    },
+    "verify-setup": {
+      "source": "atpaawej/verify-anything",
+      "sourceType": "github",
+      "skillPath": "skills/verify-setup/SKILL.md",
+      "computedHash": "9ee2e39b52c2442fd197a09d765901471486ee74fc2b08ca4b2d89e897037b2e"
+    }
+  }
+}
