@@ -195,6 +195,7 @@ for line in sys.stdin:
                 assert json.loads((state/'mcp.json').read_text())[0]['disabled']==(action=='disable')
             # Exercise manager on the real terminal, sharing the existing controller.
             master,slave=pty.openpty(); attrs=termios.tcgetattr(slave)
+            fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',40,160,0,0))
             child=subprocess.Popen([binary,'--no-color'],env=env,stdin=slave,stdout=slave,stderr=slave)
             screen=Screen(40,120); raw=bytearray()
             def expect(text):
@@ -205,14 +206,33 @@ for line in sys.stdin:
                         data=os.read(master,65536); raw.extend(data); screen.feed(data)
             try:
                 expect('❯'); raw.clear(); os.write(master,b'/mcp\r'); expect('+ Add MCP server')
-                raw.clear(); os.write(master,b'\r'); expect('Connected (1 tools)'); expect('echo')
+                expect('Enter manage')
+                assert 'Enter resume' not in raw.decode(errors='replace')
+                assert 'Ctrl+R rename' not in raw.decode(errors='replace')
+                raw.clear(); os.write(master,b'\r'); expect('Reconnect / Restart'); expect('Already authenticated'); expect('Remove'); expect('Back')
+                expect('Enter select')
+                raw.clear(); os.write(master,b'\r'); expect('Connected (1 tools)')
+                raw.clear(); os.write(master,b'\x1b[B\r'); expect('Enable')
+                assert json.loads((state/'mcp.json').read_text())[0]['disabled']
+                raw.clear(); os.write(master,b'\x1b[B\r'); expect('Disable'); expect('Connected (1 tools)')
+                assert not json.loads((state/'mcp.json').read_text())[0]['disabled']
+                raw.clear(); os.write(master,b'clear\r'); expect('Needs auth'); expect('Authenticate')
+                assert not any(e['provider_id']=='mcp:demo' for e in json.loads((state/'auth.json').read_text()))
+                raw.clear(); os.write(master,b'\r'); expect('Needs auth')
+                assert 'demo: Needs auth' not in raw.decode(errors='replace')
+                raw.clear(); os.write(master,b'\x1b'); expect('Enter manage'); expect('Needs auth')
+                raw.clear(); os.write(master,b'\r'); expect('MCP · demo · Needs auth'); expect('Authenticate')
+                raw.clear(); os.write(master,b'auth\r'); expect('Bearer token')
+                raw.clear(); os.write(master,b'mcp-test-secret\r'); expect('Already authenticated'); expect('Connected (1 tools)')
+                assert 'mcp-test-secret' not in raw.decode(errors='replace')
+                raw.clear(); os.write(master,b'\x1b'); expect('Enter manage')
                 raw.clear(); os.write(master,b'\x05'); expect('Disabled')
                 assert json.loads((state/'mcp.json').read_text())[0]['disabled']
                 raw.clear(); os.write(master,b'\x05'); expect('Connected (1 tools)')
                 raw.clear(); os.write(master,b'\x1b[B\r'); expect('MCP · Name')
                 raw.clear(); os.write(master,b'extra\r'); expect('MCP · URL')
                 raw.clear(); os.write(master,(endpoint+'\r').encode()); expect('Bearer token')
-                raw.clear(); os.write(master,b'mcp-test-secret\r'); expect('extra: Connected (1 tools)')
+                raw.clear(); os.write(master,b'mcp-test-secret\r'); expect('Connected (1 tools)'); expect('Enter manage')
                 assert 'mcp-test-secret' not in raw.decode(errors='replace')
                 assert any(e['provider_id']=='mcp:extra' for e in json.loads((state/'auth.json').read_text()))
                 raw.clear(); os.write(master,b'extra'); expect('extra')

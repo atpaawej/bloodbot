@@ -1018,3 +1018,28 @@ Final canonical rerun: `bash tools/ci/verify.sh` exited **0**:
 `blood check` passed; native tests picked/executed/passed **197/197/197**,
 failed/skipped/refused **0/0/0**; harness self-tests **2/2**; native binary
 built; real CLI/PTY scenarios **13/13**, including MCP and Codex OAuth.
+
+## MCP inline action manager — 2026-12-27
+
+`bash tools/ci/verify.sh` exited **0** on the native Linux binary:
+`blood check` passed; native tests picked/executed/passed **197/197/197**,
+failed/skipped/refused **0/0/0**; harness self-tests **2/2**; native build
+passed; real CLI/PTY scenarios **13/13**.
+
+The extended real-PTY MCP scenario verified `Enter manage` with no session
+resume/rename hints, the server action dropdown and `Enter select` hint,
+reconnect, Disable/Enable with persisted configuration, Clear auth with
+persisted credential removal, Needs auth retained after returning to the list,
+no `demo: Needs auth` scrollback output, masked bearer authentication and
+Already authenticated, quick toggle, add, two-press quick delete and credential
+cleanup. Terminal attributes were restored and no alternate screen was used.
+The action picker shares the existing ScreenState, paint_diff and KeyParser;
+/sessions retains its original footer. Authentication in this menu uses a
+bearer-token prompt; existing CLI OAuth remains available and passed its local
+stand-in scenario.
+
+Safe boundary: temporary workspace/state directories, local HTTP/OAuth stand-in,
+no paid provider calls or real user state. View tools and confirmed Remove are
+implemented but were not individually exercised through their new menu entries;
+existing tool discovery/calls and quick removal were exercised. No commits or
+pushes.

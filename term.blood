@@ -239,6 +239,11 @@ pub fn cli_compose_with_skills(caps: TermCaps, skills: std.Vec<SkillInfo>, mut s
 
 pub fn cli_session_picker(title: str, initial: str, items: std.Vec<PickerItem>, empty_hint: str, caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool) -> SessionPickerOutcome
     needs { std.sys.Stdio, std.sys.Process, std.sys.Env, C } fails { std.sys.IoError, std.Malformed } {
+    cli_action_picker(title, initial, items, empty_hint, "", caps, mut screen, mut pending, mut eof)?
+}
+
+pub fn cli_action_picker(title: str, initial: str, items: std.Vec<PickerItem>, empty_hint: str, hint_override: str, caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool) -> SessionPickerOutcome
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Env, C } fails { std.sys.IoError, std.Malformed } {
     if C.term_is_tty() != 1 { return .Cancel }
     let caps = caps.clone()
     let input: std.Vec<u8> = []
@@ -268,7 +273,7 @@ pub fn cli_session_picker(title: str, initial: str, items: std.Vec<PickerItem>, 
             "Press Ctrl+D again to delete \"${choices[selected].label}\" (any other key cancels)"
         } else {
             confirm_delete_id = ""
-            if caps.unicode {
+            if !hint_override.is_empty() { hint_override.clone() } else if caps.unicode {
                 "↑↓ select · Enter resume · Ctrl+R rename · Ctrl+E archive · Ctrl+S archived · Ctrl+D delete · Esc cancel"
             } else {
                 "up/down select / Enter resume / Ctrl+R rename / Ctrl+E archive / Ctrl+S archived / Ctrl+D delete / Esc cancel"
