@@ -195,6 +195,16 @@ Target: `build/bloodbot` (Linux x86_64, Clang 21.1.8 + Blood 0.0.19) with tempor
   - Harness self-tests: **2/2 passed**
   - Native tests: **107/107 passed**
   - Real CLI/PTY E2E: **10/10 passed** (`help`, `tools`, `error`, `codex_responses`, `anthropic_messages`, `pty`, `login_wizard`, `slash_menu`, `codex_oauth`, `visual_streaming`)
+### Markdown tables, word-wrap, and crisp tool summaries — 2026-12-26
+
+- **Markdown tables** (`md.blood`): aligned Unicode box tables (`┌─┬─┐` / `│` / `├─┼─┤` / `└─┴─┘`, ASCII fallback), bold headers, inline `**bold**`/`` `code` `` inside cells, exact `visible_width` alignment, safe multi-byte UTF-8.
+- **Word-wrap** (`md.blood`): wraps long prose lines cleanly at word boundaries instead of splitting mid-word.
+- **Crisp `⎿` tool summaries** (`tui.blood`): `format_tool_result` renders `exit 0 · N lines`, `timed out`, `N entries`, `N lines`, or trimmed fallback instead of raw JSON.
+- `bash tools/ci/verify.sh` → **exit `0`**:
+  - `blood check`: passed
+  - Harness self-tests: **2/2 passed**
+  - Native tests: **111/111 passed**
+  - Real CLI/PTY E2E: **10/10 passed** (including `visual_streaming` with live rendered Unicode table, NO `|---|`, full-width gray band, ticking timer, thought collapse, Markdown, and multi-byte UTF-8)
 - Not verified: live slow-stream visual inspection against paid providers, Anthropic SSE (still JSON response), macOS/arm64 execution.
 
 ## Readability and activity formatting verification

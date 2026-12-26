@@ -42,3 +42,32 @@ test "markdown handles multi-byte UTF-8 quotes em-dashes and emoji safely" {
     assert rendered.contains("🚀")
     assert !rendered.contains("**")
 }
+
+test "markdown tables align formatted and UTF-8 cells" {
+    let caps = TermCaps { color: false, unicode: true, width: 80 }
+    let table = render_md_block("| Key | Val |\n|:---|---:|\n| OS | Linux |", caps)
+    assert table == "┌─────┬───────┐\n│ Key │ Val   │\n├─────┼───────┤\n│ OS  │ Linux │\n└─────┴───────┘"
+    let source = "| A | B | C |\n|---|:---:|---|\n| `7.0.0-48-generic` | **bold** | it’s — |"
+    let rendered = render_md_block(source, caps)
+    let width: u64 = 0
+    for line in rendered.lines() {
+        if width == 0 { width = visible_width(line) }
+        assert visible_width(line) == width
+    }
+    assert rendered.contains("it’s —")
+    assert !rendered.contains("\x1b[")
+    caps.color = true
+    let colored = render_md_block(source, caps)
+    assert colored.contains("\x1b[1mbold")
+    for line in colored.lines() { assert visible_width(line) == width }
+    caps.color = false
+    caps.unicode = false
+    assert render_md_block("| A | B |\n|---|---|\n| c | d |", caps) == "+---+---+\n| A | B |\n+---+---+\n| c | d |\n+---+---+"
+    assert render_md_block("ls | grep foo", caps) == "ls | grep foo"
+}
+
+test "markdown wraps long prose at word boundaries without breaking words" {
+    let caps = TermCaps { color: false, unicode: true, width: 24 }
+    let out = render_md_block("the environment where this machine lives", caps)
+    assert out == "the environment where\nthis machine lives"
+}

@@ -188,7 +188,7 @@ def scenario(binary, kind):
                             self.end_headers()
                             chunks = [
                                 ('data: ' + json.dumps({'choices': [{'delta': {'reasoning_content': 'checking layout'}, 'finish_reason': None}]}) + '\n\n', 0.25),
-                                ('data: ' + json.dumps({'choices': [{'delta': {'content': 'Hello **bold** — it’s `code` 🚀\n```txt\ninside\n```'}, 'finish_reason': 'stop'}]}) + '\n\n', 0.25),
+                                ('data: ' + json.dumps({'choices': [{'delta': {'content': 'Hello **bold** — it’s `code` 🚀\n```txt\ninside\n```\n| Key | Val |\n|---|---|\n| OS | Linux |'}, 'finish_reason': 'stop'}]}) + '\n\n', 0.25),
                                 ('data: [DONE]\n\n', 0.05),
                             ]
                             for chunk, delay in chunks:
@@ -202,7 +202,7 @@ def scenario(binary, kind):
                     try:
                         stop(child); os.close(master); os.close(slave)
                         # No COLUMNS env var — mimics a real desktop terminal!
-                        venv = {k: v for k, v in env.items() if k != 'COLUMNS'}
+                        venv = {k: v for k, v in env.items() if k not in ('COLUMNS', 'NO_COLOR')}
                         venv['BLOODBOT_BASE_URL'] = f'http://127.0.0.1:{ssrv.server_port}/v1'
                         master, slave = pty.openpty()
                         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 36, 120, 0, 0))
@@ -219,6 +219,8 @@ def scenario(binary, kind):
                             data = os.read(master, 65536); raw.extend(data); screen.feed(data)
                         stream_raw = raw.decode(errors='replace')
                         rendered = screen.text()
+                        assert all(x in rendered for x in ('┌', '│', '└', 'OS', 'Linux')), rendered
+                        assert '|---|' not in rendered, rendered
                         # 1. User band uses neutral gray (#2a2a2a) and spans >= 110 visible cols (NOT stuck at 80!)
                         assert '\x1b[48;2;42;42;42m' in stream_raw, stream_raw
                         band_match = re.search(r'\x1b\[48;2;42;42;42m(.*?show markdown.*?)\x1b\[0m', stream_raw)

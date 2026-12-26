@@ -55,14 +55,137 @@ pub fn render_md_line(mut state: MdState, line: str, caps: TermCaps) -> str {
     md_inline(line, caps)
 }
 
+priv fn md_cells(line: str) -> std.Vec<str> {
+    let cells: std.Vec<str> = []
+    let row = line.trim()
+    if !row.starts_with("|") || !row.ends_with("|") { return cells }
+    let start: u64 = 1
+    let i: u64 = 1
+    while i < row.len() {
+        if row.byte(i) == 124 {
+            cells.push(row[start..i].trim().clone())
+            start = i + 1
+        }
+        i = i + 1
+    }
+    cells
+}
+
+priv fn md_separator(line: str, columns: u64) -> bool {
+    let cells = md_cells(line)
+    if columns == 0 || cells.len() != columns { return false }
+    for cell in cells {
+        let dashes: u64 = 0
+        let i: u64 = 0
+        while i < cell.len() {
+            let b = cell.byte(i)
+            if b == 45 { dashes = dashes + 1 }
+            else if b != 58 || (i != 0 && i + 1 != cell.len()) { return false }
+            i = i + 1
+        }
+        if dashes < 3 { return false }
+    }
+    true
+}
+
+priv fn md_rule(widths: std.Vec<u64>, left: str, middle: str, right: str, caps: TermCaps) -> str {
+    let out = left.clone()
+    let col: u64 = 0
+    for width in widths {
+        if col > 0 { out.push(middle) }
+        let n: u64 = 0
+        while n < width + 2 { out.push(if caps.unicode { "─" } else { "-" }); n = n + 1 }
+        col = col + 1
+    }
+    out.push(right)
+    tui_style(blood_theme().muted, out, caps)
+}
+
+priv fn md_wrap_prose(line: str, max_cols: u64) -> std.Vec<str> {
+    if max_cols < 12 || visible_width(line) <= max_cols || line.starts_with("```") {
+        return [line.clone()]
+    }
+    let out: std.Vec<str> = []
+    let current = ""
+    let cur_w: u64 = 0
+    for word in line.split(" ") {
+        let w = visible_width(word)
+        if current.is_empty() {
+            current = word.clone()
+            cur_w = w
+        } else if cur_w + 1 + w <= max_cols {
+            current.push(" ")
+            current.push(word)
+            cur_w = cur_w + 1 + w
+        } else {
+            out.push(current)
+            current = word.clone()
+            cur_w = w
+        }
+    }
+    if !current.is_empty() { out.push(current) }
+    if out.is_empty() { [line.clone()] } else { out }
+}
+
 pub fn render_md_block(text: str, caps: TermCaps) -> str {
     let state = new_md_state()
+    let lines: std.Vec<str> = []
+    for line in text.lines() { lines.push(line.clone()) }
     let out = ""
-    let first = true
-    for line in text.lines() {
-        if !first { out.push("\n") }
-        out.push(render_md_line(mut state, line, caps))
-        first = false
+    let i: u64 = 0
+    while i < lines.len() {
+        if i > 0 { out.push("\n") }
+        let header = md_cells(lines[i])
+        if !state.in_fence && i + 2 < lines.len() && md_separator(lines[i + 1], header.len()) && md_cells(lines[i + 2]).len() == header.len() {
+            let end = i + 2
+            while end < lines.len() && md_cells(lines[end]).len() == header.len() { end = end + 1 }
+            let widths: std.Vec<u64> = []
+            for cell in header { widths.push(visible_width(md_inline(cell, caps))) }
+            let r = i + 2
+            while r < end {
+                let cells = md_cells(lines[r])
+                let c: u64 = 0
+                for cell in cells { widths[c] = std.num.max(widths[c], visible_width(md_inline(cell, caps))); c = c + 1 }
+                r = r + 1
+            }
+            out.push(md_rule(widths, if caps.unicode { "┌" } else { "+" }, if caps.unicode { "┬" } else { "+" }, if caps.unicode { "┐" } else { "+" }, caps))
+            let r = i
+            while r < end {
+                if r != i + 1 {
+                    out.push("\n")
+                    let bar = tui_style(blood_theme().muted, if caps.unicode { "│" } else { "|" }, caps)
+                    out.push(bar)
+                    let c: u64 = 0
+                    for cell in md_cells(lines[r]) {
+                        let rendered = md_inline(cell, caps)
+                        out.push(" ")
+                        out.push(if r == i { tui_style("\x1b[1m", rendered, caps) } else { rendered.clone() })
+                        let n = visible_width(rendered)
+                        while n < widths[c] { out.push(" "); n = n + 1 }
+                        out.push(" ${bar}")
+                        c = c + 1
+                    }
+                    if r == i { out.push("\n"); out.push(md_rule(widths, if caps.unicode { "├" } else { "+" }, if caps.unicode { "┼" } else { "+" }, if caps.unicode { "┤" } else { "+" }, caps)) }
+                }
+                r = r + 1
+            }
+            out.push("\n")
+            out.push(md_rule(widths, if caps.unicode { "└" } else { "+" }, if caps.unicode { "┴" } else { "+" }, if caps.unicode { "┘" } else { "+" }, caps))
+            i = end
+        } else {
+            let line = lines[i]
+            if state.in_fence || line.starts_with("```") || line.starts_with("#") {
+                out.push(render_md_line(mut state, line, caps))
+            } else {
+                let first_w = true
+                for part in md_wrap_prose(line, if caps.width > 1 { caps.width - 1 } else { 80 }) {
+                    if !first_w { out.push("\n") }
+                    out.push(render_md_line(mut state, part, caps))
+                    first_w = false
+                }
+            }
+            i = i + 1
+        }
     }
     out
 }

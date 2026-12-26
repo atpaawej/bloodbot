@@ -107,6 +107,34 @@ pub fn spinner_glyph(frame: u64, unicode: bool) -> str {
 @derive(std.Json)
 priv struct TuiSummaryArgs { path: str = "", command: str = "", query: str = "", name: str = "" }
 
+@derive(std.Json)
+priv struct TuiResultShell { status: str = "", output: str = "", timed_out: bool = false }
+
+pub fn format_tool_result(name: str, ok: bool, raw: str) -> str {
+    if !ok { return clamp_cols(tui_inline(raw.trim()), 100) }
+    if name == "bash" {
+        let result = try {
+            let reply = std.json.decode<TuiResultShell>(raw)?
+            if reply.timed_out { "timed out" } else {
+                let status = reply.status.replace("code(", "").replace(")", "")
+                let output = reply.output.trim()
+                let detail = if output.is_empty() { "no output" } else { "${count_lines(output)} lines" }
+                "exit ${status} · ${detail}"
+            }
+        } catch { std.json.Bad { .. } => "" }
+        if !result.is_empty() { return result }
+    }
+    if name == "ls" {
+        let result = try {
+            let entries = std.json.decode<Vec<str>>(raw)?
+            if entries.is_empty() { "empty" } else { "${entries.len()} entries" }
+        } catch { std.json.Bad { .. } => "" }
+        if !result.is_empty() { return result }
+    }
+    if name == "read" && raw.contains("\n") { return "${count_lines(raw.trim())} lines" }
+    clamp_cols(tui_inline(raw.trim()), 100)
+}
+
 pub fn format_tool_summary(name: str, args_json: str) -> str {
     let preview = try {
         let args = std.json.decode<TuiSummaryArgs>(args_json)?
@@ -249,6 +277,7 @@ pub fn render_event_commit(ev: Event, caps: TermCaps) -> str {
         Event.ToolDone(name, ok, summary) => {
             let mark = if caps.unicode { "⎿" } else { "`-" }
             let result = if ok { "ok" } else { "err" }
+            let summary = format_tool_result(name, ok, summary)
             let line = tui_row("  ${mark} ${result} ${name}: ${summary}", caps)
             "${tui_style(if ok { blood_theme().ok } else { blood_theme().primary }, line, caps)}\n"
         },
