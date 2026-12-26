@@ -90,6 +90,11 @@ pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_command
     let dismissed = false
     let parser = new_key_parser()
     let escape_wait = false
+    // Only the main chat composer enables live commands.
+    let confirm_exit_and_clear = live_commands
+    let exit_at: u64 = 0
+    let clear_at: u64 = 0
+    let hint = ""
     let in_buf = std.bytes.Bytes.zeroed(1024)
     defer {
         if !live_commands {
@@ -107,7 +112,7 @@ pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_command
         let size = TermSize { cols: term_cols_from(packed), rows: term_rows_from(packed) }
         caps.width = size.cols
         let displayed = prompt_displayed(text, mask, caps)
-        let rendered = render_prompt_sized(PromptSpec { title: title.clone(), input: text.clone(), mask, items: if open { choices.clone() } else { [] }, selected, empty_hint: empty_hint.clone() }, caps, size)
+        let rendered = render_prompt_sized(PromptSpec { title: title.clone(), input: text.clone(), mask, items: if open { choices.clone() } else { [] }, selected, empty_hint: if hint.is_empty() { empty_hint.clone() } else { hint.clone() } }, caps, size)
         let next_rows = screen_split_rows(rendered)
         let cursor_up = prompt_cursor_up_sized(next_rows.len(), !title.is_empty(), displayed, caps)
         let cursor_col = prompt_cursor_col(displayed, caps)
@@ -130,7 +135,17 @@ pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_command
                     escape_wait = false
                     if flush_lone_escape(mut parser).is_some() {
                         if !live_commands { return .Cancel }
-                        dismissed = true
+                        if confirm_exit_and_clear {
+                            exit_at = 0
+                            if open { dismissed = true; clear_at = 0; hint = "" }
+                            else if input.is_empty() { clear_at = 0; hint = "" }
+                            else {
+                                let now = cli_now_ms()
+                                if clear_at > 0 && now >= clear_at && now - clear_at <= 2000 {
+                                    input.clear(); selected = 0; dismissed = false; clear_at = 0; hint = ""
+                                } else { clear_at = now; hint = "Press Esc again to clear" }
+                            }
+                        } else { dismissed = true }
                     }
                     continue
                 }
@@ -141,7 +156,17 @@ pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_command
                     escape_wait = false
                     if flush_lone_escape(mut parser).is_some() {
                         if !live_commands { return .Cancel }
-                        dismissed = true
+                        if confirm_exit_and_clear {
+                            exit_at = 0
+                            if open { dismissed = true; clear_at = 0; hint = "" }
+                            else if input.is_empty() { clear_at = 0; hint = "" }
+                            else {
+                                let now = cli_now_ms()
+                                if clear_at > 0 && now >= clear_at && now - clear_at <= 2000 {
+                                    input.clear(); selected = 0; dismissed = false; clear_at = 0; hint = ""
+                                } else { clear_at = now; hint = "Press Esc again to clear" }
+                            }
+                        } else { dismissed = true }
                     }
                 }
                 continue
@@ -153,8 +178,19 @@ pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_command
         }
         let raw_byte = pending[0]
         pending = pending.slice(1, pending.len())
+        if escape_wait && raw_byte == 27 && confirm_exit_and_clear {
+            let _ = flush_lone_escape(mut parser)
+            exit_at = 0
+            if open { dismissed = true; clear_at = cli_now_ms(); hint = "Press Esc again to clear" }
+            else { input.clear(); selected = 0; dismissed = false; clear_at = 0; hint = "" }
+            escape_wait = false
+            continue
+        }
         if escape_wait {
             escape_wait = false
+        }
+        if raw_byte != 27 && raw_byte != 3 {
+            exit_at = 0; clear_at = 0; hint = ""
         }
         let event = push_key_byte(mut parser, raw_byte)
         if raw_byte == 27 && parser.in_esc && parser.esc_buf.is_empty() {
@@ -179,6 +215,13 @@ pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_command
                 .Enter => 13, .Backspace => 127, .Tab => 9, .CtrlC => 3, .CtrlD => 4,
                 _ => { continue },
             },
+        }
+        if byte == 3 && confirm_exit_and_clear && !open {
+            clear_at = 0
+            let now = cli_now_ms()
+            if exit_at > 0 && now >= exit_at && now - exit_at <= 2000 { return .Eof }
+            exit_at = now; dismissed = true; hint = "Press Ctrl+C again to exit"
+            continue
         }
         if byte == 3 {
             if input.is_empty() { return if live_commands { .Eof } else { .Cancel } }

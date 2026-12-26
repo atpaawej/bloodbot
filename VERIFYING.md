@@ -1152,3 +1152,36 @@ Remaining limitations: real paid provider endpoints and real third-party OAuth
 accounts were not contacted; local stand-ins preserve the safe boundary. No
 commits or pushes were made. The existing tracked `tools/ci/__pycache__` change
 remains unstaged.
+
+## MCP OAuth discovery/DCR and composer double presses (2026-12-27)
+
+Final proof: `bash tools/ci/verify.sh` exited **0** against the rebuilt
+`build/bloodbot`: **202/202 native tests**, **2/2 harness self-tests**, and
+**13/13 CLI/PTY scenarios** passed, with zero failed, skipped, or refused native
+tests. Full output: `/tmp/bloodbot-complete-verify.log`.
+
+The MCP PTY flow proved protected-resource discovery, authorization-server
+discovery, JSON dynamic client registration with the loopback redirect and
+public-client auth method, the dynamically registered client ID and scope/resource
+on authorization, resource/client ID on token exchange, saved OAuth credentials,
+and authenticated MCP tool discovery. Pure tests cover metadata defaults, scope
+joining, registration payload fields and missing/invalid registration client IDs.
+The composer PTY flow proved first Esc preserves the draft and shows the hint,
+second Esc clears it, first Ctrl+C keeps the process alive and shows the hint,
+and second Ctrl+C exits successfully. Existing picker, slash-menu, active-stream,
+terminal restoration, and no-alternate-screen scenarios also passed. The
+slash-menu scenario exercises adjacent Esc bytes as well as delayed presses.
+The existing ScreenState renderer retains row-diffed output and terminal ownership.
+
+Safe boundary: temporary BLOODBOT_WORKSPACE/BLOODBOT_STATE_DIR and local HTTP
+stand-ins only; no real accounts or paid APIs contacted. Real agentonboard.xyz
+OAuth remains unverified. Exact timeout-edge and every key/reset combination
+were not separately exercised in PTY tests. Composer changes reside in term.blood
+with explicit authorization to extend the original owned-file list.
+
+Intermediate results are not final proof: an OAuth-only pass completed 13/13;
+an overlapping verification run was superseded and stopped; the first complete
+composer pass completed 12/13 because slash_menu still used Ctrl+C to clear a
+draft. Its input was updated to double Esc before the final successful pass.
+No commits or pushes were made; the pre-existing tracked tools/ci/__pycache__
+change remains unstaged.

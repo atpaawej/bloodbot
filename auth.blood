@@ -275,13 +275,20 @@ pub fn parse_oauth_callback_query(query: str, expected_state: str) -> str fails 
 
 priv fn run_oauth_login(state_dir: str, now_ms: u64, auth_url_override: str, token_url_override: str, listen_port: u64, open_browser: bool, timeout_secs: u64, provider_id: str, client_id: str) -> AuthEntry
     needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { BotError } {
+    run_oauth_login_metadata(state_dir, now_ms, auth_url_override, token_url_override, listen_port, open_browser, timeout_secs, provider_id, client_id, "", "")?
+}
+
+priv fn run_oauth_login_metadata(state_dir: str, now_ms: u64, auth_url_override: str, token_url_override: str, listen_port: u64, open_browser: bool, timeout_secs: u64, provider_id: str, client_id: str, scope: str, resource: str) -> AuthEntry
+    needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { BotError } {
     let pkce = generate_pkce_pair()?
-    let redirect = "http://localhost:$listen_port/auth/callback"
+    let redirect = if provider_id == "openai-codex" { "http://localhost:$listen_port/auth/callback" } else { "http://127.0.0.1:$listen_port/auth/callback" }
     let base = if auth_url_override.is_empty() { codex_auth_url() } else { auth_url_override.clone() }
     let url = "$base?response_type=code&client_id=${url_encode_component(client_id)}&redirect_uri=${url_encode_component(redirect)}&code_challenge=${url_encode_component(pkce.challenge)}&code_challenge_method=S256&state=${url_encode_component(pkce.state)}"
     if provider_id == "openai-codex" {
         url = build_codex_authorize_url(pkce.state, pkce.challenge).replace(codex_auth_url(), base).replace(url_encode_component(codex_redirect_uri()), url_encode_component(redirect))
     }
+    if !scope.is_empty() { url.push("&scope=${url_encode_component(scope)}") }
+    if !resource.is_empty() { url.push("&resource=${url_encode_component(resource)}") }
     try {
         let dir = auth_temp_dir("/tmp")?
         defer cleanup_auth_temp(dir)
@@ -320,6 +327,7 @@ with http.server.HTTPServer(('127.0.0.1',int(port)),Handler) as server:
         let code = parse_oauth_callback_query(std.sys.Fs.read_text(callback)?, pkce.state)?
         let endpoint = if token_url_override.is_empty() { codex_token_url() } else { token_url_override.clone() }
         let form = build_codex_token_exchange_body(code, pkce.verifier).replace(codex_client_id(), url_encode_component(client_id)).replace(url_encode_component(codex_redirect_uri()), url_encode_component(redirect))
+        if !resource.is_empty() { form.push("&resource=${url_encode_component(resource)}") }
         let response = http_post_form(endpoint, form, 60000)?
         if response.status < 200 || response.status >= 300 { fail bot_err("OAuth token HTTP ${response.status}") }
         let entry = parse_oauth_token_json(provider_id, response.body, now_ms)?
@@ -336,23 +344,88 @@ pub fn run_codex_oauth_login(state_dir: str, now_ms: u64, auth_url_override: str
     needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { BotError } {
     run_oauth_login(state_dir, now_ms, auth_url_override, token_url_override, listen_port, open_browser, timeout_secs, "openai-codex", codex_client_id())?
 }
+priv fn oauth_metadata_string(body: str, field: str) -> str {
+    try { let root = std.json.Cursor.new(std.bytes.of_str(body)); root.field(field)?.as_str()? }
+    catch { std.json.Bad { .. } => "" }
+}
+
+priv fn oauth_metadata_array(body: str, field: str, first_only: bool) -> str {
+    try {
+        let root = std.json.Cursor.new(std.bytes.of_str(body))
+        let c = root.field(field)?
+        let values: std.Vec<str> = []
+        while c.next_elem()? is .Some(value) {
+            values.push(value.as_str()?)
+            if first_only { break }
+        }
+        std.text.join(values, " ")
+    } catch { std.json.Bad { .. } => "" }
+}
+
+pub fn parse_protected_resource_metadata(body: str) -> (str, str, str) {
+    (oauth_metadata_array(body, "authorization_servers", true), oauth_metadata_string(body, "resource"), oauth_metadata_array(body, "scopes_supported", false))
+}
+
+pub fn parse_oauth_server_metadata(body: str) -> (str, str, str, str) {
+    (oauth_metadata_string(body, "authorization_endpoint"), oauth_metadata_string(body, "token_endpoint"), oauth_metadata_string(body, "registration_endpoint"), oauth_metadata_array(body, "scopes_supported", false))
+}
+
+pub fn build_dcr_request_json(redirect_uri: str, scope: str) -> str {
+    let body = "{\"client_name\":\"bloodbot\",\"redirect_uris\":[${std.json.encode(redirect_uri)}],\"grant_types\":[\"authorization_code\",\"refresh_token\"],\"response_types\":[\"code\"],\"token_endpoint_auth_method\":\"none\""
+    if !scope.is_empty() { body.push(",\"scope\":${std.json.encode(scope)}") }
+    body.push("}")
+    body
+}
+
+pub fn parse_dcr_client_id(body: str) -> str fails { BotError } {
+    try {
+        let docs = std.json.Cursor.new(std.bytes.of_str(body))
+        docs.skip_value()?
+        if docs.next_doc()?.is_some() { fail bot_err("Invalid OAuth registration JSON: multiple documents") }
+    } catch { std.json.Bad { .. } => fail bot_err("Invalid OAuth registration JSON"), _ => ? }
+    let client = oauth_metadata_string(body, "client_id")
+    if client.trim().is_empty() { fail bot_err("Invalid OAuth registration response: missing client_id") }
+    client
+}
+
 pub fn run_mcp_oauth_login(state_dir: str, server: McpServer, now_ms: u64) -> AuthEntry
     needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { BotError } {
     if server.transport != "http" { fail bot_err("OAuth requires HTTP MCP") }
+    let parts = server.url.split("/")
+    if parts.len() < 3 { fail bot_err("Invalid MCP origin") }
+    let origin = "${parts[0]}//${parts[2]}"
+    let auth_origin = origin.clone()
+    let resource = ""
+    let scope = ""
+    try {
+        let protected = http_get("$origin/.well-known/oauth-protected-resource", "", 10000)?
+        if protected.status == 200 {
+            let (issuer, target, scopes) = parse_protected_resource_metadata(protected.body)
+            if !issuer.is_empty() { auth_origin = issuer }
+            resource = target
+            scope = scopes
+        }
+    } catch { BotError { .. } => () }
     let auth = env_or("BLOODBOT_MCP_AUTH_URL", "")
     let token = env_or("BLOODBOT_MCP_TOKEN_URL", "")
+    let registration = ""
     if auth.is_empty() || token.is_empty() {
-        let parts = server.url.split("/")
-        if parts.len() < 3 { fail bot_err("Invalid MCP origin") }
-        let discovery = http_get("${parts[0]}//${parts[2]}/.well-known/oauth-authorization-server", "", 10000)?
+        let discovery = http_get("$auth_origin/.well-known/oauth-authorization-server", "", 10000)?
         if discovery.status != 200 { fail bot_err("OAuth discovery failed") }
-        try {
-            let bytes = std.bytes.of_str(discovery.body)
-            let root = std.json.Cursor.new(bytes)
-            if auth.is_empty() { auth = root.field("authorization_endpoint")?.as_str()? }
-            if token.is_empty() { token = root.field("token_endpoint")?.as_str()? }
-        } catch { std.json.Bad { .. } => fail bot_err("Invalid OAuth metadata") }
+        let (a, t, r, scopes) = parse_oauth_server_metadata(discovery.body)
+        if auth.is_empty() { auth = a }
+        if token.is_empty() { token = t }
+        registration = r
+        if scope.is_empty() { scope = scopes }
     }
-    let client = env_or("BLOODBOT_MCP_CLIENT_ID", "bloodbot")
-    run_oauth_login(state_dir, now_ms, auth, token, env_u64("BLOODBOT_MCP_PORT", 1455), env_or("BLOODBOT_NO_BROWSER", "") != "1", 120, "mcp:${server.name}", client)?
+    if auth.is_empty() || token.is_empty() { fail bot_err("Invalid OAuth metadata") }
+    let port = env_u64("BLOODBOT_MCP_PORT", 1455)
+    let client = env_or("BLOODBOT_MCP_CLIENT_ID", "")
+    if client.is_empty() && !registration.is_empty() {
+        let response = http_post_json(registration, "", build_dcr_request_json("http://127.0.0.1:$port/auth/callback", scope), 10000)?
+        if response.status < 200 || response.status >= 300 { fail bot_err("OAuth registration HTTP ${response.status}") }
+        client = parse_dcr_client_id(response.body)?
+    }
+    if client.is_empty() { client = "bloodbot" }
+    run_oauth_login_metadata(state_dir, now_ms, auth, token, port, env_or("BLOODBOT_NO_BROWSER", "") != "1", 120, "mcp:${server.name}", client, scope, resource)?
 }

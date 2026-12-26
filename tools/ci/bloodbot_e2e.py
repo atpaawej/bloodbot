@@ -28,9 +28,13 @@ def server(error=False, tools=False, mcp=False):
         def log_message(self, *args): pass
         def do_GET(self):
             requests.append((self.path, {'authorization': self.headers.get('Authorization')}))
+            if self.path == '/.well-known/oauth-protected-resource':
+                origin=f'http://127.0.0.1:{self.server.server_port}'
+                payload=json.dumps({'authorization_servers':[origin],'resource':origin+'/mcp','scopes_supported':['identity:mint']}).encode()
+                self.send_response(200); self.send_header('Content-Length',str(len(payload))); self.end_headers(); self.wfile.write(payload); return
             if self.path == '/.well-known/oauth-authorization-server':
                 origin=f'http://127.0.0.1:{self.server.server_port}'
-                payload=json.dumps({'authorization_endpoint':origin+'/authorize','token_endpoint':origin+'/oauth/token'}).encode()
+                payload=json.dumps({'authorization_endpoint':origin+'/authorize','token_endpoint':origin+'/oauth/token','registration_endpoint':origin+'/oauth/register','scopes_supported':['identity:mint']}).encode()
                 self.send_response(200); self.send_header('Content-Length',str(len(payload))); self.end_headers(); self.wfile.write(payload); return
             payload=json.dumps({'data': []} if self.path == '/empty/models' else {'data':[{'id':'server-dynamic-model-1'},{'id':'server-dynamic-model-2'}]}).encode()
             self.send_response(200); self.send_header('Content-Length',str(len(payload))); self.end_headers(); self.wfile.write(payload)
@@ -45,6 +49,13 @@ def server(error=False, tools=False, mcp=False):
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             body['authorization']=self.headers.get('Authorization')
             requests.append((self.path, body))
+            if self.path == '/oauth/register':
+                assert body['client_name']=='bloodbot'
+                assert body['token_endpoint_auth_method']=='none'
+                assert body['grant_types']==['authorization_code','refresh_token']
+                assert body['response_types']==['code']
+                payload=json.dumps({'client_id':'dynamic-proof-client'}).encode()
+                self.send_response(201); self.send_header('Content-Length',str(len(payload))); self.end_headers(); self.wfile.write(payload); return
             if self.path == '/mcp':
                 method = body['method']
                 if self.headers.get('Authorization') != 'Bearer mcp-test-secret':
@@ -141,6 +152,10 @@ def scenario(binary, kind):
                 match=re.search(rb'http://127[^\s]+/authorize\?[^\s]+',login_output)
                 assert match,login_output
                 query=urllib.parse.parse_qs(urllib.parse.urlsplit(match[0].decode()).query)
+                assert query['client_id']==['dynamic-proof-client'],query
+                assert query['scope']==['identity:mint'],query
+                assert query['resource']==[endpoint],query
+                assert query['redirect_uri']==[f'http://127.0.0.1:{callback_port}/auth/callback'],query
                 callback=f"http://127.0.0.1:{callback_port}/auth/callback?code=proof-code&state={query['state'][0]}"
                 while True:
                     try:
@@ -269,6 +284,12 @@ for line in sys.stdin:
                 assert any(path=='/mcp' and not body.get('authorization') for path,body in flow)
                 assert any(path=='/.well-known/oauth-authorization-server' for path,_ in flow)
                 assert sum(path=='/oauth/token' for path,_ in flow)==1
+                registration=next(body for path,body in flow if path=='/oauth/register')
+                assert registration['redirect_uris']==[f'http://127.0.0.1:{callback_port}/auth/callback']
+                assert registration['scope']=='identity:mint'
+                token_form=next(body for path,body in flow if path=='/oauth/token')
+                assert token_form['client_id']==['dynamic-proof-client']
+                assert token_form['resource']==[endpoint]
                 assert any(path=='/mcp' and body.get('authorization')=='Bearer mcp-test-secret' for path,body in flow)
                 assert any(e['provider_id']=='mcp:oauth-extra' and e['kind']=='oauth' for e in json.loads((state/'auth.json').read_text()))
                 raw.clear(); os.write(master,b'\x1b'); expect('\x1b[?2004h'); expect('❯')
@@ -324,6 +345,13 @@ for line in sys.stdin:
                 raw.clear()
             try:
                 prompt(); drain(.2)
+                os.write(master, b'draft'); drain(.2)
+                os.write(master, b'\x1b'); drain(.3)
+                assert composer() == '❯ draft', screen.text()
+                assert 'Press Esc again to clear' in screen.text(), screen.text()
+                os.write(master, b'\x1b'); drain(.3)
+                assert composer() == '❯', screen.text()
+                assert 'Press Esc again to clear' not in screen.text(), screen.text()
                 os.write(master, b'\x1b[C\x1b[D\x1b[H\x1b[F\x1b[3~\x1b[1;5Ahi')
                 drain(.3)
                 assert composer() == '❯ hi', composer()
@@ -364,7 +392,10 @@ for line in sys.stdin:
                 assert composer() == '❯', screen.text()
                 rules = [line for line in raw.decode().splitlines() if '─' in line]
                 assert rules and all(line.count('─') == 79 for line in rules), rules
-                os.write(master, b'/quit\r'); drain(.5)
+                os.write(master, b'\x03'); drain(.3)
+                assert child.poll() is None
+                assert 'Press Ctrl+C again to exit' in screen.text(), screen.text()
+                os.write(master, b'\x03'); drain(.5)
                 assert child.wait(timeout=5) == 0
                 drain(.1)
                 assert termios.tcgetattr(slave) == original
@@ -845,8 +876,8 @@ for line in sys.stdin:
                         for tf in tick_frames:
                             assert ('─' * 20) not in tf, f'spinner-tick frame redrew hairline rule: {tf!r}'
                         # Clear the preserved mid-stream draft before sending the slow tool turn.
-                        os.write(master, b'\x03')
-                        time.sleep(0.05)
+                        os.write(master, b'\x1b\x1b')
+                        time.sleep(0.15)
                         # 4. Slow synchronous tool keeps composer visible mid-execution & renders clean row!
                         raw.clear()
                         os.write(master, b'run slow tool\r')
@@ -975,11 +1006,11 @@ for line in sys.stdin:
                     os.write(master,b'\t')
                     visible('❯ /models')
                     assert_cursor_on('❯ /models ')
-                    os.write(master,b'\x03/')
+                    os.write(master,b'\x1b\x1b/')
                     visible('/help')
                     os.write(master,b'\x1b')
                     visible('❯ /', '/help')
-                    os.write(master,b'\x03/quit\r')
+                    os.write(master,b'\x1b\x1b/quit\r')
                     expect('Goodbye.')
                     assert child.wait(timeout=5)==0
                     assert termios.tcgetattr(slave)==original_attrs

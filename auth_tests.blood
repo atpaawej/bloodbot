@@ -141,3 +141,26 @@ test "OAuth callback rejects missing code" {
 test "OAuth callback rejects provider error" {
     assert (try { parse_oauth_callback_query("error=denied&state=s", "s")?; false } catch { BotError { .. } => true })
 }
+
+test "MCP metadata reads issuer resource and scope arrays" {
+    assert parse_protected_resource_metadata(r#"{"authorization_servers":["https://issuer","https://other"],"resource":"https://mcp","scopes_supported":["one","two"]}"#) == ("https://issuer", "https://mcp", "one two")
+    assert parse_protected_resource_metadata("{}") == ("", "", "")
+    assert parse_protected_resource_metadata("invalid") == ("", "", "")
+    assert parse_oauth_server_metadata(r#"{"authorization_endpoint":"a","token_endpoint":"t","registration_endpoint":"r","scopes_supported":["one","two"]}"#) == ("a", "t", "r", "one two")
+    assert parse_oauth_server_metadata("{}") == ("", "", "", "")
+}
+
+test "MCP dynamic registration JSON and client id" {
+    let body = build_dcr_request_json("http://127.0.0.1:123/auth/callback", "one two")
+    assert oauth_metadata_string(body, "client_name") == "bloodbot"
+    assert oauth_metadata_array(body, "redirect_uris", true) == "http://127.0.0.1:123/auth/callback"
+    assert oauth_metadata_array(body, "grant_types", false) == "authorization_code refresh_token"
+    assert oauth_metadata_array(body, "response_types", false) == "code"
+    assert oauth_metadata_string(body, "token_endpoint_auth_method") == "none"
+    assert oauth_metadata_string(body, "scope") == "one two"
+    assert !build_dcr_request_json("callback", "").contains("scope")
+    assert parse_dcr_client_id(r#"{"client_id":"registered"}"#)? == "registered"
+    for invalid in ["{}", "invalid", r#"{"client_id":""}"#, r#"{"client_id":7}"#] {
+        assert (try { parse_dcr_client_id(invalid)?; false } catch { BotError { .. } => true })
+    }
+}
