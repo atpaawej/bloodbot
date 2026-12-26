@@ -149,6 +149,13 @@ fn cli_prompt(title: str, initial: str, mask: bool, live_commands: bool, items: 
         cli_print(if caps.unicode { "❯ " } else { "> " })?
         return match cli_read_line(mut pending, mut eof)? { .Some(line) => .Submit(line), .None => .Eof }
     }
+    let caps = caps.clone()
+    let size = cli_terminal("stty size </dev/tty 2>/dev/null")?
+    for part in size.split(" ") {
+        let width = std.num.parse_u64(part.trim()) ?? 0
+        if width > 0 { caps.width = width }
+    }
+    cli_print("\n")?
     defer {
         try { let _ = cli_terminal("stty '${saved}' </dev/tty 2>/dev/null")? }
         catch { std.sys.IoError { .. } => {} }
@@ -285,7 +292,7 @@ fn cli_login(id: str, state_dir: str) -> str needs { std.sys.Env } fails { BotEr
     if provider.id == "openai-codex" {
         let state = std.sys.Env.var("BLOODBOT_OAUTH_STATE") ?? "YOUR_RANDOM_STATE"
         let challenge = std.sys.Env.var("BLOODBOT_OAUTH_CHALLENGE") ?? "YOUR_S256_PKCE_CHALLENGE"
-        return "Codex OAuth authorize URL:\n${build_codex_authorize_url(state, challenge)}\nReplace any YOUR_* placeholders before opening this URL. Use a fresh random state and S256 PKCE challenge (BLOODBOT_OAUTH_STATE / BLOODBOT_OAUTH_CHALLENGE); keep the matching verifier private.\nThis CLI does not run a callback listener or exchange authorization codes. Complete authorization with a compatible OAuth client, then set OPENAI_CODEX_TOKEN or save an OAuth AuthEntry in ${auth_path(state_dir)}.\nCodex Responses transport is not implemented; selecting Codex does not enable chat requests.\n"
+        return "\nCodex OAuth (experimental)\n\n${build_codex_authorize_url(state, challenge)}\n\nReplace YOUR_* placeholders with a fresh PKCE state/challenge.\nCallback listener & Codex Responses transport are not implemented yet.\n"
     }
     if provider.api_key_env.is_empty() { return "${provider.name} does not require an API key.\n" }
     "Set BLOODBOT_API_KEY or ${provider.api_key_env} before starting bloodbot.\nSaved provider keys in auth.json can also be created with set_api_key_credential; do not paste keys as prompts.\n"

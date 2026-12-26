@@ -123,11 +123,11 @@ test "tui active waits animate but idle status and slash menus do not" {
     assert render_active_bar(state, ["/help Help"], caps) == "Ready\n  /help Help\n❯ "
     state.busy = true
     state.spinner_frame = 0
-    assert render_active_bar(state, [], caps) == "⠋ Ready\n❯ "
+    assert render_active_bar(state, [], caps) == "· Ready\n❯ "
     state.status = ""
-    assert render_active_bar(state, [], caps) == "⠋ Thinking\n❯ "
+    assert render_active_bar(state, [], caps) == "· Thinking\n❯ "
     caps.unicode = false
-    assert render_active_bar(state, [], caps) == "- Thinking\n> "
+    assert render_active_bar(state, [], caps) == ". Thinking\n> "
     assert count_lines(render_active_bar(state, ["/a", "/b", "/c", "/d", "/e", "/f"], caps)) == 7
 }
 
@@ -230,4 +230,18 @@ test "prompt masking filtering title and cursor" {
     assert !rendered.contains("\x1b[?1049")
     assert prompt_cursor_up(count_lines(rendered), true) == 1
     assert render_prompt_cursor(count_lines(rendered), true, "••••••", caps).contains("[1A")
+}
+
+ test "activity summaries are compact" {
+    assert format_tool_summary("read_file", "{\"path\":\"main.blood\"}") == "read_file main.blood"
+    assert format_tool_summary("run_shell", "{\"command\":\"git status\"}") == "run_shell git status"
+    assert format_tool_summary("search", "{\"query\":\"hello\"}") == "search hello"
+    assert format_tool_summary("read_file", "bad\njson") == "read_file bad json"
+    assert activity_verb(8) == "Thinking"
+    assert activity_verb(7) == "Refining"
+    assert pulse_glyph(6, true) == "·"
+    assert pulse_glyph(2, false) == "*"
+    assert format_thought_summary(2400) == "∴ Thought for 2.4s"
+    assert format_thought_summary(100) == "∴ Thought for 0.1s"
+    assert render_event_commit(Event.ToolDone("read_file", true, "a\nb"), tui_plain_caps()) == "  ⎿ ok read_file: a b\n"
 }

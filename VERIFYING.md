@@ -122,3 +122,45 @@ workspace/state directories and the local HTTP stand-in only.
   JSONL integrity, no alternate screen, and terminal restoration all passed.
 - External paid providers and OAuth exchange were not exercised; OAuth remains
   an instruction/authorize-URL flow. No affected local surface remains blocked.
+
+## Readability and activity formatting verification
+
+Target: built `build/bloodbot`; isolated temporary workspace/state and local HTTP stand-in.
+
+`bash tools/ci/verify.sh` exited 0:
+```text
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=75 executed=10 passed=75 failed=0 skipped=0 refused=0 cached=65
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: transport
+PASS: pty
+PASS: login_wizard
+PASS: slash_menu
+7/7 scenarios passed
+```
+
+`python3 tools/ci/stress_100_e2e.py --binary build/bloodbot --turns 100` exited 0:
+```text
+Owned PID: 49810
+JSONL records: 240 / 240; exact ordering and unique final markers: PASS
+Metric | Result
+Completed turns | 100/100
+Latency ms min / median / p95 / max | 23.756 / 26.085 / 43.417 / 61.249
+RSS turn 1 | 2688 kB; delta +0 kB
+RSS turn 25 | 2728 kB; delta +40 kB
+RSS turn 50 | 2772 kB; delta +84 kB
+RSS turn 75 | 2808 kB; delta +120 kB
+RSS turn 100 | 2852 kB; delta +164 kB
+No alternate screen | True
+Terminal restored | True
+Exit code | 0
+JSONL integrity | True
+```
+
+CLI and inline TUI exercised. Manual live-terminal resize inspection was not performed; width is re-read on each TTY prompt.

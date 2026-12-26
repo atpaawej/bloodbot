@@ -188,7 +188,7 @@ def scenario(binary, kind):
                     assert not screen.saw_alt_screen
                     return
                 # Prompt against the isolated endpoint before switching to curated Ollama.
-                for command, expected in [('hello','E2E_FINAL_REPLY'),('/help','show commands'),('/providers','OpenRouter'),('/provider ollama','Provider: ollama'),('/models','Ollama models'),('/model local-proof','Model: local-proof'),('/status','Auth:'),('/login openai-codex','Codex OAuth authorize URL:'),('/new','Session: session-1')]:
+                for command, expected in [('hello','E2E_FINAL_REPLY'),('/help','show commands'),('/providers','OpenRouter'),('/provider ollama','Provider: ollama'),('/models','Ollama models'),('/model local-proof','Model: local-proof'),('/status','Auth:'),('/login openai-codex','Codex OAuth (experimental)'),('/new','Session: session-1')]:
                     raw.clear(); os.write(master,(command+'\n').encode()); expect(expected)
                     if command.startswith('/login'): expect('https://auth.openai.com/')
                 raw.clear(); os.write(master,b'/clear\n'); expect('bloodbot')

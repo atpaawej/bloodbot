@@ -53,6 +53,43 @@ pub fn spinner_glyph(frame: u64, unicode: bool) -> str {
     }
 }
 
+@derive(std.Json)
+priv struct TuiSummaryArgs { path: str = "", command: str = "", query: str = "", name: str = "" }
+
+pub fn format_tool_summary(name: str, args_json: str) -> str {
+    let preview = try {
+        let args = std.json.decode<TuiSummaryArgs>(args_json)?
+        match name {
+            "read_file" | "write_file" | "edit_file" | "list_dir" => args.path,
+            "run_shell" => args.command,
+            "search" | "memory_search" => args.query,
+            "skill_load" | "skill_save" => args.name,
+            _ => "",
+        }
+    } catch { std.json.Bad { .. } => "" }
+    let detail = if preview.is_empty() { args_json.clone() } else { preview }
+    "${name} ${clamp_cols(tui_inline(detail), 120)}"
+}
+
+pub fn activity_verb(step: u64) -> str {
+    let verbs = ["Thinking", "Pondering", "Sketching", "Reading", "Wiring", "Weaving", "Checking", "Refining"]
+    verbs[step % 8].clone()
+}
+
+pub fn pulse_glyph(frame: u64, unicode: bool) -> str {
+    if unicode {
+        let glyphs = ["·", "✢", "✳", "✶", "✻", "✽"]
+        glyphs[frame % 6].clone()
+    } else {
+        let glyphs = [".", "+", "*", "+"]
+        glyphs[frame % 4].clone()
+    }
+}
+
+pub fn format_thought_summary(elapsed_ms: u64) -> str {
+    "∴ Thought for ${elapsed_ms / 1000}.${(elapsed_ms % 1000) / 100}s"
+}
+
 // Cursor is at the end of the last active row, never below the region.
 pub fn render_erase_lines(count: u64) -> str {
     if count == 0 { return "" }
@@ -114,7 +151,7 @@ pub fn render_event_commit(ev: Event, caps: TermCaps) -> str {
         Event.Token(text) => text.clone(),
         Event.ToolStart(name, summary) => {
             let mark = if caps.unicode { "●" } else { "*" }
-            let line = tui_row("  ${mark} ${name} ${summary}", caps)
+            let line = tui_row("  ${mark} ${format_tool_summary(name, summary)}", caps)
             "${line}\n"
         },
         Event.ToolDone(name, ok, summary) => {
@@ -153,9 +190,9 @@ pub fn render_slash_suggestions(items: std.Vec<str>, max_items: u64, caps: TermC
 pub fn render_active_bar(state: TuiState, suggestions: std.Vec<str>, caps: TermCaps) -> str {
     let out = ""
     if state.busy || !state.status.is_empty() {
-        let status = if state.status.is_empty() { "Thinking" } else { state.status.clone() }
+        let status = if state.status.is_empty() { activity_verb(state.spinner_frame / 6) } else { state.status.clone() }
         let line = if state.busy {
-            "${spinner_glyph(state.spinner_frame, caps.unicode)} ${status}"
+            "${pulse_glyph(state.spinner_frame, caps.unicode)} ${status}"
         } else {
             status.clone()
         }
