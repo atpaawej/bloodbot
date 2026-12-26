@@ -140,25 +140,20 @@ pub fn save_memory_op(state_dir: str, target: str, op: str, content: str, old_te
 pub fn format_memory_prompt_block(state_dir: str) -> str needs { std.sys.Fs } {
     let user_mem = load_memory_text(state_dir, "user").trim()
     let sys_mem = load_memory_text(state_dir, "memory").trim()
-    if user_mem.is_empty() && sys_mem.is_empty() {
-        return ""
-    }
+    let user_count = memory_char_count(user_mem)
+    let user_limit = memory_char_limit("user")
+    let sys_count = memory_char_count(sys_mem)
+    let sys_limit = memory_char_limit("memory")
+    let user_body = if user_mem.is_empty() { "(empty)" } else { user_mem }
+    let sys_body = if sys_mem.is_empty() { "(empty)" } else { sys_mem }
     let out = "# Persistent Memory (frozen session snapshot)\n"
-    out.push("You can update these files using the `memory` tool (`add`, `replace`, or `remove`).\n")
-    if !user_mem.is_empty() {
-        let count = memory_char_count(user_mem)
-        let limit = memory_char_limit("user")
-        out.push("\n## User Profile (USER.md, $count/$limit chars)\n")
-        out.push(user_mem)
-        out.push("\n")
-    }
-    if !sys_mem.is_empty() {
-        let count = memory_char_count(sys_mem)
-        let limit = memory_char_limit("memory")
-        out.push("\n## Memory (MEMORY.md, $count/$limit chars)\n")
-        out.push(sys_mem)
-        out.push("\n")
-    }
+    out.push("Save lasting facts with the `memory` tool (`add`, `replace` to update, `remove` if outdated). Writes persist immediately and appear in the next session's prompt.\n")
+    out.push("- `USER.md` (`target: \"user\"`, 1,375 char cap): save the user's name, role, timezone, communication preferences, style rules, and standing constraints immediately when shared.\n")
+    out.push("- `MEMORY.md` (`target: \"memory\"`, 2,200 char cap): save durable, low-volume cross-session facts, environment quirks, and recurring gotchas.\n")
+    out.push("- Do NOT save: API keys/tokens/secrets, one-off questions or temporary task progress (searchable via `/memory`), multi-step workflows (use `skill_save`/`skill_patch`), or repo-local build commands (`AGENTS.md`).\n")
+    out.push("- Action rule: when the user shares a lasting personal fact (like their name) or standing preference, call `memory` right away in that turn.\n")
+    out.push("\n## User Profile (USER.md, $user_count/$user_limit chars)\n$user_body\n")
+    out.push("\n## Memory (MEMORY.md, $sys_count/$sys_limit chars)\n$sys_body\n")
     out.trim()
 }
 

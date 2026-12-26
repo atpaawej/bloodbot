@@ -1226,14 +1226,17 @@ def memory_loop(binary):
             patched_skill = skill_file.read_text()
             assert 'Run new step now.' in patched_skill and 'old step' not in patched_skill, patched_skill
 
-            # Verify Session 1 registered both new tools and kept system prompt frozen (no memory block yet)
+            # Verify Session 1 registered both new tools, includes the Persistent Memory policy
+            # even when USER.md/MEMORY.md do not exist yet, and keeps the snapshot frozen.
             s1_reqs = [h for h in hits if any('session-one' in str(m.get('content', '')) for m in h.get('messages', []))]
             assert len(s1_reqs) == 2, s1_reqs
             tool_names = {t.get('function', {}).get('name') for t in s1_reqs[0].get('tools', [])}
             assert 'memory' in tool_names and 'skill_patch' in tool_names, tool_names
             for req in s1_reqs:
                 sys_prompt = next((m.get('content', '') for m in req.get('messages', []) if m.get('role') == 'system'), '')
-                assert 'USER.md' not in sys_prompt and 'MEMORY.md' not in sys_prompt, sys_prompt
+                assert 'Persistent Memory' in sys_prompt and 'USER.md' in sys_prompt and 'MEMORY.md' in sys_prompt, sys_prompt
+                assert '(empty)' in sys_prompt and 'skill_save' in sys_prompt, sys_prompt
+                assert 'Prefers terse diffs' not in sys_prompt and 'Run blood check after edits' not in sys_prompt, sys_prompt
 
             # Session 2: new session receives frozen snapshot from USER.md and MEMORY.md
             code, out = run(binary, env, '--session', 'mem-s2', 'session-two')

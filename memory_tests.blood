@@ -78,25 +78,39 @@ test "save_memory_op and load_memory_text round-trip with MemFs" {
     }
 }
 
-test "format_memory_prompt_block returns empty when unset and snapshot when populated" {
+test "format_memory_prompt_block always includes policy and renders snapshot" {
     provide { std.sys.MemFs } {
-        assert format_memory_prompt_block("/empty_mem") == ""
+        let empty = format_memory_prompt_block("/empty_mem")
+        assert !empty.is_empty()
+        assert empty.contains("Persistent Memory")
+        assert empty.contains("USER.md")
+        assert empty.contains("MEMORY.md")
+        assert empty.contains("name")
+        assert empty.contains("secrets")
+        assert empty.contains("skill_save")
+        assert empty.contains("skill_patch")
+        assert empty.contains("AGENTS.md")
+        assert empty.contains("0/1375 chars")
+        assert empty.contains("0/2200 chars")
+        assert empty.contains("(empty)")
 
         save_memory_op("/full_mem", "user", "add", "Uses Blood 0.0.19", "")?
         let user_only = format_memory_prompt_block("/full_mem")
-        assert user_only.contains("USER.md")
+        assert user_only.contains("USER.md, 17/1375 chars")
         assert user_only.contains("Uses Blood 0.0.19")
-        assert !user_only.contains("MEMORY.md")
+        assert user_only.contains("MEMORY.md, 0/2200 chars")
+        assert user_only.contains("(empty)")
         assert user_only.contains("memory")
 
         save_memory_op("/full_mem", "memory", "add", "Build via blood build", "")?
         let both = format_memory_prompt_block("/full_mem")
-        assert both.contains("USER.md")
-        assert both.contains("MEMORY.md")
+        assert both.contains("USER.md, 17/1375 chars")
+        assert both.contains("MEMORY.md, 21/2200 chars")
         assert both.contains("Build via blood build")
         assert both.contains("add")
         assert both.contains("replace")
         assert both.contains("remove")
+        assert !both.contains("(empty)")
     }
 }
 

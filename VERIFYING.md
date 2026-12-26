@@ -1276,3 +1276,42 @@ PASS: memory_loop
 ```
 
 Remaining limitations: live paid-provider inference, macOS/arm64 execution, and interactive PTY `/memory` rendering were not separately exercised (`memory_loop` used non-TTY stdin/stdout for `/memory` and loopback HTTP stand-ins). No commits or pushes; `tools/ci/__pycache__` remains unstaged.
+
+## Hermes-style persistent memory policy (Steps 1 & 2) — 2026-12-26
+
+Target: `build/bloodbot` (Linux x86_64, Clang 21.1.8 + Blood 0.0.19), CLI and inline TUI inside temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR` with local HTTP stand-ins only.
+
+Changes (owned files only: `memory.blood`, `memory_tests.blood`, `tools.blood`, `tools/ci/bloodbot_e2e.py`, `VERIFYING.md`):
+- **`memory.blood` (`format_memory_prompt_block`)**: Never returns `""` when `USER.md` and `MEMORY.md` are empty. Always emits the compact `# Persistent Memory (frozen session snapshot)` policy block covering `USER.md` (`target: "user"`, 1,375 char cap), `MEMORY.md` (`target: "memory"`, 2,200 char cap), what NOT to save (secrets, one-off chatter/progress, workflows via `skill_save`/`skill_patch`, repo-local commands in `AGENTS.md`), the action rule (save personal facts like name and standing preferences right away via `memory`), frozen snapshot semantics, and both sections with `chars/limit` counts and `(empty)` or contents.
+- **`tools.blood`**: Tightened the `memory` tool description in `builtin_tool_specs()` to clearly state when to use `target: "user"` vs `target: "memory"` and what to skip (secrets, one-off chatter, workflows — use `skill_save`/`skill_patch` for workflows).
+- **`memory_tests.blood`**: Updated `format_memory_prompt_block` test to verify non-empty output when both files are empty, presence of policy rules (`USER.md`, `MEMORY.md`, `name`, `secrets`, `skill_save`, `skill_patch`, `AGENTS.md`, `(empty)`), and char counts/contents when one or both files are populated.
+- **`tools/ci/bloodbot_e2e.py`**: Updated `memory_loop` to verify Session 1's system prompt includes the `Persistent Memory` policy (`Persistent Memory`, `USER.md`, `MEMORY.md`, `(empty)`, `skill_save`) even before either file exists, while still asserting the frozen snapshot rule (newly added text absent in Session 1, present in Session 2).
+
+Final proof: `bash tools/ci/verify.sh` exited **0**:
+
+```text
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=218 executed=29 passed=218 failed=0 skipped=0 refused=0 cached=189
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+PASS: mcp
+PASS: web_tools
+PASS: memory_loop
+15/15 scenarios passed
+```
+
+Remaining limitations: live paid-provider inference and macOS/arm64 execution were not exercised (loopback HTTP stand-in used). No commits or pushes; `tools/ci/__pycache__` remains unstaged.
