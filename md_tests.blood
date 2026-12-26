@@ -147,3 +147,162 @@ test "md wide table wraps cells within terminal width budget" {
         assert line.ends_with("+") || line.ends_with("|")
     }
 }
+
+test "md inline parsing before wrap keeps links and styles intact across lines" {
+    let caps = TermCaps { color: true, unicode: true, width: 22 }
+    // Single-line long link wrapping cleanly at word boundary
+    let long_link = "See [Security and approvals](https://docs.grok.com/grok-bot/approvals-security-and-privacy) for details."
+    let rendered = render_md_block(long_link, caps)
+    assert !rendered.contains("](")
+    assert !rendered.contains("https://")
+    assert !rendered.contains("[Security")
+    assert !rendered.contains("approvals]")
+    assert rendered.contains("\x1b[4m")
+    assert rendered.contains("Security")
+    assert rendered.contains("approvals")
+    assert rendered.contains("details.")
+    // Every wrapped line containing part of the link keeps underline active
+    let found_sec = false
+    let found_app = false
+    for line in rendered.lines() {
+        if line.contains("Security") { found_sec = true; assert line.contains("\x1b[4m") }
+        if line.contains("approvals") { found_app = true; assert line.contains("\x1b[4m") }
+    }
+    assert found_sec && found_app
+
+    // Hard-split multi-line source link
+    let split_link = "Read [Security and\napprovals](https://docs.grok.com/grok-bot/approvals-security-and-privacy) now."
+    let split_out = render_md_block(split_link, caps)
+    assert !split_out.contains("](")
+    assert !split_out.contains("https://")
+    assert !split_out.contains("[Security")
+    assert !split_out.contains("approvals]")
+    assert split_out.contains("Security")
+    assert split_out.contains("approvals")
+    assert split_out.contains("\x1b[4m")
+
+    // NO_COLOR fallback for wrapped link
+    let plain_caps = TermCaps { color: false, unicode: true, width: 22 }
+    let plain_out = render_md_block(long_link, plain_caps)
+    assert !plain_out.contains("\x1b[")
+    assert !plain_out.contains("](")
+    assert !plain_out.contains("https://")
+    assert !plain_out.contains("[")
+    assert !plain_out.contains("]")
+    assert plain_out.contains("Security")
+    assert plain_out.contains("approvals")
+
+    // Wrapped **bold** preserves bold SGR on continuation lines
+    let bold_wrap = render_md_block("**alpha beta gamma delta epsilon zeta**", TermCaps { color: true, unicode: true, width: 20 })
+    let bold_lines: std.Vec<str> = []
+    for line in bold_wrap.lines() { bold_lines.push(line.clone()) }
+    assert bold_lines.len() >= 2
+    for line in bold_lines { assert line.contains("\x1b[1m") }
+}
+
+test "md blockquotes nested wrapping and embedded lists" {
+    let plain_caps = TermCaps { color: false, unicode: true, width: 32 }
+    // Wrapped blockquote repeats gutter on every continuation line
+    let quoted = render_md_block("> this is a quoted sentence that wraps across lines", plain_caps)
+    let qlines: std.Vec<str> = []
+    for line in quoted.lines() { qlines.push(line.clone()) }
+    assert qlines.len() >= 2
+    for line in qlines { assert line.starts_with("│ ") }
+
+    // Empty separator line and nested quote
+    let nested = render_md_block("> top\n>\n>> inner quote line", plain_caps)
+    assert nested.contains("│ top")
+    assert nested.contains("\n│ \n")
+    assert nested.contains("│ │ inner quote line")
+
+    // Lists and inline styles inside blockquote
+    let color_caps = TermCaps { color: true, unicode: true, width: 40 }
+    let rich_q = render_md_block("> - **bold** item with [link](https://example.com) and `code`\n> 1. ordered inside quote", color_caps)
+    assert rich_q.contains("│ ")
+    assert rich_q.contains("• ")
+    assert rich_q.contains("\x1b[1mbold")
+    assert rich_q.contains("\x1b[4mlink\x1b[0m")
+    assert !rich_q.contains("https://")
+    assert rich_q.contains("1. ordered inside quote")
+
+    // ASCII fallback
+    let ascii_caps = TermCaps { color: false, unicode: false, width: 40 }
+    assert render_md_block(">> nested ascii", ascii_caps) == "| | nested ascii"
+}
+
+test "md lists hanging indents task lists and nesting" {
+    let plain_caps = TermCaps { color: false, unicode: true, width: 26 }
+    // Unordered hanging indent aligns under text, not bullet
+    let ul = render_md_block("- alpha beta gamma delta epsilon", plain_caps)
+    let u_lines: std.Vec<str> = []
+    for line in ul.lines() { u_lines.push(line.clone()) }
+    assert u_lines.len() >= 2
+    assert u_lines[0].starts_with("• ")
+    assert u_lines[1].starts_with("  ")
+    assert !u_lines[1].starts_with("• ")
+
+    // Ordered 10. hanging indent aligns under text (4 spaces)
+    let ol = render_md_block("10. alpha beta gamma delta epsilon", plain_caps)
+    let o_lines: std.Vec<str> = []
+    for line in ol.lines() { o_lines.push(line.clone()) }
+    assert o_lines.len() >= 2
+    assert o_lines[0].starts_with("10. ")
+    assert o_lines[1].starts_with("    ")
+
+    // Nested unordered list + `+` marker
+    let nested = render_md_block("- parent\n  + child", TermCaps { color: false, unicode: true, width: 80 })
+    assert nested == "• parent\n  • child"
+
+    // Task lists Unicode and ASCII
+    let tasks = render_md_block("- [ ] todo\n- [x] done\n- [X] also done", TermCaps { color: false, unicode: true, width: 80 })
+    assert tasks == "☐ todo\n☑ done\n☑ also done"
+    let tasks_ascii = render_md_block("- [ ] todo\n- [x] done", TermCaps { color: false, unicode: false, width: 80 })
+    assert tasks_ascii == "[ ] todo\n[x] done"
+}
+
+test "md headings h1 through h6 and horizontal rules" {
+    let plain_caps = TermCaps { color: false, unicode: true, width: 21 }
+    let headings = render_md_block("# H1\n## H2\n### H3\n#### H4\n##### H5\n###### H6", plain_caps)
+    assert headings == "H1\nH2\nH3\nH4\nH5\nH6"
+
+    // Horizontal rules fit caps.width - 1
+    for hr_src in ["---", "***", "___"] {
+        let hr = render_md_block(hr_src, plain_caps)
+        assert visible_width(hr) == 20
+        assert hr.starts_with("─")
+        assert !hr.contains("\x1b[")
+    }
+    let hr_ascii = render_md_block("---", TermCaps { color: false, unicode: false, width: 11 })
+    assert hr_ascii == "----------"
+    let hr_color = render_md_block("---", TermCaps { color: true, unicode: true, width: 21 })
+    assert hr_color.contains("\x1b[")
+    assert visible_width(hr_color) == 20
+}
+
+test "md tilde fences underscore emphasis snake_case autolinks escapes and multi-backtick code" {
+    let color_caps = TermCaps { color: true, unicode: true, width: 80 }
+    // __bold__ and _italic_
+    assert render_md_block("__strong__", color_caps).contains("\x1b[1mstrong\x1b[0m")
+    assert render_md_block("_soft_", color_caps).contains("\x1b[3msoft\x1b[0m")
+    // snake_case untouched!
+    let plain_caps = TermCaps { color: false, unicode: true, width: 80 }
+    assert render_md_block("snake_case_var and foo_bar_baz", plain_caps) == "snake_case_var and foo_bar_baz"
+    assert render_md_block("snake_case_var", color_caps) == "snake_case_var"
+
+    // Autolinks
+    assert render_md_block("visit <https://example.com>", color_caps) == "visit \x1b[4mhttps://example.com\x1b[0m"
+    assert render_md_block("visit <http://example.com>", plain_caps) == "visit http://example.com"
+
+    // Backslash escapes
+    assert render_md_block("\\*not italic\\* \\_not\\_ \\`tick\\` \\[br\\] \\\\", plain_caps) == "*not italic* _not_ `tick` [br] \\"
+    assert render_md_block("\\*literal\\*", color_caps) == "*literal*"
+
+    // Multi-backtick inline code
+    assert render_md_block("`` code with `tick` ``", plain_caps) == "code with `tick`"
+
+    // Tilde fenced code block is not closed by backticks and preserves Markdown literally
+    let tilde = render_md_block("~~~md\n**literal**\n```\nstill inside\n~~~", plain_caps)
+    assert tilde.contains("│ **literal**")
+    assert tilde.contains("│ ```")
+    assert tilde.contains("│ still inside")
+}

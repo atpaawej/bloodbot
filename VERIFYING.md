@@ -787,3 +787,42 @@ JSONL integrity | True
 
 - **`stream_handoff.json` remains on the `Llm.complete` boundary** because `blood guide effects` forbids mutable borrows in layers (`layer_captures_borrow`), and `service Llm` in `effects.blood` / `agent.blood` is outside this phase's file ownership and returns `LlmResponse` rather than `StreamResult`. Removing `stream_handoff.json` completely requires changing `Llm.complete` (or passing a dedicated in-memory channel/service through `agent.blood` and `effects.blood`).
 - **Not verified:** live paid-provider streaming, live Anthropic SSE, interactive queued-follow-up / Esc-cancel PTY sub-scenarios, and macOS/arm64 execution. No commit or push.
+
+### Complete terminal Markdown renderer upgrade — 2026-12-27
+
+Target: `build/bloodbot` (Linux x86_64), CLI and inline scrollback TUI inside temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR` with local HTTP/OAuth stand-ins only. Owned files changed: `md.blood`, `md_tests.blood`, `VERIFYING.md` (zero edits to any other `.blood` file; existing public signatures `MdState`, `new_md_state`, `render_md_line`, `render_md_block` preserved).
+
+Changes:
+- **Inline-before-wrap (`md.blood`)**: Generalized ANSI-aware, UTF-8-safe SGR-preserving wrapper `md_wrap_styled(styled, max_cols, prefix, cont_prefix, color)` and switched block rendering to parse inline formatting (`**bold**`, `__bold__`, `*italic*`, `_italic_`, `~~strikethrough~~`, `` `code` ``, multi-backtick code spans, `[label](url)`, `<https://...>` / `<http://...>` autolinks, backslash escapes) **before** wrapping. Also rejoins hard-split multi-line `[label\ncont](url)` links before parsing so links never break across wrapped lines or leak raw `](https://`.
+- **Blockquotes**: Added `>` and nested `>>` support with dimmed vertical gutters (`│ ` / `│ │ ` Unicode, `| ` / `| | ` ASCII) repeated on every wrapped continuation line, empty `>` separator lines, and embedded lists, headings, horizontal rules, and inline styles.
+- **Headings (`#`–`######`) & Horizontal rules (`---`, `***`, `___`)**: Crisp heading hierarchy (`H1` Blood-red bold, `H2`–`H3` bold, `H4`–`H5` bold-dim, `H6` dim-italic) and muted hairline rules fitting `caps.width - 1` (`─` Unicode, `-` ASCII).
+- **Lists with hanging indents**: Unordered (`-`, `*`, `+`), ordered (`1.`, `10.`), nested indentation, and task lists (`- [ ]`, `- [x]`, `- [X]` → `☐`/`☑` Unicode, `[ ]`/`[x]` ASCII), all with continuation lines aligned under item text.
+- **Fenced code blocks**: Added `~~~lang` alongside ```` ```lang ````, matching closing fence char/length, never interpreting Markdown inside.
+- **Tables & fallbacks**: Existing width-budgeted, proportionally shrunk, cell-wrapped Unicode/ASCII tables preserved intact; 100% byte-indexed scanning with full `NO_COLOR` and ASCII fallbacks.
+- **Tests (`md_tests.blood`)**: Added 5 new test cases covering wrapped & split multi-line links, blockquotes/nested wrapping/embedded lists, hanging indents/task lists, H1–H6 headings/horizontal rules, and `__bold__`/`_italic_`/`snake_case`/autolinks/escapes/multi-backtick code/tilde fences (11/11 `md` tests passing on both VM and native engines).
+
+Exact `bash tools/ci/verify.sh` output (**exit 0**, 1m2s):
+
+```text
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=175 executed=25 passed=175 failed=0 skipped=0 refused=0 cached=150
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+12/12 scenarios passed
+```
+
+Note: standalone `blood check` run directly outside `verify.sh` (using `blood 0.0.22`) reported 4 pre-existing `cannot_mutate_immutable_borrow` rejections in files outside this task's ownership (`http.blood`, `llm.blood`, `providers.blood`, `stream.blood`), with zero errors in `md.blood` or `md_tests.blood`. `bash tools/ci/verify.sh` (using `$HOME/.blood/bin` PATH) exited 0 with all checks, tests, build, and 12/12 E2E scenarios passing. No commit or push.
