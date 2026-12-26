@@ -3,121 +3,114 @@
 </p>
 
 <p align="center">
-  <strong>A lightweight personal agent in <a href="https://github.com/anomalyco/blood">Blood</a>.</strong>
+  <strong>A fast, lightweight personal agent that lives in your terminal.</strong>
 </p>
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
-  <a href="#slash-commands">Commands</a> ·
-  <a href="#configuration">Configuration</a> ·
-  <a href="ARCHITECTURE.md">Architecture</a>
+  <a href="#what-you-can-do">Features</a> ·
+  <a href="#commands">Commands</a> ·
+  <a href="#build-and-verify">Build</a>
 </p>
 
-`bloodbot` is a personal agent inspired by Hermes Agent and OpenClaw, built for everyday tasks across directories without heavy runtime overhead. It runs in your normal terminal scrollback with typed effects, a small C11 streaming shim, and direct access to your skills, memory, files, shell, and MCP servers.
+`bloodbot` is a personal agent inspired by Hermes Agent and OpenClaw. It connects to the models and tools you already use, remembers your conversations across folders, and opens directly in your normal terminal scrollback.
 
-## Why bloodbot
+## Why try bloodbot
 
-- **Built for personal work across directories.** Sessions are global rather than tied to a repo. Resume any past conversation from anywhere, search your history with `/memory <query>`, and let skills follow you through `$HOME/.agents/skills`.
-- **Small native binary.** Core logic is written in Blood (`0.0.19+`). HTTP streaming and terminal multiplexing live in a small C11 shim (`csrc/term.c` and `csrc/net.c`) compiled straight into the binary via `blood build` using `dlopen("libcurl.so.4")`.
-- **Inline scrollback TUI.** Keeps your terminal history intact. One renderer owns the screen for the whole session, diffs rows before writing, emits 0 bytes when nothing changes, and renders finished blocks once while updating the live tail, rolling 3-line thought window, tool previews, and editable composer inside synchronized frames (`?2026h/?2026l`).
-- **Real Markdown in the terminal.** Headings, nested blockquotes, inline-before-wrap links, hanging-indent lists, task lists, code fences, and width-budgeted cell-wrapped tables fit your viewport.
-- **Fast keyboard ergonomics.** Queue follow-up prompts while a turn is running. Press `Esc` once to close a picker or interrupt an active stream. Press `Esc` twice on an idle composer to clear your draft. Press `Ctrl+C` twice when idle to exit.
-- **One place for providers and custom endpoints.** `/providers` and `/login` group OpenAI under one row (`ChatGPT / Codex OAuth` or `OpenAI API key`) alongside `xAI · Grok`, `Anthropic`, `OpenRouter`, `Google Gemini`, `DeepSeek`, `Groq`, `Mistral`, and `Ollama`. `+ Add custom provider` walks through Base URL, optional masked API key, live `/models` discovery, and an editable hostname slug, then saves to `<state_dir>/providers.json`.
-- **HTTP and stdio MCP with OAuth out of the box.** `/mcp` opens an inline manager with live statuses, `Reconnect / Restart`, `Disable` / `Enable`, `Authenticate`, `Set bearer token`, `Clear auth`, `View tools`, and `Remove`. Adding an HTTP server with an empty bearer token probes the endpoint and triggers OAuth 2.0 + PKCE automatically on `401 Needs auth`, with RFC 9728 protected-resource discovery, RFC 7591 dynamic client registration, and stateful `Mcp-Session-Id` reuse.
-- **Progressive-disclosure skills & local tools.** Discovers `SKILL.md` files from `<workspace>/.agents/skills`, `$HOME/.agents/skills`, and `<state_dir>/skills` in priority order and exposes them as `/<skill-name>` commands. Built-in tools cover `read_file`, `write_file`, `edit_file`, `list_dir`, `search`, and `run_shell` (with timeout and output truncation).
+- **Starts fast and stays light.** One small native binary. No heavy runtime to babysit, no background daemon eating RAM.
+- **Feels at home in your terminal.** Keeps your scrollback intact, streams replies word by word, formats tables and links cleanly, and lets you type your next message while it is still working.
+- **Follows you everywhere.** Conversations are not locked to a single repo. Pick up yesterday's thread from any folder, rename or archive old chats, and search everything you have talked about.
+- **Works with the models you want.** Sign in with ChatGPT / Codex, paste an API key for OpenAI, Anthropic, Grok, OpenRouter, Gemini, DeepSeek, Groq, or Mistral, run local models with Ollama, or plug in any custom endpoint in seconds.
+- **Connects to your real tools.** Add MCP servers with one command or inside the chat menu, sign in with browser OAuth when required, reuse your existing `SKILL.md` library, and let it read, edit, search, and run commands locally.
 
 ## Quick start
 
 ```bash
-bloodbot                        # start the inline TUI
-bloodbot "summarize my notes"   # one-shot mode
-bloodbot -c                     # continue the latest session
-bloodbot -r [query]             # pick and resume a saved session
-bloodbot --replay-limit 40      # cap replayed transcript messages
-bloodbot --provider ollama --model qwen3:8b
-bloodbot --no-color
-bloodbot --help
+bloodbot                        # start chatting
+bloodbot "summarize my notes"   # ask one question and exit
+bloodbot -c                     # continue your latest conversation
+bloodbot -r                     # pick a past conversation to resume
 ```
 
-### Non-interactive subcommands
+Once inside, type `/` to browse commands and installed skills, press `Esc` once to close a menu or stop a reply, press `Esc` twice to clear your draft, and press `Ctrl+C` twice to exit.
+
+## What you can do
+
+### Use any model or endpoint
+Run `/providers` to switch between **OpenAI** (ChatGPT / Codex sign-in or API key), **xAI · Grok**, **Anthropic**, **OpenRouter**, **Google Gemini**, **DeepSeek**, **Groq**, **Mistral**, and **Ollama**. Choose **+ Add custom provider** to point at your own endpoint, fetch its live model list, and save it for next time.
+
+### Connect MCP servers
+Run `/mcp` to add, connect, enable, disable, inspect, or remove HTTP and stdio MCP servers. If an HTTP server asks for auth and you leave the token blank, `bloodbot` starts browser OAuth automatically.
+
+```bash
+bloodbot mcp add <name> <url>
+bloodbot mcp add <name> -- <command> [args...]
+bloodbot mcp login <name>
+```
+
+### Keep your history organized
+Run `/resume` (or `bloodbot -r`) to search and reopen any past conversation with its transcript restored. Rename inline (`Ctrl+R`), archive or unarchive (`Ctrl+E`), toggle archived chats (`Ctrl+S`), or delete (`Ctrl+D` twice).
 
 ```bash
 bloodbot sessions list
 bloodbot sessions rename <id> "<title>"
 bloodbot sessions archive <id>
-bloodbot sessions unarchive <id>
 bloodbot sessions delete <id>
-
-bloodbot mcp list
-bloodbot mcp add <name> <url>
-bloodbot mcp add <name> -- <command> [args...]
-bloodbot mcp login <name>
-bloodbot mcp enable <name>
-bloodbot mcp disable <name>
-bloodbot mcp remove <name>
 ```
 
-## Slash commands
+### Bring your skills
+Drop any `SKILL.md` into your workspace (`.agents/skills`) or home folder (`~/.agents/skills`). It shows up immediately in the `/` menu as `/<skill-name>`.
 
-Type `/` to open the two-column autocomplete palette. Installed skills appear right alongside the built-in commands:
+## Commands
 
-| Command | Alias | Arguments | Action |
-|---|---|---|---|
-| `/help` | | | Show commands |
-| `/models` | | `[query]` | Pick a model from configured providers |
-| `/providers` | | | Switch providers, sign in, or add a custom provider |
-| `/login` | | `<provider>` | Sign in via API key or ChatGPT / Codex OAuth |
-| `/logout` | | `<provider>` | Remove a saved credential |
-| `/new` | `/clear` | `[title]` | Start a fresh session (saves current) |
-| `/resume` | `/sessions` | `[query]` | Pick, rename, archive, delete, or resume a session |
-| `/fork` | | `[title]` | Branch the current session into a new copy |
-| `/undo` | | | Revert the last turn (non-destructive) |
-| `/redo` | | | Restore the last undone turn |
-| `/rename` | `/title` | `<text>` | Rename the current session |
-| `/delete` | | `<id>` | Delete a saved session |
-| `/mcp` | `/mcps` | | Manage MCP servers |
-| `/skills` | | | List installed skills |
-| `/memory` | | `<query>` | Search past sessions |
-| `/status` | | | Show provider, model, session, and workspace |
-| `/compact` | | `[focus]` | Summarize history into a checkpoint |
-| `/quit` | `/exit` | | Exit `bloodbot` |
+| Command | Alias | Action |
+|---|---|---|
+| `/help` | | Show all commands |
+| `/models` | | Pick a model from your configured providers |
+| `/providers` | | Switch providers, sign in, or add a custom endpoint |
+| `/login` | | Sign in to a provider |
+| `/logout` | | Remove a saved credential |
+| `/new` | `/clear` | Start a fresh conversation |
+| `/resume` | `/sessions` | Pick, rename, archive, delete, or resume a conversation |
+| `/fork` | | Branch the current conversation |
+| `/undo` | | Undo the last turn |
+| `/redo` | | Restore the last undone turn |
+| `/rename` | `/title` | Rename the current conversation |
+| `/delete` | | Delete a saved conversation |
+| `/mcp` | `/mcps` | Manage MCP servers |
+| `/skills` | | List installed skills |
+| `/memory` | | Search past conversations |
+| `/status` | | Show active provider, model, session, and workspace |
+| `/compact` | | Summarize history into a checkpoint |
+| `/quit` | `/exit` | Exit `bloodbot` |
 
 ## Configuration
 
-| Env var | Fallback | Default |
+Set any of these environment variables before launching:
+
+| Variable | Default | Purpose |
 |---|---|---|
-| `BLOODBOT_BASE_URL` | `OPENAI_BASE_URL` | `https://openrouter.ai/api/v1` |
-| `BLOODBOT_API_KEY` | `OPENAI_API_KEY` | `""` |
-| `BLOODBOT_MODEL` | — | `openai/gpt-4o-mini` |
-| `BLOODBOT_WORKSPACE` | — | `.` |
-| `BLOODBOT_STATE_DIR` | — | `$HOME/.bloodbot` (or `.bloodbot`) |
-| `BLOODBOT_SESSION` | — | `default` |
-| `BLOODBOT_MAX_STEPS` | — | `20` |
-| `BLOODBOT_SHELL_TIMEOUT_MS` | — | `60000` |
-| `BLOODBOT_MAX_OUTPUT_BYTES` | — | `32768` |
-| `BLOODBOT_MCP_PORT` | — | `1455` |
-| `BLOODBOT_MCP_CLIENT_ID` | — | dynamic registration |
-| `BLOODBOT_NO_BROWSER` | — | `""` (`1` disables auto-opening browser) |
-
-Saved credentials live at `<state_dir>/auth.json` with mode `0600`. Custom providers live at `<state_dir>/providers.json`.
-
-## Architecture
-
-`agent.blood` depends only on the `Llm`, `Ui`, `Store`, and `Tools` effects, keeping the core loop separate from the terminal UI. See [ARCHITECTURE.md](ARCHITECTURE.md) for the module map and `ADR-001` (single-owner inline TUI).
+| `BLOODBOT_BASE_URL` | `https://openrouter.ai/api/v1` | Default API base URL (falls back to `OPENAI_BASE_URL`) |
+| `BLOODBOT_API_KEY` | `""` | Default API key (falls back to `OPENAI_API_KEY`) |
+| `BLOODBOT_MODEL` | `openai/gpt-4o-mini` | Default model |
+| `BLOODBOT_WORKSPACE` | `.` | Working folder for file and shell tools |
+| `BLOODBOT_STATE_DIR` | `~/.bloodbot` | Where sessions, skills, credentials, and custom providers live |
+| `BLOODBOT_SESSION` | `default` | Initial session name |
+| `BLOODBOT_NO_BROWSER` | `""` | Set to `1` to print sign-in URLs instead of opening a browser |
 
 ## Build and verify
 
-Requires Blood `0.0.19+`, Clang `16+` (for native builds and host-effect tests), and `python3` (for the end-to-end verification harness).
+Built in [Blood](https://github.com/anomalyco/blood) (`0.0.19+`) with Clang `16+`.
 
 ```bash
 blood check
-blood test --engine vm            # pure unit tests (no Clang needed)
-blood test                        # full native test suite
+blood test --engine vm
+blood test
 blood build bloodbot.main -o build/bloodbot
-bash tools/ci/verify.sh           # check, tests, build, and 13 CLI/PTY E2E scenarios
+bash tools/ci/verify.sh
 ```
 
-Current verified baseline is recorded in [VERIFYING.md](VERIFYING.md): 202/202 native tests, 2/2 harness self-tests, and 13/13 CLI/PTY scenarios passing.
+For technical design details, see [ARCHITECTURE.md](ARCHITECTURE.md). For the latest verified test counts, see [VERIFYING.md](VERIFYING.md).
 
 ## License
 
