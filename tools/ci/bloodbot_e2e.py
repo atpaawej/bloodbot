@@ -329,7 +329,8 @@ def scenario(binary, kind):
                     command('/status', 'new session (unsaved draft)')
                     command('/sessions', 'Sessions · resume')
                     assert 'session proof first message' in screen.text(), screen.text()
-                    command('', 'Resumed: session proof first message')
+                    command('', 'E2E_FINAL_REPLY')
+                    assert 'session proof first message' in screen.text(), screen.text()
                     command('/fork', 'Forked:')
                     saved=index(); assert len(saved)==2, saved
                     fork=next(s for s in saved if s['id']!=original)
@@ -364,10 +365,63 @@ def scenario(binary, kind):
                     code,out=run(binary,env,'--no-color',input='/sessions\n/quit\n')
                     assert code==0 and original in out and 'session proof first message' in out, out
                     assert 'Sessions · resume' not in out, out
+                    # Verify /res autocompletes /resume directly, /rename alias, clean-screen replay, and global --continue.
+                    command('/new', 'new session')
+                    command('UNIQUE_MARKER_A', 'E2E_FINAL_REPLY')
+                    command('/rename Alpha Session', 'Title: Alpha Session')
+                    command('/new', 'new session')
+                    # cli_now_ms() uses second precision (date +%s); sleep >1s so Session B is strictly newest.
+                    time.sleep(1.1)
+                    command('UNIQUE_MARKER_B', 'E2E_FINAL_REPLY')
+                    assert 'UNIQUE_MARKER_B' in screen.text(), screen.text()
+                    # Wait briefly so Session B has a strictly newer updated_ms than Session A.
+                    raw.clear()
+                    os.write(master, b'/res')
+                    expect('/resume')
+                    assert '/resume' in screen.text(), screen.text()
+                    os.write(master, b'\x03')
+                    expect('❯')
+                    command('/resume Alpha', 'Sessions · resume')
+                    assert 'Alpha Session' in screen.text(), screen.text()
+                    raw.clear()
+                    os.write(master, b'\r')
+                    expect('UNIQUE_MARKER_A')
+                    expect('\x1b[?2004h')
+                    expect('❯')
+                    replayed_text = screen.text()
+                    assert 'UNIQUE_MARKER_B' not in replayed_text, f'Old session B text leaked after resuming A:\n{replayed_text}'
+                    assert 'UNIQUE_MARKER_A' in replayed_text, replayed_text
+                    assert 'E2E_FINAL_REPLY' in replayed_text, replayed_text
                     raw.clear(); os.write(master, b'/quit\r'); expect('Goodbye.')
                     assert child.wait(timeout=5)==0
                     assert termios.tcgetattr(slave)==original_attrs
                     assert not screen.saw_alt_screen
+                    # Launch --continue from a brand-new different temp workspace directory.
+                    other_ws = workspace.parent / 'other_workspace'
+                    other_ws.mkdir(exist_ok=True)
+                    cont_env = dict(env, BLOODBOT_WORKSPACE=str(other_ws))
+                    cmaster, cslave = pty.openpty()
+                    cchild = subprocess.Popen([binary, '--no-color', '--continue'], env=cont_env, stdin=cslave, stdout=cslave, stderr=cslave, preexec_fn=terminal_session)
+                    cscreen = Screen(); craw = bytearray()
+                    try:
+                        cdeadline = time.monotonic() + 15
+                        while '\x1b[?2004h' not in craw.decode(errors='replace'):
+                            assert time.monotonic() < cdeadline, craw.decode(errors='replace')
+                            if select.select([cmaster], [], [], .1)[0]:
+                                data = os.read(cmaster, 65536); craw.extend(data); cscreen.feed(data)
+                        cont_text = cscreen.text()
+                        assert 'UNIQUE_MARKER_B' in cont_text, f'--continue did not replay globally most recent session B:\n{cont_text}'
+                        assert 'E2E_FINAL_REPLY' in cont_text, cont_text
+                        os.write(cmaster, b'/quit\r')
+                        cdeadline = time.monotonic() + 10
+                        while 'Goodbye.' not in craw.decode(errors='replace'):
+                            assert time.monotonic() < cdeadline, craw.decode(errors='replace')
+                            if select.select([cmaster], [], [], .1)[0]:
+                                data = os.read(cmaster, 65536); craw.extend(data); cscreen.feed(data)
+                        assert cchild.wait(timeout=5) == 0
+                        assert not cscreen.saw_alt_screen
+                    finally:
+                        stop(cchild); os.close(cmaster); os.close(cslave)
                     return
                 if kind=='visual_streaming':
                     token_gate = threading.Event()

@@ -133,3 +133,85 @@ test "should_auto_title respects custom titles forks and generic prompts" {
     let named = new_session_info("ses_1", "", "Existing real title", "/repo", 1000)
     assert !should_auto_title(named, "Fix login redirect", false)
 }
+
+test "replay_entries respects revert_id and max_messages tail cap" {
+    let entries: std.Vec<SessionMessage> = [
+        SessionMessage { id: "m1", session_id: "s", role: Role.User, created_ms: 1, provider_id: "", model: "", parts: [Part.Text("one")] },
+        SessionMessage { id: "m2", session_id: "s", role: Role.Assistant, created_ms: 2, provider_id: "", model: "", parts: [Part.Text("two")] },
+        SessionMessage { id: "m3", session_id: "s", role: Role.User, created_ms: 3, provider_id: "", model: "", parts: [Part.Text("three")] },
+        SessionMessage { id: "m4", session_id: "s", role: Role.Assistant, created_ms: 4, provider_id: "", model: "", parts: [Part.Text("four")] },
+        SessionMessage { id: "m5", session_id: "s", role: Role.User, created_ms: 5, provider_id: "", model: "", parts: [Part.Text("five")] },
+    ]
+    let (all, total_all) = replay_entries(entries, "", 12)
+    assert total_all == 5
+    assert all.len() == 5
+    assert all[0].id == "m1"
+    assert all[4].id == "m5"
+
+    let (tail, total_tail) = replay_entries(entries, "", 2)
+    assert total_tail == 5
+    assert tail.len() == 2
+    assert tail[0].id == "m4"
+    assert tail[1].id == "m5"
+
+    let (none, total_none) = replay_entries(entries, "", 0)
+    assert total_none == 5
+    assert none.is_empty()
+
+    let (rev, total_rev) = replay_entries(entries, "m4", 2)
+    assert total_rev == 3
+    assert rev.len() == 2
+    assert rev[0].id == "m2"
+    assert rev[1].id == "m3"
+}
+
+test "format_replay_banner hides when complete and shows divider when truncated" {
+    let caps = TermCaps { color: false, unicode: true, width: 80 }
+    assert format_replay_banner("Demo", 5, 5, caps) == ""
+    assert format_replay_banner("Demo", 12, 5, caps) == ""
+    let banner = format_replay_banner("Demo", 12, 28, caps)
+    assert banner.contains("Showing last 12 of 28 messages")
+    assert banner.contains("───")
+    assert banner.ends_with("\n")
+
+    let ascii_caps = TermCaps { color: false, unicode: false, width: 80 }
+    let ascii_banner = format_replay_banner("Demo", 0, 10, ascii_caps)
+    assert ascii_banner.contains("Showing last 0 of 10 messages")
+    assert ascii_banner.contains("---")
+}
+
+test "render_replay_entry renders user assistant tool and compaction entries" {
+    let caps = TermCaps { color: false, unicode: true, width: 80 }
+    let user_msg = SessionMessage { id: "u1", session_id: "s", role: Role.User, created_ms: 1, provider_id: "", model: "", parts: [Part.Text("hello replay")] }
+    let user_out = render_replay_entry(user_msg, caps)
+    assert user_out.contains("❯ hello replay")
+
+    let asst_msg = SessionMessage {
+        id: "a1", session_id: "s", role: Role.Assistant, created_ms: 2, provider_id: "", model: "",
+        parts: [
+            Part.Text("Hi **world**"),
+            Part.Tool { id: "t1", name: "bash", args_json: "{\"command\":\"echo ok\"}", output: "", ok: true },
+        ],
+    }
+    let asst_out = render_replay_entry(asst_msg, caps)
+    assert asst_out.contains("Hi world")
+    assert !asst_out.contains("**world**")
+    assert asst_out.contains("Bash(echo ok)")
+
+    let tool_msg = SessionMessage {
+        id: "t1", session_id: "s", role: Role.Tool, created_ms: 3, provider_id: "", model: "",
+        parts: [Part.Tool { id: "t1", name: "bash", args_json: "", output: "{\"status\":\"code(0)\",\"output\":\"ok\\n\",\"timed_out\":false}", ok: true }],
+    }
+    let tool_out = render_replay_entry(tool_msg, caps)
+    assert tool_out.contains("⎿")
+    assert tool_out.contains("1 line")
+
+    let cmp_msg = SessionMessage {
+        id: "c1", session_id: "s", role: Role.User, created_ms: 4, provider_id: "", model: "",
+        parts: [Part.Compaction("earlier summary")],
+    }
+    let cmp_out = render_replay_entry(cmp_msg, caps)
+    assert cmp_out.contains("∴ Compacted checkpoint")
+    let ascii_caps = TermCaps { color: false, unicode: false, width: 80 }
+    assert render_replay_entry(cmp_msg, ascii_caps).contains("Compacted checkpoint")
+}

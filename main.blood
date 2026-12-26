@@ -47,6 +47,7 @@ pub layer InlineTuiUi(caps: TermCaps, is_tty: bool, state_dir: str): Ui needs { 
 
 pub struct CliArgs {
     help: bool, provider: str, model: str, session: str,
+    continue_last: bool, resume: bool, resume_query: str, replay_limit: u64,
     no_color: bool, prompt: str, error: str,
 }
 
@@ -54,6 +55,7 @@ pub struct CliArgs {
 pub fn parse_cli_args(args: std.Vec<str>) -> CliArgs {
     let out = CliArgs {
         help: false, provider: "", model: "", session: "",
+        continue_last: false, resume: false, resume_query: "", replay_limit: 12,
         no_color: false, prompt: "", error: "",
     }
     let prompts: std.Vec<str> = []
@@ -65,7 +67,28 @@ pub fn parse_cli_args(args: std.Vec<str>) -> CliArgs {
         else if arg == "--" { positional = true }
         else if arg == "-h" || arg == "--help" { out.help = true }
         else if arg == "--no-color" { out.no_color = true }
-        else if arg == "--provider" || arg == "-p" || arg == "--model" ||
+        else if arg == "-c" || arg == "--continue" { out.continue_last = true }
+        else if arg == "-r" || arg == "--resume" {
+            out.resume = true
+            if i + 1 < args.len() && !args[i + 1].starts_with("-") {
+                i = i + 1
+                out.resume_query = args[i].clone()
+            }
+        } else if arg == "--replay-limit" {
+            if i + 1 >= args.len() || args[i + 1].starts_with("-") {
+                out.error = "Missing value for $arg"
+                return out
+            }
+            i = i + 1
+            try {
+                out.replay_limit = std.num.parse_u64(args[i])?
+            } catch {
+                std.Overflow { .. } | std.Malformed { .. } => {
+                    out.error = "Invalid value for --replay-limit: ${args[i]}"
+                    return out
+                },
+            }
+        } else if arg == "--provider" || arg == "-p" || arg == "--model" ||
             arg == "-m" || arg == "--session" || arg == "-s" {
             if i + 1 >= args.len() || args[i + 1].starts_with("-") {
                 out.error = "Missing value for $arg"
@@ -97,7 +120,7 @@ pub fn main() {
             // std.os.args() excludes argv[0] in Blood.
             let args = parse_cli_args(std.os.args())
             if args.help {
-                cli_print("Usage: bloodbot [--provider ID] [--model ID] [--session ID] [--no-color] [--] [PROMPT...]\nAliases: -p, -m, -s, -h / --help\nNo prompt starts the inline scrollback REPL.\n\n${format_slash_help()}")?
+                cli_print("Usage: bloodbot [--provider ID] [--model ID] [--session ID] [-c|--continue] [-r|--resume [QUERY]] [--replay-limit N] [--no-color] [--] [PROMPT...]\nAliases: -p, -m, -s, -c, -r, -h / --help\nNo prompt starts the inline scrollback REPL.\n\n${format_slash_help()}")?
                 return
             }
             if !args.error.is_empty() { fail bot_err("${args.error}. Use --help.") }
@@ -130,8 +153,14 @@ pub fn main() {
                 }
             }
             let state_dir = cfg.state_dir.clone()
+            let opts = LaunchOptions {
+                continue_last: args.continue_last,
+                resume: args.resume,
+                resume_query: args.resume_query.clone(),
+                replay_limit: args.replay_limit,
+            }
             provide { C, jsonl_store(state_dir.clone()), OpenAiCurlLlm, DirectTools, InlineTuiUi(caps, is_tty, state_dir) } {
-                if args.prompt.is_empty() { cli_repl(mut cfg, caps)? }
+                if args.prompt.is_empty() { cli_repl_with_options(mut cfg, caps, opts)? }
                 else { cli_turn(args.prompt, cfg)? }
             }
         } catch {
@@ -160,6 +189,32 @@ test "CLI interactive help missing values and literal options" {
     assert parse_cli_args(["-p", "--help"]).error == "Missing value for -p"
     assert parse_cli_args(["--wat"]).error == "Unknown option: --wat"
     assert parse_cli_args(["--", "--help", "-x"]).prompt == "--help -x"
+}
+
+test "CLI global continue resume and replay-limit flags" {
+    let d = parse_cli_args([])
+    assert !d.continue_last && !d.resume && d.resume_query == "" && d.replay_limit == 12
+
+    let c1 = parse_cli_args(["-c"])
+    assert c1.continue_last && !c1.resume && c1.error == ""
+    let c2 = parse_cli_args(["--continue"])
+    assert c2.continue_last && c2.error == ""
+
+    let r1 = parse_cli_args(["-r"])
+    assert r1.resume && r1.resume_query == "" && r1.error == ""
+    let r2 = parse_cli_args(["--resume"])
+    assert r2.resume && r2.resume_query == "" && r2.error == ""
+    let r3 = parse_cli_args(["--resume", "auth"])
+    assert r3.resume && r3.resume_query == "auth" && r3.error == ""
+    let r4 = parse_cli_args(["-r", "--no-color"])
+    assert r4.resume && r4.resume_query == "" && r4.no_color && r4.error == ""
+
+    let l0 = parse_cli_args(["--replay-limit", "0"])
+    assert l0.replay_limit == 0 && l0.error == ""
+    let l5 = parse_cli_args(["--replay-limit", "5"])
+    assert l5.replay_limit == 5 && l5.error == ""
+    assert parse_cli_args(["--replay-limit"]).error == "Missing value for --replay-limit"
+    assert parse_cli_args(["--replay-limit", "abc"]).error == "Invalid value for --replay-limit: abc"
 }
 
 test "terminal capabilities honor plain terminals and explicit widths" {

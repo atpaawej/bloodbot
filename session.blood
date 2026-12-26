@@ -495,3 +495,77 @@ pub fn sort_sessions_by_recent(mut sessions: std.Vec<SessionInfo>) {
         i = i + 1
     }
 }
+
+pub fn replay_entries(entries: std.Vec<SessionMessage>, revert_id: str, max_messages: u64) -> (std.Vec<SessionMessage>, u64) {
+    let vis = visible_entries(entries, revert_id)
+    let total = vis.len()
+    if max_messages == 0 {
+        return ([], total)
+    }
+    let start = if total > max_messages { total - max_messages } else { 0 }
+    let tail: std.Vec<SessionMessage> = []
+    let i = start
+    while i < total {
+        tail.push(vis[i].clone())
+        i = i + 1
+    }
+    (tail, total)
+}
+
+pub fn format_replay_banner(title: str, shown: u64, total: u64, caps: TermCaps) -> str {
+    if shown >= total { return "" }
+    let dash = if caps.unicode { "─" } else { "-" }
+    let label = if title.trim().is_empty() {
+        " Showing last ${shown} of ${total} messages "
+    } else {
+        " Showing last ${shown} of ${total} messages "
+    }
+    let side = "${dash}${dash}${dash}"
+    let line = "${side}${label}${side}"
+    let budget = if caps.width > 0 { caps.width - 1 } else { 0 }
+    if budget > 0 && visible_width(line) > budget {
+        line = clamp_cols(line, budget)
+    }
+    "${tui_style(blood_theme().muted, line, caps)}\n"
+}
+
+pub fn render_replay_entry(entry: SessionMessage, caps: TermCaps) -> str {
+    let checkpoint_label = if caps.unicode { "∴ Compacted checkpoint" } else { "Compacted checkpoint" }
+    if entry_is_compaction(entry) {
+        return "\n${tui_style(blood_theme().muted, checkpoint_label, caps)}\n"
+    }
+    match entry.role {
+        Role.User => render_user_block(entry_text(entry), caps),
+        Role.Assistant => {
+            let out = ""
+            for part in entry.parts {
+                match part {
+                    Part.Text(t) => {
+                        if !t.trim().is_empty() {
+                            out.push("${render_md_block(t, caps)}\n")
+                        }
+                    },
+                    Part.Tool { name, args_json, .. } => {
+                        if !name.is_empty() {
+                            out.push(render_event_commit(Event.ToolStart(name.clone(), args_json.clone()), caps))
+                        }
+                    },
+                    Part.Compaction(_) => {
+                        out.push("${tui_style(blood_theme().muted, checkpoint_label, caps)}\n")
+                    },
+                    Part.Reasoning(_) => {},
+                }
+            }
+            out
+        },
+        Role.Tool => {
+            for part in entry.parts {
+                if part is Part.Tool { name, output, ok, .. } {
+                    return render_event_commit(Event.ToolDone(name.clone(), ok, output.clone()), caps)
+                }
+            }
+            ""
+        },
+        Role.System => "",
+    }
+}

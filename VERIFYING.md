@@ -826,3 +826,55 @@ PASS: tui_reliability
 ```
 
 Note: standalone `blood check` run directly outside `verify.sh` (using `blood 0.0.22`) reported 4 pre-existing `cannot_mutate_immutable_borrow` rejections in files outside this task's ownership (`http.blood`, `llm.blood`, `providers.blood`, `stream.blood`), with zero errors in `md.blood` or `md_tests.blood`. `bash tools/ci/verify.sh` (using `$HOME/.blood/bin` PATH) exited 0 with all checks, tests, build, and 12/12 E2E scenarios passing. No commit or push.
+
+### Global `/resume`, `--continue`, `--resume`, `/rename`, and clean-screen transcript replay — 2026-12-27
+
+Target: `build/bloodbot` (Linux x86_64), CLI and inline scrollback TUI inside temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR` with local HTTP stand-in only. Owned files changed: `session.blood`, `session_tests.blood`, `commands.blood`, `commands_tests.blood`, `app.blood`, `main.blood`, `tools/ci/bloodbot_e2e.py`, `VERIFYING.md`.
+
+Changes:
+- **Pure replay helpers (`session.blood`, `session_tests.blood`)**: Added `replay_entries(entries, revert_id, max_messages)`, `format_replay_banner(title, shown, total, caps)`, and `render_replay_entry(entry, caps)` (User → `render_user_block`, Assistant → `render_md_block` + `Event.ToolStart`, Tool → `Event.ToolDone`, Compaction → muted `∴ Compacted checkpoint` / ASCII fallback) plus 3 unit test cases.
+- **Slash commands (`commands.blood`, `commands_tests.blood`)**: Changed `SlashAction.Sessions` to `Sessions(str)` for pre-filtered `/resume [query]`, `/sessions [query]`, and `/continue`; promoted `/resume` to a top-level entry in `builtin_commands()` (alias `/sessions`); added `/rename` (alias `/title`); updated completion & parsing unit tests.
+- **Global CLI flags (`main.blood`)**: Added `-c`/`--continue`, `-r`/`--resume [query]`, and `--replay-limit <N>` (default `12`, `0` = no replay) to `CliArgs`, `parse_cli_args`, `--help`, and `LaunchOptions` handoff into `cli_repl_with_options` (keeping `cli_repl` compatible); added unit tests.
+- **Clean-screen transcript replay (`app.blood`)**: Added `cli_resume_session` (clears screen with `\x1b[2J\x1b[H`, calls `invalidate_screen`, draws fresh header, prints muted truncation banner when `shown < total` and replayed entries, resets `has_custom_title` and `draft_title`) and wired into `/resume [query]`, `/sessions [query]`, `/session <id>`, global `-c`/`--continue`, and global `-r`/`--resume [query]` (unique match jumps straight in; otherwise opens pre-filtered global picker). No directory/workspace scoping; ADR-001 single-owner raw mode & zero alt-screen preserved.
+- **E2E (`tools/ci/bloodbot_e2e.py`)**: Extended `sessions` real-PTY scenario proving `/res` autocompletes `/resume` in the live `/` dropdown, `/rename` works, resuming Session A clears Session B (`UNIQUE_MARKER_B`) from the virtual screen and replays Session A (`UNIQUE_MARKER_A` + `E2E_FINAL_REPLY`), and launching `--continue` from a different temp `BLOODBOT_WORKSPACE` resumes and replays globally most recent Session B.
+  - First run exited 1 (11/12): `--continue` picked an earlier session sharing the same 1-second `cli_now_ms()` timestamp (`date +%s * 1000`). Added `time.sleep(1.1)` before Session B so it is strictly newest; the full rerun below passed.
+
+Exact `bash tools/ci/verify.sh && python3 tools/ci/stress_100_e2e.py --binary build/bloodbot --turns 100` output (**exit 0**, 21s):
+
+```text
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=179 executed=12 passed=179 failed=0 skipped=0 refused=0 cached=167
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+12/12 scenarios passed
+Owned PID: 293574
+JSONL records: 240 / 240; exact ordering and unique final markers: PASS
+Metric | Result
+Completed turns | 100/100
+Latency ms min / median / p95 / max | 18.392 / 20.763 / 31.847 / 35.471
+RSS turn 1 | 14024 kB; delta +0 kB
+RSS turn 25 | 14128 kB; delta +104 kB
+RSS turn 50 | 14276 kB; delta +252 kB
+RSS turn 75 | 14288 kB; delta +264 kB
+RSS turn 100 | 14296 kB; delta +272 kB
+No alternate screen | True
+Terminal restored | True
+Exit code | 0
+JSONL integrity | True
+```
+
+Not verified: live paid-provider inference, macOS/arm64 execution. No commit or push.

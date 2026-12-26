@@ -23,15 +23,18 @@ test "commands parse every builtin and alias" {
     assert parse_slash_input("/clear") == .Clear("")
     assert parse_slash_input("/clear bug hunt") == .Clear("bug hunt")
     assert parse_slash_input("/session abc") == .Session("abc")
-    assert parse_slash_input("/sessions") == .Sessions
-    assert parse_slash_input("/resume") == .Sessions
-    assert parse_slash_input("/continue") == .Sessions
+    assert parse_slash_input("/sessions") == .Sessions("")
+    assert parse_slash_input("/sessions auth") == .Sessions("auth")
+    assert parse_slash_input("/resume") == .Sessions("")
+    assert parse_slash_input("/resume login fix") == .Sessions("login fix")
+    assert parse_slash_input("/continue") == .Sessions("")
     assert parse_slash_input("/fork") == .Fork("")
     assert parse_slash_input("/fork alt") == .Fork("alt")
     assert parse_slash_input("/undo") == .Undo
     assert parse_slash_input("/rewind") == .Undo
     assert parse_slash_input("/redo") == .Redo
     assert parse_slash_input("/title New Name") == .Title("New Name")
+    assert parse_slash_input("/rename Renamed") == .Title("Renamed")
     assert parse_slash_input("/delete ses_1") == .DeleteSession("ses_1")
     assert parse_slash_input("/skills") == .Skills
     assert parse_slash_input("/skill review") == .SkillLoad("review")
@@ -98,6 +101,20 @@ test "commands completion matches canonical names and aliases once" {
     assert complete_slash_commands("/models").len() == 1
     let clear = complete_slash_commands("/c")
     assert clear.len() == 2
+    let res = complete_slash_commands("/res")
+    assert res.len() == 1
+    assert res[0].name == "/resume"
+    assert res[0].alias == "/sessions"
+    let ses = complete_slash_commands("/sessions")
+    assert ses.len() == 1
+    assert ses[0].name == "/resume"
+    let ren = complete_slash_commands("/ren")
+    assert ren.len() == 1
+    assert ren[0].name == "/rename"
+    assert ren[0].alias == "/title"
+    let tit = complete_slash_commands("/title")
+    assert tit.len() == 1
+    assert tit[0].name == "/rename"
 }
 
 test "commands help is a complete aligned two column table" {

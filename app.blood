@@ -165,15 +165,83 @@ priv fn cli_live_size(raw_ok: bool) -> TermSize needs { std.sys.Process, std.sys
     }
 }
 
-priv fn cli_sessions_picker(cfg: Config, caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool, raw_ok: bool) -> Option<str>
+pub struct LaunchOptions {
+    continue_last: bool,
+    resume: bool,
+    resume_query: str,
+    replay_limit: u64,
+}
+
+pub fn default_launch_options() -> LaunchOptions {
+    LaunchOptions { continue_last: false, resume: false, resume_query: "", replay_limit: 12 }
+}
+
+priv fn cli_resume_session(mut cfg: Config, id: str, replay_limit: u64, caps: TermCaps, mut screen: ScreenState, raw_ok: bool)
+    needs { std.sys.Fs, std.sys.Stdio, C } fails { BotError, std.sys.IoError } {
+    if !cli_session_valid(id) { fail bot_err("Invalid session identifier") }
+    cfg.session_id = id.clone()
+    let info_opt = load_session_info(cfg.state_dir, id)?
+    let label = if info_opt is .Some(s) { format_session_label(s) } else { id.clone() }
+    let revert_id = if info_opt is .Some(s) { s.revert_message_id.clone() } else { "" }
+    let entries = load_session_entries(cfg.state_dir, id)?
+    let (tail, total) = replay_entries(entries, revert_id, replay_limit)
+    let header = render_header(cli_state(cfg, label), caps)
+    let banner = format_replay_banner(label, tail.len(), total, caps)
+    if raw_ok {
+        let _ = C.term_write("\x1b[2J\x1b[H${header}")
+        invalidate_screen(mut screen)
+        if !banner.is_empty() { let _ = C.term_write(banner) }
+        for entry in tail {
+            let rendered = render_replay_entry(entry, caps)
+            if !rendered.is_empty() { let _ = C.term_write(rendered) }
+        }
+    } else {
+        cli_print(header)?
+        if !banner.is_empty() { cli_print(banner)? }
+        for entry in tail {
+            let rendered = render_replay_entry(entry, caps)
+            if !rendered.is_empty() { cli_print(rendered)? }
+        }
+    }
+}
+
+priv fn cli_find_unique_session(sessions: std.Vec<SessionInfo>, query: str) -> Option<str> {
+    let q = query.trim().lower()
+    if q.is_empty() { return .None }
+    for info in sessions {
+        if info.id.lower() == q { return .Some(info.id.clone()) }
+    }
+    let exact_title: std.Vec<str> = []
+    for info in sessions {
+        if format_session_label(info).lower() == q { exact_title.push(info.id.clone()) }
+    }
+    if exact_title.len() == 1 { return .Some(exact_title[0].clone()) }
+    let partial: std.Vec<str> = []
+    for info in sessions {
+        if info.id.lower().contains(q) || format_session_label(info).lower().contains(q) {
+            partial.push(info.id.clone())
+        }
+    }
+    if partial.len() == 1 { .Some(partial[0].clone()) } else { .None }
+}
+
+priv fn cli_sessions_picker(cfg: Config, query: str, caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool, raw_ok: bool) -> Option<str>
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, C } fails { BotError, std.sys.IoError, std.Malformed } {
     let sessions = list_all_sessions(cfg.state_dir)?
     let now_ms = cli_now_ms()
+    let q = query.trim()
     if !raw_ok {
         if sessions.is_empty() { cli_print("No saved sessions.\n")?; return .None }
+        let ql = q.lower()
+        let shown: u64 = 0
         for info in sessions {
-            cli_print("  ${format_session_label(info)}  (${format_session_detail(info, now_ms)}) [${info.id}]\n")?
+            let label = format_session_label(info)
+            if ql.is_empty() || info.id.lower().contains(ql) || label.lower().contains(ql) {
+                cli_print("  ${label}  (${format_session_detail(info, now_ms)}) [${info.id}]\n")?
+                shown = shown + 1
+            }
         }
+        if shown == 0 { cli_print("No matching sessions.\n")? }
         return .None
     }
     let items: std.Vec<PickerItem> = []
@@ -188,7 +256,7 @@ priv fn cli_sessions_picker(cfg: Config, caps: TermCaps, mut screen: ScreenState
         cli_commit_out(mut screen, "No saved sessions yet.\n", caps, raw_ok)?
         return .None
     }
-    match cli_prompt("Sessions · resume", "", false, false, items, "No matching sessions", caps, mut screen, mut pending, mut eof)? {
+    match cli_prompt("Sessions · resume", q, false, false, items, "No matching sessions", caps, mut screen, mut pending, mut eof)? {
         .Pick(v) | .Submit(v) => if v.is_empty() { .None } else { .Some(v) },
         _ => .None,
     }
@@ -272,6 +340,12 @@ priv fn find_skill_by_name(skills: std.Vec<SkillInfo>, name: str) -> Option<Skil
 pub fn cli_repl(mut cfg: Config, caps: TermCaps)
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, Llm, Ui, Store, Tools, C }
     fails { std.sys.IoError, std.Malformed } {
+    cli_repl_with_options(mut cfg, caps, default_launch_options())?
+}
+
+pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOptions)
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, Llm, Ui, Store, Tools, C }
+    fails { std.sys.IoError, std.Malformed } {
     let is_tty = C.term_is_tty() == 1
     let raw_ok = is_tty && C.term_raw() == 0
     defer {
@@ -281,6 +355,8 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
         }
     }
     let screen = new_screen()
+    let pending: std.Vec<u8> = []
+    let eof = false
     let draft_title = ""
     let has_custom_title = false
     let initial_label = if cfg.session_id.is_empty() { "new session" } else {
@@ -289,9 +365,64 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
             .None => cfg.session_id.clone(),
         }
     }
-    cli_print(render_header(cli_state(cfg, initial_label), caps))?
-    let pending: std.Vec<u8> = []
-    let eof = false
+    let handled_launch = false
+    if opts.continue_last {
+        try {
+            let sessions = list_all_sessions(cfg.state_dir)?
+            if !sessions.is_empty() {
+                cli_resume_session(mut cfg, sessions[0].id, opts.replay_limit, caps, mut screen, raw_ok)?
+                draft_title = ""
+                has_custom_title = false
+                handled_launch = true
+            } else {
+                cli_print(render_header(cli_state(cfg, initial_label), caps))?
+                cli_print("No saved sessions yet.\n")?
+                handled_launch = true
+            }
+        } catch {
+            BotError { message } => {
+                cli_print(render_header(cli_state(cfg, initial_label), caps))?
+                cli_print("Error: $message\n")?
+                handled_launch = true
+            },
+            _ => ?,
+        }
+    } else if opts.resume {
+        try {
+            let sessions = list_all_sessions(cfg.state_dir)?
+            let q = opts.resume_query.trim()
+            if sessions.is_empty() {
+                cli_print(render_header(cli_state(cfg, initial_label), caps))?
+                cli_print("No saved sessions yet.\n")?
+                handled_launch = true
+            } else if cli_find_unique_session(sessions, q) is .Some(id) {
+                cli_resume_session(mut cfg, id, opts.replay_limit, caps, mut screen, raw_ok)?
+                draft_title = ""
+                has_custom_title = false
+                handled_launch = true
+            } else {
+                cli_print(render_header(cli_state(cfg, initial_label), caps))?
+                handled_launch = true
+                if cli_sessions_picker(cfg, q, caps, mut screen, mut pending, mut eof, raw_ok)? is .Some(id) {
+                    cli_resume_session(mut cfg, id, opts.replay_limit, caps, mut screen, raw_ok)?
+                    draft_title = ""
+                    has_custom_title = false
+                }
+            }
+        } catch {
+            BotError { message } => {
+                if !handled_launch {
+                    cli_print(render_header(cli_state(cfg, initial_label), caps))?
+                    handled_launch = true
+                }
+                cli_print("Error: $message\n")?
+            },
+            _ => ?,
+        }
+    }
+    if !handled_launch {
+        cli_print(render_header(cli_state(cfg, initial_label), caps))?
+    }
     let seq: u64 = 0
     let turn_step: u64 = 0
     let next_draft = ""
@@ -398,22 +529,15 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
                     }
                 },
                 .Session(id) => {
-                    if !cli_session_valid(id) { fail bot_err("Invalid session identifier") }
-                    cfg.session_id = id.clone()
+                    cli_resume_session(mut cfg, id, opts.replay_limit, live_caps, mut screen, raw_ok)?
                     draft_title = ""
                     has_custom_title = false
-                    let info = load_session_info(cfg.state_dir, id)?
-                    let label = if info is .Some(s) { format_session_label(s) } else { id.clone() }
-                    cli_commit_out(mut screen, "Session: $label ($id)\n", live_caps, raw_ok)?
                 },
-                .Sessions => {
-                    if cli_sessions_picker(cfg, live_caps, mut screen, mut pending, mut eof, raw_ok)? is .Some(id) {
-                        cfg.session_id = id.clone()
+                .Sessions(query) => {
+                    if cli_sessions_picker(cfg, query, live_caps, mut screen, mut pending, mut eof, raw_ok)? is .Some(id) {
+                        cli_resume_session(mut cfg, id, opts.replay_limit, live_caps, mut screen, raw_ok)?
                         draft_title = ""
                         has_custom_title = false
-                        let info = load_session_info(cfg.state_dir, id)?
-                        let label = if info is .Some(s) { format_session_label(s) } else { id.clone() }
-                        cli_commit_out(mut screen, "Resumed: $label ($id)\n", live_caps, raw_ok)?
                     }
                 },
                 .Fork(title) => {
