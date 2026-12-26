@@ -1,7 +1,7 @@
 namespace bloodbot;
 
-pub layer DirectTools: Tools needs { std.sys.Fs, std.sys.Process, std.sys.Env, Store } {
-    fn schema() -> str { tools_schema_json() }
+pub layer DirectTools(state_dir: str): Tools needs { std.sys.Fs, std.sys.Process, std.sys.Env, Store } {
+    fn schema() -> str { tools_schema_json_with_mcp(state_dir) }
     fn run(name: str, args_json: str, cfg: Config) -> str {
         execute_tool(name, args_json, cfg)
     }
@@ -182,9 +182,13 @@ pub fn main() fails { BotError } {
                 run_sessions_cli(raw_args, cfg)?
                 return
             }
+            if raw_args.len() >= 1 && raw_args[0] == "mcp" {
+                run_mcp_cli(raw_args, load_config())?
+                return
+            }
             let args = parse_cli_args(raw_args)
             if args.help {
-                cli_print("Usage: bloodbot [--provider ID] [--model ID] [--session ID] [-c|--continue] [-r|--resume [QUERY]] [--replay-limit N] [--no-color] [--] [PROMPT...]\n       bloodbot sessions list [--all] | rename <id> <title...> | archive <id> | unarchive <id> | delete <id>\nAliases: -p, -m, -s, -c, -r, -h / --help\nNo prompt starts the inline scrollback REPL.\n\n${format_slash_help()}")?
+                cli_print("Usage: bloodbot [--provider ID] [--model ID] [--session ID] [-c|--continue] [-r|--resume [QUERY]] [--replay-limit N] [--no-color] [--] [PROMPT...]\n       bloodbot sessions list [--all] | rename <id> <title...> | archive <id> | unarchive <id> | delete <id>\nbloodbot mcp list | add <name> --url <url> | enable <name> | disable <name> | remove <name>\nAliases: -p, -m, -s, -c, -r, -h / --help\nNo prompt starts the inline scrollback REPL.\n\n${format_slash_help()}")?
                 return
             }
             if !args.error.is_empty() { fail bot_err("${args.error}. Use --help.") }
@@ -223,7 +227,7 @@ pub fn main() fails { BotError } {
                 resume_query: args.resume_query.clone(),
                 replay_limit: args.replay_limit,
             }
-            provide { C, jsonl_store(state_dir.clone()), OpenAiCurlLlm, DirectTools, InlineTuiUi(caps, is_tty, state_dir) } {
+            provide { C, jsonl_store(state_dir.clone()), OpenAiCurlLlm, DirectTools(state_dir.clone()), InlineTuiUi(caps, is_tty, state_dir) } {
                 if args.prompt.is_empty() { cli_repl_with_options(mut cfg, caps, opts)? }
                 else { cli_turn(args.prompt, cfg)? }
             }
@@ -305,3 +309,35 @@ test "session identifiers cannot escape the state directory" {
     assert !cli_session_valid("..")
 }
 
+
+priv fn run_mcp_cli(args: std.Vec<str>, cfg: Config) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BotError, std.sys.IoError } {
+    if args.len() < 2 { fail bot_err("Usage: bloodbot mcp list | add <name> --url <url> | enable <name> | disable <name> | remove <name>") }
+    let servers = load_mcp_servers(cfg.state_dir)?
+    let sub = args[1]
+    if sub == "list" {
+        let cache = load_mcp_cache(cfg.state_dir)?
+        for server in servers {
+            let status = if server.disabled { McpStatus.Disabled } else if find_mcp_cache(cache, server.name) is .Some(entry) { McpStatus.Connected(entry.tools.len()) } else { McpStatus.Idle }
+            cli_print("${server.name}  ${mcp_status_label(status)}\n")?
+        }
+        return
+    }
+    if args.len() < 3 { fail bot_err("Missing MCP server name") }
+    let name = args[2]
+    if sub == "add" {
+        if args.len() != 5 || args[3] != "--url" || !mcp_valid_name(name) { fail bot_err("Usage: bloodbot mcp add <name> --url <url> (valid name required)") }
+        if !(args[4].starts_with("http://") || args[4].starts_with("https://")) { fail bot_err("MCP URL must use HTTP or HTTPS") }
+        let server = McpServer { name: name.clone(), transport: "http", url: args[4].clone(), command: [], headers: [], disabled: false }
+        save_mcp_servers(cfg.state_dir, upsert_mcp_server(servers, server.clone()))?
+        cli_print("${server.name}: ${mcp_status_label(mcp_connect_and_cache(cfg.state_dir, server, cli_now_ms()))}\n")?
+        return
+    }
+    if args.len() != 3 { fail bot_err("Unexpected MCP arguments") }
+    if find_mcp_server(servers, name).is_none() { fail bot_err("Unknown MCP server: $name") }
+    match sub {
+        "enable" | "disable" => save_mcp_servers(cfg.state_dir, set_mcp_disabled(servers, name, sub == "disable"))?,
+        "remove" => mcp_remove(cfg.state_dir, name)?,
+        _ => fail bot_err("Unknown MCP subcommand"),
+    }
+    cli_print("$name: $sub\n")?
+}

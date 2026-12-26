@@ -4,7 +4,7 @@ pub struct CommandSpec { name: str, alias: str, args_hint: str, summary: str }
 
 @derive(std.Eq)
 pub enum SlashAction {
-    Help, Models(str), SetModel(str), Providers, SetProvider(str),
+    Mcp, Help, Models(str), SetModel(str), Providers, SetProvider(str),
     Login(str), Logout(str), NewSession(str), Session(str), Sessions(str),
     Fork(str), Title(str), DeleteSession(str), Undo, Redo,
     Skills, SkillLoad(str), Memory(str), Status, Compact(str), Clear(str), Quit,
@@ -25,6 +25,7 @@ pub fn builtin_commands() -> std.Vec<CommandSpec> {
         CommandSpec { name: "/redo", alias: "", args_hint: "", summary: "restore the last undone turn" },
         CommandSpec { name: "/rename", alias: "/title", args_hint: "<text>", summary: "rename current session" },
         CommandSpec { name: "/delete", alias: "", args_hint: "<id>", summary: "delete a saved session" },
+        CommandSpec { name: "/mcp", alias: "/mcps", args_hint: "", summary: "manage MCP servers" },
         CommandSpec { name: "/skills", alias: "", args_hint: "", summary: "list installed skills" },
         CommandSpec { name: "/memory", alias: "", args_hint: "<query>", summary: "search past sessions" },
         CommandSpec { name: "/status", alias: "", args_hint: "", summary: "show provider, model, session, workspace" },
@@ -45,6 +46,7 @@ pub fn parse_slash_input(line: str) -> SlashAction {
     let cmd = line[0..end]
     let args = line[end..].trim()
     match cmd {
+        "/mcp" | "/mcps" => .Mcp,
         "/help" => .Help,
         "/models" => .Models(args),
         "/providers" => .Providers,

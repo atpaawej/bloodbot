@@ -938,3 +938,42 @@ JSONL integrity | True
 ```
 
 Not verified: live paid-provider inference, macOS/arm64 execution. No commit or push.
+
+## MCP Phase 2 — 2026-12-27
+
+Target: locally built `build/bloodbot`, isolated temporary workspaces/state directories,
+loopback HTTP MCP and LLM stand-ins; no paid API or real user workspace access.
+
+`bash tools/ci/verify.sh` exited **0**:
+
+```text
+ok: check
+2/2 harness self-tests passed
+ok listed=0 picked=196 executed=12 passed=196 failed=0 skipped=0 refused=0 cached=184
+ok: built bloodbot.main -> build/bloodbot
+13/13 real CLI/PTY scenarios passed
+```
+
+The new `mcp` scenario proves 401 → Needs auth, authenticated initialization and
+cached discovery, `0600` MCP config, CLI list/add/disable/enable/remove, cached
+OpenAI schema injection, real `mcp__demo__echo` dispatch, and
+`MCP_ECHO_OK:proof` returned to the LLM. Its real PTY pass opens `/mcp`, reconnects,
+toggles a server, adds another server with masked bearer-token input, and deletes
+it with two Ctrl+D presses; config, cache, and auth cleanup are checked. Terminal
+settings are restored and alternate-screen rendering is absent.
+
+`python3 tools/ci/stress_100_e2e.py --binary build/bloodbot --turns 100` exited **0**:
+100/100 turns; 240/240 JSONL records with exact ordering and unique final markers;
+JSONL integrity true; terminal restored true; no alternate screen true.
+Latency min/median/p95/max: 21.257/24.112/34.792/43.708 ms.
+RSS turn 1: 14180 kB; turn 100: 14516 kB (delta +336 kB).
+
+Earlier verification exposed three stale command-menu assertions (fixed), then
+an MCP harness race that sent `/quit` before the post-delete picker rendered
+(fixed by waiting for that readiness signal). The first full CLI run was 12/13;
+the final canonical rerun above passed 13/13.
+
+Limit: the current HTTP helper exposes response status/body only. Negotiated
+`Mcp-Session-Id` response headers, stateful server session reuse, pagination, and
+reconnection/resumption are unverified and unsupported in this phase. The local
+stand-in is stateless. No commits or pushes were made.

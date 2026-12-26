@@ -141,7 +141,8 @@ pub fn parse_models_response_json(body: str) -> std.Vec<str> fails { BotError } 
         let root = std.json.Cursor.new(bytes)
         let models: std.Vec<str> = []
         if root.opt_field("data")? is .Some(data) {
-            while data.next_elem()? is .Some(model) {
+            let d = data
+            while d.next_elem()? is .Some(model) {
                 let id = model.field("id")?.as_str()?
                 if id.starts_with("models/") { id = id[7..id.len()].clone() }
                 if !id.is_empty() { models.push(id) }
@@ -149,7 +150,8 @@ pub fn parse_models_response_json(body: str) -> std.Vec<str> fails { BotError } 
             return models
         }
         if root.opt_field("models")? is .Some(list) {
-            while list.next_elem()? is .Some(model) {
+            let l = list
+            while l.next_elem()? is .Some(model) {
                 let slug = model.str_or("slug", "")?
                 if !slug.is_empty() {
                     let vis = model.str_or("visibility", "list")?

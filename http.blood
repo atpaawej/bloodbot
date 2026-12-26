@@ -99,14 +99,16 @@ priv fn extract_live_sse_delta(data: str) -> LiveSseDelta {
         let tool_args = ""
         let kind = root.str_or("type", "")?
         if root.opt_field("choices")? is .Some(choices) {
-            if choices.next_elem()? is .Some(choice) {
+            let cs = choices
+            if cs.next_elem()? is .Some(choice) {
                 if choice.opt_field("delta")? is .Some(delta) {
                     text = delta.str_or("content", "")?
                     thinking = delta.str_or("reasoning_content", "")?
                     if thinking.is_empty() { thinking = delta.str_or("reasoning", "")? }
                     if delta.opt_field("tool_calls")? is .Some(parts) {
+                        let p = parts
                         tool_call = true
-                        if parts.next_elem()? is .Some(part) {
+                        if p.next_elem()? is .Some(part) {
                             if part.opt_field("function")? is .Some(f) {
                                 tool_name = f.str_or("name", "")?
                                 tool_args = f.str_or("arguments", "")?
@@ -594,6 +596,7 @@ pub fn http_post_json_stream(url: str, headers: std.Vec<str>, body: str, timeout
     }
 
     if cancelled {
+        queued.clear()
         if raw_ok {
             caps.width = cols
             let eof_commits: std.Vec<str> = []

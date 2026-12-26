@@ -107,6 +107,10 @@ fn search_files(path: str, query: str, mut hits: std.Vec<SearchHit>) needs { std
 }
 
 pub fn execute_tool_result(name: str, args_json: str, cfg: Config) -> ToolOutput needs { std.sys.Fs, std.sys.Process, std.sys.Env, Store } {
+    if name.starts_with("mcp__") {
+        let (ok, content) = mcp_call_qualified_tool(cfg.state_dir, name, args_json)
+        return ToolOutput { ok, summary: name.clone(), content: truncate_output(content, cfg.max_output_bytes) }
+    }
     let ok = true
     let already_bounded = false
     let result = try {
@@ -189,4 +193,11 @@ pub fn execute_tool_result(name: str, args_json: str, cfg: Config) -> ToolOutput
 
 pub fn execute_tool(name: str, args_json: str, cfg: Config) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, Store } {
     execute_tool_result(name, args_json, cfg).content
+}
+
+pub fn tools_schema_json_with_mcp(state_dir: str) -> str needs { std.sys.Fs } {
+    let base = tools_schema_json()
+    let entries = mcp_cached_schema_entries(state_dir)
+    if entries.is_empty() { return base }
+    "${base[0..base.len() - 1]},${std.text.join(entries, ",")}]"
 }

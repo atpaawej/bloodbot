@@ -42,14 +42,16 @@ pub fn parse_sse_event_json(data: str, wire: WireKind) -> StreamDelta {
         if root.opt_field("error")? is .Some(err) { out.error = err.str_or("message", "Stream error")?; return out }
         if wire == .OpenAiChat {
             if root.opt_field("choices")? is .Some(choices) {
-                if choices.next_elem()? is .Some(choice) {
+                let cs = choices
+                if cs.next_elem()? is .Some(choice) {
                     out.finish_reason = choice.str_or("finish_reason", "")?
                     if choice.opt_field("delta")? is .Some(delta) {
                         out.text = delta.str_or("content", "")?
                         out.thinking = delta.str_or("reasoning_content", "")?
                         if out.thinking.is_empty() { out.thinking = delta.str_or("reasoning", "")? }
                         if delta.opt_field("tool_calls")? is .Some(parts) {
-                            while parts.next_elem()? is .Some(part) {
+                            let p = parts
+                            while p.next_elem()? is .Some(part) {
                                 let id = part.str_or("id", "")?
                                 let name = ""
                                 let args_json = ""

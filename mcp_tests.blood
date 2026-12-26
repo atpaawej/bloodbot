@@ -1,0 +1,159 @@
+namespace bloodbot;
+
+fn mcp_test_server(name: str) -> McpServer {
+    McpServer { name: name.clone(), transport: "http", url: "http://localhost/mcp", command: [], headers: [] }
+}
+fn mcp_test_tool() -> McpTool {
+    McpTool { server: "docs", name: "search", description: "Find \"docs\"\n世界", input_schema_json: r#"{"type":"object","properties":{"q":{"type":"string"}}}"# }
+}
+test "mcp server names" {
+    for name in ["a", "A0-z_x", "_", "a_"] { assert mcp_valid_name(name) }
+    for name in ["", "__", "a__b", "a/b", "a b", "é", "a.b", "a\n"] { assert !mcp_valid_name(name) }
+}
+test "mcp server CRUD preserves order and inputs" {
+    let servers: std.Vec<McpServer> = [mcp_test_server("one"), mcp_test_server("two")]
+    let changed = mcp_test_server("one")
+    changed.url = "https://updated/mcp"
+    let updated = upsert_mcp_server(servers, changed)
+    assert updated.len() == 2
+    assert updated[0] == changed
+    assert servers[0].url == "http://localhost/mcp"
+    assert find_mcp_server(updated, "one") == .Some(changed)
+    assert find_mcp_server(updated, "missing").is_none()
+    assert upsert_mcp_server(updated, mcp_test_server("three")).len() == 3
+    let disabled = set_mcp_disabled(updated, "one", true)
+    assert disabled[0].disabled
+    assert !disabled[1].disabled
+    assert !set_mcp_disabled(disabled, "one", false)[0].disabled
+    assert set_mcp_disabled(updated, "missing", true) == updated
+    assert remove_mcp_server(updated, "one") == [mcp_test_server("two")]
+    assert remove_mcp_server(updated, "missing") == updated
+}
+test "mcp config and cache JSON round trips" {
+    let server = mcp_test_server("docs")
+    server.command = ["node", "a b.js"]
+    server.headers = ["Authorization: Bearer test"]
+    assert std.json.decode<McpServer>(std.json.encode(server))? == server
+    assert !std.json.decode<McpServer>(r#"{"name":"x","transport":"stdio","url":"","command":[],"headers":[]}"#)?.disabled
+    let tool = mcp_test_tool()
+    assert std.json.decode<McpTool>(std.json.encode(tool))? == tool
+    let entry = McpServerCache { server: "docs", fetched_at_ms: 1234, tools: [tool] }
+    assert std.json.decode<McpServerCache>(std.json.encode(entry))? == entry
+    let rpc = McpRpcResult { id: "x", ok: false, result_json: "", error_message: "oops" }
+    assert std.json.decode<McpRpcResult>(std.json.encode(rpc))? == rpc
+}
+test "mcp cache CRUD" {
+    let a = McpServerCache { server: "a", fetched_at_ms: 1, tools: [] }
+    let b = McpServerCache { server: "b", fetched_at_ms: 2, tools: [] }
+    let fresh = McpServerCache { server: "a", fetched_at_ms: 3, tools: [mcp_test_tool()] }
+    let cache = upsert_mcp_cache([a.clone(), b.clone()], fresh)
+    assert cache == [fresh.clone(), b.clone()]
+    assert find_mcp_cache(cache, "a") == .Some(fresh)
+    assert find_mcp_cache(cache, "absent").is_none()
+    assert upsert_mcp_cache([], a) == [a.clone()]
+    assert remove_mcp_cache(cache, "a") == [b.clone()]
+    assert remove_mcp_cache(cache, "missing") == cache
+}
+test "mcp qualified tool names" {
+    assert mcp_qualified_name("docs", "search") == "mcp__docs__search"
+    assert mcp_parse_qualified_name("mcp__docs__search") == .Some(("docs", "search"))
+    assert mcp_parse_qualified_name("mcp__docs__search__all") == .Some(("docs", "search__all"))
+    for name in ["", "read_file", "mcp__", "mcp____tool", "mcp__docs__", "mcp__docs", "mcp__bad/name__x"] {
+        assert mcp_parse_qualified_name(name).is_none()
+    }
+}
+test "mcp initialize and notification encoding" {
+    let bytes = std.bytes.of_str(mcp_encode_initialize("id\"\n"))
+    let root = std.json.Cursor.new(bytes)
+    assert root.field("jsonrpc")?.as_str()? == "2.0"
+    assert root.field("id")?.as_str()? == "id\"\n"
+    assert root.field("method")?.as_str()? == "initialize"
+    assert root.field("params")?.field("clientInfo")?.field("name")?.as_str()? == "bloodbot"
+    assert root.field("params")?.field("protocolVersion")?.as_str()? == "2025-03-26"
+    let notification = std.bytes.of_str(mcp_encode_initialized_notification())
+    let n = std.json.Cursor.new(notification)
+    assert n.field("method")?.as_str()? == "notifications/initialized"
+    assert n.opt_field("id")?.is_none()
+}
+test "mcp tools request encoding preserves JSON and escapes" {
+    let bytes = std.bytes.of_str(mcp_encode_tools_list("list"))
+    let root = std.json.Cursor.new(bytes)
+    assert root.field("method")?.as_str()? == "tools/list"
+    assert root.field("id")?.as_str()? == "list"
+    let call = std.bytes.of_str(mcp_encode_tools_call("1", "find\"\n", r#"{"q":"世界","n":2}"#))
+    let c = std.json.Cursor.new(call)
+    assert c.field("method")?.as_str()? == "tools/call"
+    assert c.field("params")?.field("name")?.as_str()? == "find\"\n"
+    assert c.field("params")?.field("arguments")?.field("n")?.as_u64()? == 2
+}
+test "mcp plain JSON RPC responses and numeric ids" {
+    let r = mcp_parse_rpc_response(r#"{"jsonrpc":"2.0","id":"a","result":{"tools":[]}}"#)?
+    assert r.ok
+    assert r.id == "a"
+    assert r.result_json == r#"{"tools":[]}"#
+    assert r.error_message == ""
+    assert mcp_parse_rpc_response(r#"{"jsonrpc":"2.0","id":42,"result":null}"#)?.id == "42"
+}
+test "mcp SSE Streamable HTTP responses skip notifications and done" {
+    let body = ": heartbeat\r\nevent: message\r\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\r\n\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":\"s\",\"result\":{\"tools\":[]}}\r\n\r\ndata: [DONE]\n"
+    let r = mcp_parse_rpc_response(body)?
+    assert r.ok
+    assert r.id == "s"
+    assert mcp_parse_rpc_response("data: {\"jsonrpc\":\"2.0\",\"id\":\"eof\",\"result\":{}}")?.id == "eof"
+}
+test "mcp JSON RPC errors plain and SSE" {
+    for body in [r#"{"jsonrpc":"2.0","id":"x","error":{"code":-32601,"message":"Unknown tool"}}"#, "data: {\"jsonrpc\":\"2.0\",\"id\":\"x\",\"error\":{\"code\":-1,\"message\":\"Unknown tool\"}}\n\n"] {
+        let r = mcp_parse_rpc_response(body)?
+        assert !r.ok
+        assert r.id == "x"
+        assert r.error_message == "Unknown tool"
+        assert r.result_json == ""
+    }
+}
+test "mcp malformed RPC responses fail" {
+    for body in ["", "null", "{broken", r#"{"jsonrpc":"1.0","id":"x","result":{}}"#, r#"{"jsonrpc":"2.0","result":{}}"#, r#"{"jsonrpc":"2.0","id":"x"}"#, r#"{"jsonrpc":"2.0","id":"x","result":{},"error":{}}"#, r#"{"jsonrpc":"2.0","id":"x","result":{}} {}"#, "data: broken\n", "data: [DONE]\n"] {
+        let failed = try { mcp_parse_rpc_response(body)?; false } catch { BotError { .. } => true }
+        assert failed
+    }
+}
+test "mcp tools list parses schemas and optional description" {
+    let tools = mcp_parse_tools_list("docs", r#"{"tools":[{"name":"search","description":"Find","inputSchema":{"type":"object"}},{"name":"ping","inputSchema":{}}],"nextCursor":"ignored"}"#)?
+    assert tools.len() == 2
+    assert tools[0].server == "docs"
+    assert tools[0].name == "search"
+    assert tools[0].description == "Find"
+    assert tools[0].input_schema_json == r#"{"type":"object"}"#
+    assert tools[1].description == ""
+    assert mcp_parse_tools_list("docs", r#"{"tools":[]}"#)?.is_empty()
+    for body in ["{}", r#"{"tools":{}}"#, r#"{"tools":[{"name":"missing schema"}]}"#, r#"{"tools":[]} trailing"#] {
+        let failed = try { mcp_parse_tools_list("docs", body)?; false } catch { BotError { .. } => true }
+        assert failed
+    }
+}
+test "mcp tool output joins text and honors errors" {
+    assert mcp_parse_tool_call_output(r#"{"content":[{"type":"text","text":"one"},{"type":"image","data":"x"},{"type":"text","text":"two"}]}"#) == (true, "one\ntwo")
+    assert mcp_parse_tool_call_output(r#"{"isError":true,"content":[{"type":"text","text":"Failed"}]}"#) == (false, "Failed")
+    assert mcp_parse_tool_call_output(r#"{"isError":false,"content":[]}"#) == (true, "")
+    assert mcp_parse_tool_call_output("{}") == (true, "")
+    for body in ["broken", r#"{"isError":"yes"}"#, r#"{"content":{}}"#] { assert !mcp_parse_tool_call_output(body).0 }
+}
+test "mcp OpenAI schema adapter" {
+    let tool = mcp_test_tool()
+    let entries = mcp_tools_to_schema_entries([tool.clone()])
+    assert entries == [mcp_tool_to_openai_schema_json(tool)]
+    assert mcp_tools_to_schema_entries([]).is_empty()
+    let bytes = std.bytes.of_str(entries[0])
+    let root = std.json.Cursor.new(bytes)
+    assert root.field("type")?.as_str()? == "function"
+    let f = root.field("function")?
+    assert f.field("name")?.as_str()? == "mcp__docs__search"
+    assert f.field("description")?.as_str()? == tool.description
+    assert f.field("parameters")?.field("properties")?.field("q")?.field("type")?.as_str()? == "string"
+}
+test "mcp status labels" {
+    assert mcp_status_label(.Connected(3)) == "Connected (3 tools)"
+    assert mcp_status_label(.NeedsAuth) == "Needs auth"
+    assert mcp_status_label(.Disabled) == "Disabled"
+    assert mcp_status_label(.Error("offline")) == "Error: offline"
+    assert mcp_status_label(.Idle) == "Idle"
+}

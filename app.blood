@@ -133,6 +133,17 @@ priv fn cli_commit_out(mut screen: ScreenState, text: str, caps: TermCaps, raw_o
     if !frame.is_empty() { let _ = C.term_write(frame) }
 }
 
+priv fn cli_commit_interrupted(mut screen: ScreenState, caps: TermCaps, raw_ok: bool)
+    needs { std.sys.Stdio, C } fails { std.sys.IoError } {
+    let text = tui_style(blood_theme().muted, "Interrupted.", caps)
+    if !raw_ok { cli_print("${text}\n")?; return }
+    let rows = screen.prev_rows.clone()
+    let up = screen.parked_up
+    let col = screen.cursor_col
+    let frame = paint_diff(mut screen, [text], rows, caps.width, up, col)
+    if !frame.is_empty() { let _ = C.term_write(frame) }
+}
+
 priv fn cli_commit_turn_start(mut screen: ScreenState, user_block: str, waiting_line: str, caps: TermCaps, raw_ok: bool)
     needs { std.sys.Stdio, C } fails { std.sys.IoError } {
     if !raw_ok {
@@ -579,6 +590,7 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                     draft_title = ""
                     has_custom_title = false
                 },
+                .Mcp => { cli_mcp_manager(cfg.state_dir, live_caps, mut screen, mut pending, mut eof, raw_ok)? },
                 .Sessions(query) => {
                     if cli_sessions_picker(mut cfg, query, live_caps, mut screen, mut pending, mut eof, raw_ok)? is .Some(id) {
                         cli_resume_session(mut cfg, id, opts.replay_limit, live_caps, mut screen, raw_ok)?
@@ -728,10 +740,11 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                                 cli_turn(injected, cfg)?
                                 let handoff = take_stream_handoff(cfg.state_dir)
                                 if !handoff.draft.is_empty() { next_draft = handoff.draft.clone() }
-                                for q in handoff.queued { queued_prompts.push(q.clone()) }
+                                if !handoff.cancelled { for q in handoff.queued { queued_prompts.push(q.clone()) } }
                                 if raw_ok { cli_sync_screen_composer(mut screen, next_draft, turn_caps, ts.rows) }
                                 if handoff.cancelled {
-                                    cli_commit_out(mut screen, "${tui_style(blood_theme().muted, "Cancelled.", turn_caps)}\n", turn_caps, raw_ok)?
+                                    queued_prompts.clear()
+                                    cli_commit_interrupted(mut screen, turn_caps, raw_ok)?
                                 } else {
                                     let _ = cli_sync_session_after_turn(cfg, display, has_custom_title)?
                                     if !raw_ok { cli_print("\n")? }
@@ -740,10 +753,11 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                                 BotError { message } => {
                                     let handoff = take_stream_handoff(cfg.state_dir)
                                     if !handoff.draft.is_empty() { next_draft = handoff.draft.clone() }
-                                    for q in handoff.queued { queued_prompts.push(q.clone()) }
+                                    if !(handoff.cancelled || message == "Cancelled") { for q in handoff.queued { queued_prompts.push(q.clone()) } }
                                     if raw_ok { cli_sync_screen_composer(mut screen, next_draft, turn_caps, ts.rows) }
-                                    if handoff.cancelled {
-                                        cli_commit_out(mut screen, "${tui_style(blood_theme().muted, "Cancelled.", turn_caps)}\n", turn_caps, raw_ok)?
+                                    if handoff.cancelled || message == "Cancelled" {
+                                        queued_prompts.clear()
+                                        cli_commit_interrupted(mut screen, turn_caps, raw_ok)?
                                     } else {
                                         if !raw_ok { cli_print("\r\x1b[2K")? }
                                         fail BotError { message }
@@ -767,10 +781,11 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                             cli_turn(text, cfg)?
                             let handoff = take_stream_handoff(cfg.state_dir)
                             if !handoff.draft.is_empty() { next_draft = handoff.draft.clone() }
-                            for q in handoff.queued { queued_prompts.push(q.clone()) }
+                            if !handoff.cancelled { for q in handoff.queued { queued_prompts.push(q.clone()) } }
                             if raw_ok { cli_sync_screen_composer(mut screen, next_draft, turn_caps, ts.rows) }
                             if handoff.cancelled {
-                                cli_commit_out(mut screen, "${tui_style(blood_theme().muted, "Cancelled.", turn_caps)}\n", turn_caps, raw_ok)?
+                                queued_prompts.clear()
+                                cli_commit_interrupted(mut screen, turn_caps, raw_ok)?
                             } else {
                                 let _ = cli_sync_session_after_turn(cfg, text, has_custom_title)?
                                 if !raw_ok { cli_print("\n")? }
@@ -779,10 +794,11 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                             BotError { message } => {
                                 let handoff = take_stream_handoff(cfg.state_dir)
                                 if !handoff.draft.is_empty() { next_draft = handoff.draft.clone() }
-                                for q in handoff.queued { queued_prompts.push(q.clone()) }
+                                if !(handoff.cancelled || message == "Cancelled") { for q in handoff.queued { queued_prompts.push(q.clone()) } }
                                 if raw_ok { cli_sync_screen_composer(mut screen, next_draft, turn_caps, ts.rows) }
-                                if handoff.cancelled {
-                                    cli_commit_out(mut screen, "${tui_style(blood_theme().muted, "Cancelled.", turn_caps)}\n", turn_caps, raw_ok)?
+                                if handoff.cancelled || message == "Cancelled" {
+                                    queued_prompts.clear()
+                                    cli_commit_interrupted(mut screen, turn_caps, raw_ok)?
                                 } else {
                                     if !raw_ok { cli_print("\r\x1b[2K")? }
                                     fail BotError { message }
@@ -929,4 +945,46 @@ priv fn cli_login_wizard(cfg: Config, arg: str, mut screen: ScreenState, mut pen
     save_provider_state(next.state_dir, SavedProviderState { provider_id: id.clone(), model: next.model.clone(), base_url: next.base_url.clone() })?
     cli_commit_out(mut screen, "Connected: $id / ${next.model} (${mask_secret(next.api_key)})\n", caps, raw_ok)?
     next
+}
+
+priv fn cli_mcp_manager(state_dir: str, caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool, raw_ok: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, C } fails { BotError, std.sys.IoError, std.Malformed } {
+    if !raw_ok { cli_print("Use bloodbot mcp list/add/enable/disable/remove.\n")?; return }
+    while true {
+        let servers = load_mcp_servers(state_dir)?
+        let cache = load_mcp_cache(state_dir)?
+        let items: std.Vec<PickerItem> = []
+        for server in servers {
+            let status = if server.disabled { McpStatus.Disabled } else if find_mcp_cache(cache, server.name) is .Some(entry) { McpStatus.Connected(entry.tools.len()) } else { McpStatus.Idle }
+            items.push(PickerItem { value: server.name.clone(), label: server.name.clone(), detail: mcp_status_label(status) })
+        }
+        items.push(PickerItem { value: "+", label: "+ Add MCP server", detail: "" })
+        match cli_session_picker("MCP servers · Enter connect · Ctrl+E toggle · Ctrl+D delete", "", items, "No matching servers", caps, mut screen, mut pending, mut eof)? {
+            .Cancel => return,
+            .Resume(name) => {
+                if name == "+" {
+                    let name = match cli_prompt("MCP · Name", "", false, false, [], "", caps, mut screen, mut pending, mut eof)? { .Submit(value) => value.trim(), _ => continue }
+                    if !mcp_valid_name(name) { cli_commit_out(mut screen, "Invalid MCP name.\n", caps, raw_ok)?; continue }
+                    let url = match cli_prompt("MCP · URL", "", false, false, [], "", caps, mut screen, mut pending, mut eof)? { .Submit(value) => value.trim(), _ => continue }
+                    if !(url.starts_with("http://") || url.starts_with("https://")) { cli_commit_out(mut screen, "MCP URL must use HTTP or HTTPS.\n", caps, raw_ok)?; continue }
+                    let token = match cli_prompt("MCP · Bearer token (optional)", "", true, false, [], "", caps, mut screen, mut pending, mut eof)? { .Submit(value) => value.trim(), _ => continue }
+                    let server = McpServer { name: name.clone(), transport: "http", url, command: [], headers: [], disabled: false }
+                    save_mcp_servers(state_dir, upsert_mcp_server(servers, server.clone()))?
+                    if !token.is_empty() { set_api_key_credential(state_dir, "mcp:$name", token)? }
+                    cli_commit_out(mut screen, "${name}: ${mcp_status_label(mcp_connect_and_cache(state_dir, server, cli_now_ms()))}\n", caps, raw_ok)?
+                } else if find_mcp_server(servers, name) is .Some(server) {
+                    let status = mcp_connect_and_cache(state_dir, server, cli_now_ms())
+                    cli_commit_out(mut screen, "${name}: ${mcp_status_label(status)}\n", caps, raw_ok)?
+                    if find_mcp_cache(load_mcp_cache(state_dir)?, name) is .Some(entry) {
+                        for tool in entry.tools { cli_commit_out(mut screen, "  ${tool.name}\n", caps, raw_ok)? }
+                    }
+                }
+            },
+            .ToggleArchive(name) => {
+                if find_mcp_server(servers, name) is .Some(server) { save_mcp_servers(state_dir, set_mcp_disabled(servers, name, !server.disabled))? }
+            },
+            .Delete(name) => { if name != "+" { mcp_remove(state_dir, name)? } },
+            _ => {},
+        }
+    }
 }

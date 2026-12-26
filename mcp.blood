@@ -1,0 +1,180 @@
+namespace bloodbot;
+
+@derive(std.Eq, std.Json)
+pub struct McpServer { name: str, transport: str, url: str, command: std.Vec<str>, headers: std.Vec<str>, disabled: bool = false }
+@derive(std.Eq, std.Json)
+pub struct McpTool { server: str, name: str, description: str, input_schema_json: str }
+@derive(std.Eq, std.Json)
+pub struct McpServerCache { server: str, fetched_at_ms: u64, tools: std.Vec<McpTool> }
+@derive(std.Eq)
+pub enum McpStatus { Connected(u64), NeedsAuth, Disabled, Error(str), Idle }
+@derive(std.Eq, std.Json)
+pub struct McpRpcResult { id: str, ok: bool, result_json: str, error_message: str }
+
+pub fn mcp_valid_name(name: str) -> bool {
+    if name.is_empty() || name.contains("__") { return false }
+    for c in name.chars() {
+        if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95) { return false }
+    }
+    true
+}
+pub fn upsert_mcp_server(servers: std.Vec<McpServer>, server: McpServer) -> std.Vec<McpServer> {
+    let out: std.Vec<McpServer> = []
+    let found = false
+    for s in servers {
+        if s.name == server.name { if !found { out.push(server.clone()); found = true } }
+        else { out.push(s.clone()) }
+    }
+    if !found { out.push(server.clone()) }
+    out
+}
+pub fn remove_mcp_server(servers: std.Vec<McpServer>, name: str) -> std.Vec<McpServer> {
+    let out: std.Vec<McpServer> = []
+    for s in servers { if s.name != name { out.push(s.clone()) } }
+    out
+}
+pub fn find_mcp_server(servers: std.Vec<McpServer>, name: str) -> Option<McpServer> {
+    for s in servers { if s.name == name { return .Some(s.clone()) } }
+    .None
+}
+pub fn set_mcp_disabled(servers: std.Vec<McpServer>, name: str, disabled: bool) -> std.Vec<McpServer> {
+    let out = servers.clone()
+    let i: u64 = 0
+    while i < out.len() { if out[i].name == name { out[i].disabled = disabled }; i = i + 1 }
+    out
+}
+pub fn upsert_mcp_cache(cache: std.Vec<McpServerCache>, entry: McpServerCache) -> std.Vec<McpServerCache> {
+    let out: std.Vec<McpServerCache> = []
+    let found = false
+    for e in cache {
+        if e.server == entry.server { if !found { out.push(entry.clone()); found = true } }
+        else { out.push(e.clone()) }
+    }
+    if !found { out.push(entry.clone()) }
+    out
+}
+pub fn find_mcp_cache(cache: std.Vec<McpServerCache>, server: str) -> Option<McpServerCache> {
+    for e in cache { if e.server == server { return .Some(e.clone()) } }
+    .None
+}
+pub fn remove_mcp_cache(cache: std.Vec<McpServerCache>, server: str) -> std.Vec<McpServerCache> {
+    let out: std.Vec<McpServerCache> = []
+    for e in cache { if e.server != server { out.push(e.clone()) } }
+    out
+}
+pub fn mcp_qualified_name(server: str, tool: str) -> str { "mcp__${server}__${tool}" }
+pub fn mcp_parse_qualified_name(qualified: str) -> Option<(str, str)> {
+    if !qualified.starts_with("mcp__") { return .None }
+    let tail = qualified[5..qualified.len()].clone()
+    // Find the separator whose prefix is a valid server; tool names may contain __.
+    let i: u64 = 1
+    while i + 1 < tail.len() {
+        if tail.byte(i) == 95 && tail.byte(i + 1) == 95 {
+            let server = tail[0..i].clone()
+            let tool = tail[i + 2..tail.len()].clone()
+            if mcp_valid_name(server) && !tool.is_empty() { return .Some((server, tool)) }
+            return .None
+        }
+        i = i + 1
+    }
+    .None
+}
+pub fn mcp_encode_initialize(id: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":${std.json.encode(id)},\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"bloodbot\",\"version\":\"0.1.0\"}}}"
+}
+pub fn mcp_encode_initialized_notification() -> str { r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"# }
+pub fn mcp_encode_tools_list(id: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":${std.json.encode(id)},\"method\":\"tools/list\",\"params\":{}}" }
+pub fn mcp_encode_tools_call(id: str, tool_name: str, args_json: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":${std.json.encode(id)},\"method\":\"tools/call\",\"params\":{\"name\":${std.json.encode(tool_name)},\"arguments\":${args_json}}}"
+}
+fn mcp_raw(cursor: std.json.Cursor) -> str fails { std.json.Bad } {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(cursor.raw()?)
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+fn mcp_validate_json(body: str) fails { std.json.Bad, BotError } {
+    let bytes = std.bytes.of_str(body)
+    let check = std.json.Cursor.new(bytes)
+    check.skip_value()?
+    if check.next_doc()?.is_some() { fail bot_err("Multiple MCP JSON documents") }
+}
+fn mcp_parse_frame(body: str) -> McpRpcResult fails { BotError } {
+    try {
+        mcp_validate_json(body)?
+        let bytes = std.bytes.of_str(body)
+        let root = std.json.Cursor.new(bytes)
+        if root.field("jsonrpc")?.as_str()? != "2.0" { fail bot_err("Invalid MCP JSON-RPC version") }
+        let id_cursor = root.field("id")?
+        let id = try { id_cursor.as_str()? } catch { std.json.Bad { .. } => mcp_raw(id_cursor)? }
+        if id == "null" { fail bot_err("Missing MCP response id") }
+        let error = root.opt_field("error")?
+        let result = root.get_field("result")?
+        if error.is_some() == result.is_some() { fail bot_err("MCP response must have result or error") }
+        if error is .Some(e) {
+            return McpRpcResult { id, ok: false, result_json: "", error_message: e.field("message")?.as_str()? }
+        }
+        if result is .Some(r) { return McpRpcResult { id, ok: true, result_json: mcp_raw(r)?, error_message: "" } }
+        fail bot_err("Missing MCP response")
+    } catch { std.json.Bad { .. } => fail bot_err("Invalid MCP JSON-RPC response"), BotError { message } => fail bot_err(message) }
+}
+pub fn mcp_parse_rpc_response(body: str) -> McpRpcResult fails { BotError } {
+    let trimmed = body.trim()
+    if trimmed.starts_with("{") { return mcp_parse_frame(trimmed)? }
+    let buf = new_sse_buffer()
+    let frames = push_sse_chunk(mut buf, "${body}\n")
+    for frame in frames {
+        if frame.trim().is_empty() || frame == "[DONE]" { continue }
+        // Streamable HTTP may send notifications before the response.
+        let has_id = try { mcp_validate_json(frame)?; let bytes = std.bytes.of_str(frame); std.json.Cursor.new(bytes).opt_field("id")?.is_some() }
+            catch { std.json.Bad { .. } => fail bot_err("Invalid MCP SSE frame"), BotError { message } => fail bot_err(message) }
+        if has_id { return mcp_parse_frame(frame)? }
+    }
+    fail bot_err("No MCP response in stream")
+}
+pub fn mcp_parse_tools_list(server: str, result_json: str) -> std.Vec<McpTool> fails { BotError } {
+    try {
+        mcp_validate_json(result_json)?
+        let bytes = std.bytes.of_str(result_json)
+        let root = std.json.Cursor.new(bytes)
+        let tools = root.field("tools")?
+        let out: std.Vec<McpTool> = []
+        while tools.next_elem()? is .Some(t) {
+            let schema = t.field("inputSchema")?
+            out.push(McpTool { server: server.clone(), name: t.field("name")?.as_str()?, description: t.str_or("description", "")?, input_schema_json: mcp_raw(schema)? })
+        }
+        out
+    } catch { std.json.Bad { .. } => fail bot_err("Invalid MCP tools list"), BotError { message } => fail bot_err(message) }
+}
+pub fn mcp_parse_tool_call_output(result_json: str) -> (bool, str) {
+    try {
+        mcp_validate_json(result_json)?
+        let bytes = std.bytes.of_str(result_json)
+        let root = std.json.Cursor.new(bytes)
+        let failed = if root.opt_field("isError")? is .Some(e) { e.decode<bool>()? } else { false }
+        let texts: std.Vec<str> = []
+        if root.opt_field("content")? is .Some(content) {
+            let c = content
+            while c.next_elem()? is .Some(block) {
+                if block.str_or("type", "")? == "text" { texts.push(block.field("text")?.as_str()?) }
+            }
+        }
+        (!failed, std.text.join(texts, "\n"))
+    } catch { std.json.Bad { .. } => (false, "Invalid MCP tool output"), BotError { .. } => (false, "Invalid MCP tool output") }
+}
+pub fn mcp_tool_to_openai_schema_json(tool: McpTool) -> str {
+    "{\"type\":\"function\",\"function\":{\"name\":${std.json.encode(mcp_qualified_name(tool.server, tool.name))},\"description\":${std.json.encode(tool.description)},\"parameters\":${tool.input_schema_json}}}"
+}
+pub fn mcp_tools_to_schema_entries(tools: std.Vec<McpTool>) -> std.Vec<str> {
+    let out: std.Vec<str> = []
+    for tool in tools { out.push(mcp_tool_to_openai_schema_json(tool)) }
+    out
+}
+pub fn mcp_status_label(status: McpStatus) -> str {
+    match status {
+        .Connected(count) => "Connected (${count} tools)",
+        .NeedsAuth => "Needs auth",
+        .Disabled => "Disabled",
+        .Error(message) => "Error: ${message}",
+        .Idle => "Idle",
+    }
+}

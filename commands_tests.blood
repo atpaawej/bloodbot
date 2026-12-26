@@ -79,13 +79,14 @@ test "commands completion matches canonical names and aliases once" {
     assert complete_slash_commands("/HELP").is_empty()
     assert complete_slash_commands("/models ").is_empty()
     let all = complete_slash_commands("/")
-    assert all.len() == 17
+    assert all.len() == 18
     assert all[0].name == "/help"
-    assert all[16].name == "/quit"
+    assert all[17].name == "/quit"
     let models = complete_slash_commands("/m")
-    assert models.len() == 2
+    assert models.len() == 3
     assert models[0].name == "/models"
-    assert models[1].name == "/memory"
+    assert models[1].name == "/mcp"
+    assert models[2].name == "/memory"
     let help = complete_slash_commands("/h")
     assert help.len() == 1
     assert help[0].alias == ""
@@ -119,13 +120,13 @@ test "commands completion matches canonical names and aliases once" {
 test "commands help is a complete aligned two column table" {
     let help = format_slash_help()
     let commands = builtin_commands()
-    assert commands.len() == 17
+    assert commands.len() == 18
     assert help.starts_with("  /help")
     assert help.ends_with("exit bloodbot\n")
     assert !help.contains("|")
     assert !help.contains("+---")
     let lines = help.trim().lines()
-    assert lines.len() == 17
+    assert lines.len() == 18
     let column: u64 = 0
     let index: u64 = 0
     for command in commands {
@@ -176,3 +177,5 @@ test "commands skill_picker_items produces slash items filtered by prefix" {
     assert skill_picker_items(skills, "/missing").is_empty()
     assert skill_picker_items([], "/").is_empty()
 }
+
+test "mcp aliases" { assert parse_slash_input("/mcp") == SlashAction.Mcp; assert parse_slash_input("/mcps") == SlashAction.Mcp }

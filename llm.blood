@@ -289,7 +289,8 @@ pub fn parse_openai_sse_body(body: str) -> LlmResponse fails { BotError } {
                         let delta = choice.field("delta")?
                         content.push(delta.str_or("content", "")?)
                         if delta.opt_field("tool_calls")? is .Some(parts) {
-                            while parts.next_elem()? is .Some(part) {
+                            let p = parts
+                            while p.next_elem()? is .Some(part) {
                                 let index = part.field("index")?.as_u64()?
                                 if index > calls.len() { fail bot_err("Invalid streamed tool index") }
                                 if index == calls.len() { calls.push(ToolCall { id: "", name: "", args_json: "" }) }

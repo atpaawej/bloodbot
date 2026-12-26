@@ -22,7 +22,7 @@ from terminal_screen import Screen
 
 
 @contextlib.contextmanager
-def server(error=False, tools=False):
+def server(error=False, tools=False, mcp=False):
     requests = []
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *args): pass
@@ -34,6 +34,18 @@ def server(error=False, tools=False):
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             body['authorization']=self.headers.get('Authorization')
             requests.append((self.path, body))
+            if self.path == '/mcp':
+                method = body['method']
+                if self.headers.get('Authorization') != 'Bearer mcp-test-secret':
+                    self.send_response(401); self.send_header('Content-Length','0'); self.end_headers(); return
+                assert self.headers.get('Accept') == 'application/json, text/event-stream'
+                if method == 'notifications/initialized':
+                    self.send_response(202); self.send_header('Content-Length','0'); self.end_headers(); return
+                result = {'protocolVersion':'2025-03-26','capabilities':{'tools':{}},'serverInfo':{'name':'stand-in','version':'1'}}
+                if method == 'tools/list': result = {'tools':[{'name':'echo','description':'Echo text','inputSchema':{'type':'object','properties':{'text':{'type':'string'}},'required':['text']}}]}
+                if method == 'tools/call': result = {'content':[{'type':'text','text':'MCP_ECHO_OK:'+body['params']['arguments']['text']}]}
+                payload = json.dumps({'jsonrpc':'2.0','id':body['id'],'result':result}).encode()
+                self.send_response(200); self.send_header('Content-Type','application/json'); self.send_header('Content-Length',str(len(payload))); self.end_headers(); self.wfile.write(payload); return
             index = len(requests)-1
             msgs = body.get('messages', [])
             is_title_req = any(m.get('role') == 'system' and 'session title' in m.get('content', '').lower() for m in msgs)
@@ -41,6 +53,9 @@ def server(error=False, tools=False):
             if tools and index < 3 and not is_title_req:
                 name, args = [('write', {'path':'proof.txt','content':'verified\n'}), ('read', {'path':'proof.txt'}), ('bash', {'command':'cat proof.txt > shell-proof.txt'})][index]
                 msg = {'role':'assistant','content':None,'tool_calls':[{'id':f'call{index}','type':'function','function':{'name':name,'arguments':json.dumps(args)}}]}
+            if mcp and not is_title_req and not any(m.get('role') == 'tool' for m in msgs):
+                assert any(t.get('function',{}).get('name') == 'mcp__demo__echo' for t in body.get('tools',[]))
+                msg = {'role':'assistant','content':None,'tool_calls':[{'id':'mcp-call','type':'function','function':{'name':'mcp__demo__echo','arguments':'{"text":"proof"}'}}]}
             payload = json.dumps({'error':{'message':'synthetic unauthorized'}} if error else {'choices':[{'message':msg,'finish_reason':'stop'}]}).encode()
             self.send_response(401 if error else 200)
             self.send_header('Content-Type','application/json'); self.send_header('Content-Length',str(len(payload))); self.end_headers(); self.wfile.write(payload)
@@ -94,7 +109,64 @@ def self_http():
 
 
 def scenario(binary, kind):
-    with server(error=kind=='error',tools=kind=='tools') as (url, requests), sandbox(url) as (env, workspace, state):
+    with server(error=kind=='error',tools=kind=='tools',mcp=kind=='mcp') as (url, requests), sandbox(url) as (env, workspace, state):
+        if kind=='mcp':
+            endpoint = url.removesuffix('/v1')+'/mcp'
+            code,out=run(binary,env,'mcp','add','demo','--url',endpoint)
+            assert code==0 and 'Needs auth' in out,out
+            (state/'auth.json').write_text(json.dumps([{'provider_id':'mcp:demo','kind':'api_key','access_token':'mcp-test-secret','refresh_token':'','expires_at_ms':0,'account_id':''}]))
+            code,out=run(binary,env,'mcp','add','demo','--url',endpoint)
+            assert code==0 and 'Connected (1 tools)' in out, out
+            assert stat.S_IMODE((state/'mcp.json').stat().st_mode)==0o600
+            code,out=run(binary,env,'mcp','list'); assert code==0 and 'demo' in out and '1 tool' in out, out
+            code,out=run(binary,env,'MCP proof'); assert code==0 and 'E2E_FINAL_REPLY' in out, out
+            assert any(b.get('method')=='tools/call' for _,b in requests)
+            assert any(m.get('role')=='tool' and 'MCP_ECHO_OK:proof' in m.get('content','') for _,b in requests for m in b.get('messages',[]))
+            for action in ('disable','enable'):
+                code,out=run(binary,env,'mcp',action,'demo'); assert code==0,out
+                assert json.loads((state/'mcp.json').read_text())[0]['disabled']==(action=='disable')
+            # Exercise manager on the real terminal, sharing the existing controller.
+            master,slave=pty.openpty(); attrs=termios.tcgetattr(slave)
+            child=subprocess.Popen([binary,'--no-color'],env=env,stdin=slave,stdout=slave,stderr=slave)
+            screen=Screen(40,120); raw=bytearray()
+            def expect(text):
+                deadline=time.monotonic()+10
+                while text.encode() not in raw:
+                    assert time.monotonic()<deadline,(text,raw.decode(errors='replace'))
+                    if select.select([master],[],[],0.1)[0]:
+                        data=os.read(master,65536); raw.extend(data); screen.feed(data)
+            try:
+                expect('❯'); raw.clear(); os.write(master,b'/mcp\r'); expect('+ Add MCP server')
+                raw.clear(); os.write(master,b'\r'); expect('Connected (1 tools)'); expect('echo')
+                raw.clear(); os.write(master,b'\x05'); expect('Disabled')
+                assert json.loads((state/'mcp.json').read_text())[0]['disabled']
+                raw.clear(); os.write(master,b'\x05'); expect('Connected (1 tools)')
+                raw.clear(); os.write(master,b'\x1b[B\r'); expect('MCP · Name')
+                raw.clear(); os.write(master,b'extra\r'); expect('MCP · URL')
+                raw.clear(); os.write(master,(endpoint+'\r').encode()); expect('Bearer token')
+                raw.clear(); os.write(master,b'mcp-test-secret\r'); expect('extra: Connected (1 tools)')
+                assert 'mcp-test-secret' not in raw.decode(errors='replace')
+                assert any(e['provider_id']=='mcp:extra' for e in json.loads((state/'auth.json').read_text()))
+                raw.clear(); os.write(master,b'extra'); expect('extra')
+                raw.clear(); os.write(master,b'\x04'); expect('again')
+                raw.clear(); os.write(master,b'\x04')
+                deadline=time.monotonic()+5
+                while any(e['name']=='extra' for e in json.loads((state/'mcp.json').read_text())):
+                    assert time.monotonic()<deadline
+                    if select.select([master],[],[],0.1)[0]:
+                        data=os.read(master,65536); raw.extend(data); screen.feed(data)
+                expect('+ Add MCP server')
+                assert not any(e['provider_id']=='mcp:extra' for e in json.loads((state/'auth.json').read_text()))
+                raw.clear(); os.write(master,b'\x1b'); expect('\x1b[?2004h'); expect('❯')
+                raw.clear(); os.write(master,b'/quit\r'); expect('Goodbye.'); assert child.wait(timeout=5)==0
+                assert termios.tcgetattr(slave)==attrs
+                assert not screen.saw_alt_screen
+            finally: stop(child); os.close(master); os.close(slave)
+            code,out=run(binary,env,'mcp','remove','demo'); assert code==0,out
+            assert json.loads((state/'mcp.json').read_text())==[]
+            assert json.loads((state/'mcp-cache.json').read_text())==[]
+            assert not any(e['provider_id']=='mcp:demo' for e in json.loads((state/'auth.json').read_text()))
+            return
         if kind=='help':
             for args, inp in [(('--help',),''),(('--no-color',),'/help\n/quit\n')]:
                 code,out=run(binary,env,*args,input=inp); assert code==0 and '/providers' in out and '/quit' in out, out
@@ -842,7 +914,7 @@ def scenario(binary, kind):
 
 def main():
     parser=argparse.ArgumentParser(); parser.add_argument('--self-test',action='store_true'); parser.add_argument('--binary',default='build/bloodbot'); args=parser.parse_args()
-    tests=[('terminal screen',self_screen),('HTTP stand-in',self_http)] if args.self_test else [(name,lambda name=name:scenario(str(Path(args.binary).resolve()),name)) for name in ('help','tools','error','codex_responses','anthropic_messages','pty','sessions','login_wizard','slash_menu','codex_oauth','visual_streaming','tui_reliability')]
+    tests=[('terminal screen',self_screen),('HTTP stand-in',self_http)] if args.self_test else [(name,lambda name=name:scenario(str(Path(args.binary).resolve()),name)) for name in ('help','tools','error','codex_responses','anthropic_messages','pty','sessions','login_wizard','slash_menu','codex_oauth','visual_streaming','tui_reliability','mcp')]
     failures=0
     for name, test in tests:
         try: test(); print('PASS:',name)
