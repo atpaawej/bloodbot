@@ -1,20 +1,25 @@
-<div align="center">
-<pre>
- ▜▄█▄█▄▛
-  ▀███▀
-  ▘ ▀ ▝
-</pre>
-<h1>bloodbot</h1>
-<p>A lightweight personal agent in <a href="https://github.com/anomalyco/blood">Blood</a>, built like Hermes Agent and OpenClaw without the runtime weight.</p>
-</div>
+<p align="center">
+  <img src="assets/bloodbot.svg" alt="bloodbot" width="380" />
+</p>
 
-`bloodbot` runs in your normal terminal scrollback with typed effects, a small C11 streaming shim, and direct access to your skills, memory, files, shell, and MCP servers. One renderer owns the screen for the whole session, diffs rows before writing, and emits 0 bytes when nothing changes.
+<p align="center">
+  <strong>A lightweight personal agent in <a href="https://github.com/anomalyco/blood">Blood</a>.</strong>
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#slash-commands">Commands</a> ·
+  <a href="#configuration">Configuration</a> ·
+  <a href="ARCHITECTURE.md">Architecture</a>
+</p>
+
+`bloodbot` is a personal agent inspired by Hermes Agent and OpenClaw, built for everyday tasks across directories without heavy runtime overhead. It runs in your normal terminal scrollback with typed effects, a small C11 streaming shim, and direct access to your skills, memory, files, shell, and MCP servers.
 
 ## Why bloodbot
 
 - **Built for personal work across directories.** Sessions are global rather than tied to a repo. Resume any past conversation from anywhere, search your history with `/memory <query>`, and let skills follow you through `$HOME/.agents/skills`.
 - **Small native binary.** Core logic is written in Blood (`0.0.19+`). HTTP streaming and terminal multiplexing live in a small C11 shim (`csrc/term.c` and `csrc/net.c`) compiled straight into the binary via `blood build` using `dlopen("libcurl.so.4")`.
-- **Inline scrollback TUI.** Keeps your terminal history intact. Finished output commits once while the live tail, rolling 3-line thought window, tool previews, and editable composer update inside synchronized frames (`?2026h/?2026l`).
+- **Inline scrollback TUI.** Keeps your terminal history intact. One renderer owns the screen for the whole session, diffs rows before writing, emits 0 bytes when nothing changes, and renders finished blocks once while updating the live tail, rolling 3-line thought window, tool previews, and editable composer inside synchronized frames (`?2026h/?2026l`).
 - **Real Markdown in the terminal.** Headings, nested blockquotes, inline-before-wrap links, hanging-indent lists, task lists, code fences, and width-budgeted cell-wrapped tables fit your viewport.
 - **Fast keyboard ergonomics.** Queue follow-up prompts while a turn is running. Press `Esc` once to close a picker or interrupt an active stream. Press `Esc` twice on an idle composer to clear your draft. Press `Ctrl+C` twice when idle to exit.
 - **One place for providers and custom endpoints.** `/providers` and `/login` group OpenAI under one row (`ChatGPT / Codex OAuth` or `OpenAI API key`) alongside `xAI · Grok`, `Anthropic`, `OpenRouter`, `Google Gemini`, `DeepSeek`, `Groq`, `Mistral`, and `Ollama`. `+ Add custom provider` walks through Base URL, optional masked API key, live `/models` discovery, and an editable hostname slug, then saves to `<state_dir>/providers.json`.
