@@ -168,7 +168,7 @@ pub fn blood_theme() -> Theme {
     }
 }
 
-priv fn tui_style(code: str, text: str, caps: TermCaps) -> str {
+pub fn tui_style(code: str, text: str, caps: TermCaps) -> str {
     if text.is_empty() { return "" }
     if caps.color { "${code}${text}\x1b[0m" } else { text.clone() }
 }

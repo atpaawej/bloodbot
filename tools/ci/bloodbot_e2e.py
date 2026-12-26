@@ -304,6 +304,8 @@ def scenario(binary, kind):
                 # Prompt against the isolated endpoint before switching to curated Ollama.
                 for command, expected in [('hello','E2E_FINAL_REPLY'),('/help','show commands'),('/providers','OpenRouter'),('/provider ollama','Provider: ollama'),('/models\n','Model:'),('/model local-proof','Model: local-proof'),('/status','Auth:'),('/new','Session: session-1')]:
                     raw.clear(); os.write(master,(command+'\n').encode()); expect(expected)
+                    if command == 'hello':
+                        assert '❯ hello' in screen.text() or '> hello' in screen.text(), screen.text()
                     if command.startswith('/login'): expect('https://auth.openai.com/')
                 raw.clear(); os.write(master,b'/clear\n'); expect('bloodbot')
                 os.write(master,b'/quit\n'); expect('Goodbye.'); assert child.wait(timeout=5)==0

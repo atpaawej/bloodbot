@@ -195,7 +195,21 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
                 .Quit => { cli_print("Goodbye.\n")?; break },
                 .Unknown(cmd) => cli_print("Unknown command $cmd. Try /help.\n")?,
                 .Prompt(text) => {
-                    if !text.is_empty() { cli_turn(text, cfg)? }
+                    if !text.is_empty() {
+                        let mark = if caps.unicode { "❯" } else { ">" }
+                        cli_print("\n${tui_style(blood_theme().primary, mark, caps)} $text\n\n")?
+                        cli_print(tui_style(blood_theme().crimson, "${pulse_glyph(0, caps.unicode)} ${activity_verb(0)}…", caps))?
+                        try {
+                            cli_turn(text, cfg)?
+                            cli_print("\n")?
+                        } catch {
+                            BotError { message } => {
+                                cli_print("\r\x1b[2K")?
+                                fail BotError { message }
+                            },
+                            _ => ?,
+                        }
+                    }
                 },
             }
         } catch {
