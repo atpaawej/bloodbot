@@ -90,7 +90,7 @@ test "tui event commits match every Event variant" {
     assert render_event_commit(Event.Done(""), caps) == "\n"
     assert render_event_commit(Event.Error("offline"), caps) == "\nError: offline\n"
     caps.color = true
-    assert render_event_commit(Event.ToolDone("read", true, "done"), caps).contains("\x1b[2m")
+    assert render_event_commit(Event.ToolDone("read", true, "done"), caps).contains("95;158;110")
     assert render_event_commit(Event.Error("offline"), caps) == "\n\x1b[38;2;255;66;88mError: offline\x1b[0m\n"
     caps.color = false
     caps.unicode = false
@@ -286,7 +286,7 @@ test "blood theme uses official blood-lang palette and honors no-color" {
     let items: std.Vec<PickerItem> = [PickerItem { value: "openrouter", label: "openrouter", detail: "OpenRouter" }]
     let prompt = render_prompt(PromptSpec { title: "Login", input: "", mask: false, items, selected: 0, empty_hint: "" }, color_caps)
     assert prompt.contains("220;31;58")
-    assert prompt.contains("255;147;174")
+    assert prompt.contains("255;66;88")
     assert !prompt.contains("\x1b[1;36m")
     let plain_header = render_header(tui_test_state(), tui_plain_caps())
     assert !plain_header.contains("\x1b[")
@@ -301,16 +301,16 @@ test "tui summaries follow registry summary keys" {
     assert format_tool_summary("unknown", "{}") == "unknown {}"
 }
 
-test "tui user blocks have padded wine bands and plain fallbacks" {
+test "tui user blocks have padded neutral bands and plain fallbacks" {
     let caps = TermCaps { color: true, unicode: true, width: 8 }
-    assert render_user_block("hi\nx", caps) == "\n\x1b[48;2;36;22;26m\x1b[38;2;220;31;58m❯\x1b[39m hi   \x1b[0m\n\x1b[48;2;36;22;26m  x    \x1b[0m\n\n"
+    assert render_user_block("hi\nx", caps) == "\n\x1b[48;2;42;42;42m\x1b[38;2;220;31;58m❯\x1b[39m hi   \x1b[0m\n\x1b[48;2;42;42;42m  x    \x1b[0m\n\n"
     assert render_user_block("hi\nx", tui_plain_caps()) == "\n❯ hi\nx\n\n"
     caps.color = false
     caps.unicode = false
     assert render_user_block("hi", caps) == "\n> hi\n\n"
     caps.color = true
     caps.width = 0
-    assert render_user_block("hi", caps) == "\n\x1b[48;2;36;22;26m\x1b[0m\n\n"
+    assert render_user_block("hi", caps) == "\n\x1b[48;2;42;42;42m\x1b[0m\n\n"
 }
 
 test "tui waiting line uses pulse verb elapsed and palette" {
@@ -331,4 +331,17 @@ test "tui completed thought is muted with ASCII fallback" {
     caps.color = false
     caps.unicode = false
     assert render_thought_done(2400, caps) == "\nThought for 2.4s\n"
+}
+
+test "tui status colors and wide composer rules" {
+    let caps = default_term_caps()
+    assert render_event_commit(Event.ToolStart("read", "x"), caps).contains("\x1b[39m●")
+    assert render_event_commit(Event.ToolDone("read", true, "x"), caps).contains(blood_theme().ok)
+    assert render_event_commit(Event.ToolDone("read", false, "x"), caps).contains(blood_theme().primary)
+    let menu = SlashMenuState { open: true, selected: 0, dismissed: false, items: complete_slash_commands("/") }
+    assert render_composer("/", menu, caps).contains("\x1b[48;2;46;21;26m\x1b[1;38;2;255;66;88m")
+    caps.width = 240
+    caps.color = false
+    let frame = render_composer("", SlashMenuState { open: false, selected: 0, dismissed: false, items: [] }, caps)
+    for line in frame.lines() { if line.starts_with("─") { assert visible_width(line) == 239 } }
 }

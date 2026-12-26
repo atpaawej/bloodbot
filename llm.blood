@@ -96,7 +96,10 @@ pub fn parse_chat_response_json(body: str) -> LlmResponse fails { BotError } {
 
 pub fn curl_complete(messages: std.Vec<Message>, tools_json: str, cfg: Config) -> LlmResponse
     needs { std.sys.Process, std.sys.Fs } fails { BotError } {
-    let response = http_post_json(chat_endpoint(cfg.base_url), cfg.api_key, build_chat_request_json(messages, tools_json, cfg.model), 120000)?
+    let request = build_chat_request_json(messages, tools_json, cfg.model)
+    let body = request[0..request.len() - 1].clone()
+    body.push(",\"stream\":true}")
+    let response = http_post_json_live(chat_endpoint(cfg.base_url), ["Authorization: Bearer ${cfg.api_key}"], body, 120000)?
     if response.status < 200 || response.status >= 300 { fail bot_err("LLM HTTP ${response.status}: ${response.body}") }
     if response.body.trim().starts_with("data:") || response.body.trim().starts_with(":") { parse_openai_sse_body(response.body)? } else { parse_chat_response_json(response.body)? }
 }
@@ -310,13 +313,13 @@ pub fn parse_codex_responses_body(body: str) -> LlmResponse fails { BotError } {
 
 pub fn codex_responses_complete(messages: std.Vec<Message>, tools_json: str, cfg: Config) -> LlmResponse
     needs { std.sys.Process, std.sys.Fs } fails { BotError } {
-    let response = http_post_json_headers(codex_responses_endpoint(cfg.base_url), ["Authorization: Bearer ${cfg.api_key}", "Accept: text/event-stream"], build_codex_responses_request_json(messages, tools_json, cfg.model), 120000)?
+    let response = http_post_json_live(codex_responses_endpoint(cfg.base_url), ["Authorization: Bearer ${cfg.api_key}", "Accept: text/event-stream"], build_codex_responses_request_json(messages, tools_json, cfg.model), 120000)?
     if response.status < 200 || response.status >= 300 { fail bot_err("Responses HTTP ${response.status}: ${response.body}") }
     parse_codex_responses_body(response.body)?
 }
 pub fn anthropic_complete(messages: std.Vec<Message>, tools_json: str, cfg: Config) -> LlmResponse
     needs { std.sys.Process, std.sys.Fs } fails { BotError } {
-    let response = http_post_json_headers(anthropic_messages_endpoint(cfg.base_url), ["x-api-key: ${cfg.api_key}", "anthropic-version: 2023-06-01"], build_anthropic_request_json(messages, tools_json, cfg.model), 120000)?
+    let response = http_post_json_live(anthropic_messages_endpoint(cfg.base_url), ["x-api-key: ${cfg.api_key}", "anthropic-version: 2023-06-01"], build_anthropic_request_json(messages, tools_json, cfg.model), 120000)?
     if response.status < 200 || response.status >= 300 { fail bot_err("Anthropic HTTP ${response.status}: ${response.body}") }
     parse_anthropic_response_json(response.body)?
 }

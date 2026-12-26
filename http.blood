@@ -61,3 +61,35 @@ pub fn http_post_json_headers(url: str, headers: std.Vec<str>, body: str, timeou
     needs { std.sys.Process, std.sys.Fs } fails { BotError } {
     http_request_headers(url, headers, body, "application/json", timeout_ms)?
 }
+
+// The worker owns only a transient terminal preview; Blood parses and commits
+// the exact response once. Credentials and request payload never enter argv.
+pub fn http_post_json_live(url: str, headers: std.Vec<str>, body: str, timeout_ms: u64) -> HttpResponse
+    needs { std.sys.Process, std.sys.Fs } fails { BotError } {
+    try {
+        let dir = auth_temp_dir("/tmp")?
+        defer cleanup_auth_temp(dir)
+        let header_text = ""
+        for header in headers {
+            if header.contains("\r") || header.contains("\n") { fail bot_err("Invalid HTTP header") }
+            header_text.push("$header\n")
+        }
+        write_auth_private(std.path.join(dir, "headers"), header_text)?
+        write_auth_private(std.path.join(dir, "request"), body)?
+        write_auth_private(std.path.join(dir, "response"), "")?
+        write_auth_private(std.path.join(dir, "status"), "0")?
+        write_auth_private(std.path.join(dir, "meta"), "{\"url\":${std.json.encode(url)},\"timeout\":$timeout_ms}")?
+        let cmd = std.sys.command("python3")
+        std.sys.arg(mut cmd, "-c")
+        std.sys.arg(mut cmd, "import sys,os,json,time,threading,queue,urllib.request,urllib.error\nroot=sys.argv[1]\nmeta=json.load(open(root+'/meta'))\nq=queue.Queue()\ndef fetch():\n try:\n  headers=dict(line.rstrip('\\n').split(':',1) for line in open(root+'/headers') if line.strip())\n  headers={k:v.strip() for k,v in headers.items()}\n  headers['Content-Type']='application/json'\n  req=urllib.request.Request(meta['url'],data=open(root+'/request','rb').read(),headers=headers)\n  try: response=urllib.request.urlopen(req,timeout=meta['timeout']/1000)\n  except urllib.error.HTTPError as e: response=e\n  open(root+'/status','w').write(str(response.status))\n  with response,open(root+'/response','wb') as raw:\n   for line in response:\n    raw.write(line);raw.flush();q.put(line)\n except Exception: q.put(None)\n finally: q.put(False)\ntry:\n out=open('/proc/'+str(os.getppid())+'/fd/1','w',buffering=1)\n live=out.isatty()\nexcept OSError:\n out=sys.stderr;live=False\nstart=time.monotonic();thought='';answer='';thought_start=None;collapsed=False\nthread=threading.Thread(target=fetch,daemon=True);thread.start()\ndef clean(s):\n return ''.join(c if c.isprintable() else ' ' for c in s)\ndef draw():\n if live:\n  elapsed=time.monotonic()-start\n  glyph='·✢✳✶✻✽'[int(elapsed*10)%6]\n  verb=['Thinking','Considering','Working'][int(elapsed/3)%3]\n  preview=answer or thought\n  width=max(12,os.get_terminal_size(out.fileno()).columns-36)\n  out.write('\\r\\x1b[2K'+glyph+' '+verb+' ('+format(elapsed,'.1f')+'s) '+clean(preview)[-width:]);out.flush()\nfailed=False\nwhile True:\n draw()\n try: line=q.get(timeout=.1)\n except queue.Empty:\n  if time.monotonic()-start>meta['timeout']/1000+1: failed=True;break\n  continue\n if line is False: break\n if line is None: failed=True;continue\n if not line.startswith(b'data:'): continue\n try: event=json.loads(line[5:].strip())\n except (ValueError,UnicodeError): continue\n text='';thinking='';kind=event.get('type','')\n choices=event.get('choices') or []\n if choices:\n  delta=choices[0].get('delta') or {};text=delta.get('content') or '';thinking=delta.get('reasoning_content') or delta.get('reasoning') or ''\n if kind=='response.output_text.delta': text=event.get('delta','')\n if kind=='response.reasoning_summary_text.delta': thinking=event.get('delta','')\n if kind=='content_block_delta':\n  delta=event.get('delta',{});text=delta.get('text','');thinking=delta.get('thinking','')\n if thinking:\n  if thought_start is None: thought_start=time.monotonic()\n  thought+=thinking\n if text:\n  if thought_start is not None and not collapsed:\n   if live: out.write('\\r\\x1b[2K∴ Thought for '+format(time.monotonic()-thought_start,'.1f')+'s\\n');out.flush()\n   collapsed=True\n  answer+=text\nif live:\n out.write('\\r\\x1b[2K')\n if thought_start is not None and not collapsed: out.write('∴ Thought for '+format(time.monotonic()-thought_start,'.1f')+'s\\n')\n out.flush()\nsys.exit(1 if failed else 0)\n")
+        std.sys.arg(mut cmd, dir.clone())
+        let result = std.sys.Process.run_status(cmd)?
+        if result.status != std.sys.Exit.Code(0) { fail bot_err("HTTP streaming transport failed") }
+        HttpResponse { status: std.num.parse_u64(std.sys.Fs.read_text(std.path.join(dir, "status"))?.trim())?, body: std.sys.Fs.read_text(std.path.join(dir, "response"))? }
+    } catch {
+        std.sys.IoError { .. } => fail bot_err("Cannot execute streaming transport (python3 required)"),
+        std.Malformed { .. } => fail bot_err("Invalid HTTP response"),
+        std.Overflow { .. } => fail bot_err("Invalid HTTP status"),
+        _ => ?,
+    }
+}

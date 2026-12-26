@@ -164,7 +164,24 @@ Target: `build/bloodbot` (Linux x86_64, Clang 21.1.8 + Blood 0.0.19) with tempor
   - Latency min/median/p95/max: **83.9 / 110.5 / 161.5 / 218.9 ms**
   - RSS turns 1/25/50/75/100: **2908 / 2948 / 3000 / 3024 / 3088 kB** (+180 kB)
   - No alternate screen · terminal restored cleanly.
-- Not verified: live incremental byte-by-byte `curl -N` pipe driver (currently `stream.blood` is pure & verified; transport still uses collected response body), live paid-provider calls, macOS/arm64 execution.
+### Markdown rendering, 90/10 theme polish, tool dots, and live SSE ticker — 2026-12-26
+
+Target: `build/bloodbot` (Linux x86_64, Clang 21.1.8 + Blood 0.0.19) with temporary workspace/state directories and local HTTP/OAuth stand-ins.
+
+- `md.blood` streaming line-by-line Markdown renderer connected to `InlineTuiUi` (`**bold**`, `` `code` ``, fenced code blocks with gutter, headings, bullets, `NO_COLOR`).
+- 90/10 gray user band (`#2a2a2a`), stronger Blood-red `/` selection (`#dc1f3a` / `#2e151a`), white/green/red tool status dots, removed 160-char hairline cap.
+- Incremental HTTP streaming worker (`http.blood`, `llm.blood`) with ticking elapsed timer, rotating pulse/verbs, live 1-line thought/token preview, and thought collapse.
+- `bash tools/ci/verify.sh` → **exit `0`**:
+  - `blood check`: passed
+  - Harness self-tests: **2/2 passed**
+  - Native tests: **107/107 passed** (includes `md_tests.blood` 3/3 and `tui_tests.blood` 17/17)
+  - Real CLI/PTY E2E: **9/9 passed** (`help`, `tools`, `error`, `codex_responses`, `anthropic_messages`, `pty`, `login_wizard`, `slash_menu`, `codex_oauth`)
+- `python3 tools/ci/stress_100_e2e.py --binary build/bloodbot --turns 100` → **exit `0`**:
+  - **100/100** turns · **240/240** JSONL records (exact order & markers)
+  - Latency min/median/p95/max: **157.6 / 223.0 / 821.6 / 1062.9 ms**
+  - RSS turns 1/25/50/75/100: **2932 / 2968 / 3032 / 3044 / 3104 kB** (+172 kB)
+  - No alternate screen · terminal restored cleanly.
+- Not verified: live slow-stream visual inspection against paid providers, Anthropic SSE (still JSON response), macOS/arm64 execution.
 
 ## Readability and activity formatting verification
 

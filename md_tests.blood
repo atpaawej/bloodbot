@@ -1,0 +1,34 @@
+namespace bloodbot;
+
+test "md inline bold code and no color" {
+    let caps = default_term_caps()
+    assert render_md_block("**bold**", caps).contains("\x1b[1mbold")
+    assert !render_md_block("**bold**", caps).contains("**")
+    assert !render_md_block("`code`", caps).contains("`")
+    caps.color = false
+    assert render_md_block("**bold** and `code`", caps) == "bold and code"
+    assert !render_md_block("# **hello**", caps).contains("\x1b")
+}
+
+test "md fences preserve literal formatting and update streaming state" {
+    let caps = default_term_caps()
+    let state = new_md_state()
+    assert render_md_line(mut state, "```blood", caps).contains("blood")
+    assert state.in_fence
+    assert state.fence_lang == "blood"
+    assert render_md_line(mut state, "**literal** `code`", caps).contains("**literal** `code`")
+    let footer = render_md_line(mut state, "```", caps)
+    assert !state.in_fence
+    assert state.fence_lang == ""
+    assert render_md_block("```\nx\n```", caps).contains("│ ")
+}
+
+test "md headings bullets unicode and ascii" {
+    let caps = default_term_caps()
+    assert render_md_block("# Title", caps).contains("220;31;58")
+    assert render_md_block("## Title", caps).contains("\x1b[1m")
+    caps.color = false
+    assert render_md_block("# One\n## Two\n### Three\n- **four**\n* `five`", caps) == "One\nTwo\nThree\n• four\n• five"
+    caps.unicode = false
+    assert render_md_block("- item", caps) == "- item"
+}

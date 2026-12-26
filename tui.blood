@@ -156,6 +156,9 @@ pub struct Theme {
     rose: str,
     crimson: str,
     muted: str,
+    ok: str,
+    select_bg: str,
+    user_bg: str,
 }
 
 // Official Blood palette from blood-lang.org/Home.css.
@@ -165,6 +168,9 @@ pub fn blood_theme() -> Theme {
         rose: "\x1b[38;2;255;147;174m",
         crimson: "\x1b[38;2;255;66;88m",
         muted: "\x1b[2m",
+        ok: "\x1b[38;2;95;158;110m",
+        select_bg: "\x1b[48;2;46;21;26m",
+        user_bg: "\x1b[48;2;42;42;42m",
     }
 }
 
@@ -233,7 +239,7 @@ pub fn render_event_commit(ev: Event, caps: TermCaps) -> str {
         Event.Token(text) => text.clone(),
         Event.ToolStart(name, summary) => {
             let mark = if caps.unicode { "●" } else { "*" }
-            let styled_mark = tui_style(blood_theme().primary, mark, caps)
+            let styled_mark = tui_style("\x1b[39m", mark, caps)
             let line = tui_row("  ${mark} ${format_tool_summary(name, summary)}", caps)
             let out = if line.starts_with("  ${mark}") {
                 "  ${styled_mark}${line[2 + mark.len()..line.len()]}"
@@ -244,7 +250,7 @@ pub fn render_event_commit(ev: Event, caps: TermCaps) -> str {
             let mark = if caps.unicode { "⎿" } else { "`-" }
             let result = if ok { "ok" } else { "err" }
             let line = tui_row("  ${mark} ${result} ${name}: ${summary}", caps)
-            "${tui_muted(line, caps)}\n"
+            "${tui_style(if ok { blood_theme().ok } else { blood_theme().primary }, line, caps)}\n"
         },
         Event.Done(text) => {
             if text.is_empty() { "\n" } else { "\n\n${text}\n" }
@@ -345,7 +351,7 @@ pub fn render_prompt_sized(spec: PromptSpec, caps: TermCaps, size: TermSize) -> 
     let input = prompt_displayed(spec.input, spec.mask, caps)
     let rule = ""
     let n: u64 = 0
-    while n + 1 < caps.width && n < 160 {
+    while n + 1 < caps.width {
         rule.push(if caps.unicode { "─" } else { "-" })
         n = n + 1
     }
@@ -372,7 +378,7 @@ pub fn render_prompt_sized(spec: PromptSpec, caps: TermCaps, size: TermSize) -> 
             } else { tui_row("${mark} ${label}${item.detail}", caps) }
             out.push("\n")
             if i == spec.selected && caps.color {
-                out.push("\x1b[1m${blood_theme().rose}${row}\x1b[0m")
+                out.push("${blood_theme().select_bg}\x1b[1;38;2;255;66;88m${row}\x1b[0m")
             }
             else { out.push(tui_muted(row, caps)) }
             i = i + 1
@@ -418,7 +424,7 @@ pub fn render_user_block(text: str, caps: TermCaps) -> str {
     for line in text.split("\n") {
         let prefix = if first { "${prompt} " } else { "  " }
         let row = clamp_cols(tui_inline("${prefix}${line}"), budget)
-        out.push("\x1b[48;2;36;22;26m")
+        out.push("\x1b[48;2;42;42;42m")
         if first && row.starts_with(prompt) {
             out.push("${blood_theme().primary}${prompt}\x1b[39m${row[prompt.len()..row.len()]}")
         } else { out.push(row) }

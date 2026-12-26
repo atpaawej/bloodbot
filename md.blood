@@ -1,0 +1,68 @@
+namespace bloodbot;
+
+@derive(std.Eq)
+pub struct MdState { in_fence: bool, fence_lang: str }
+
+pub fn new_md_state() -> MdState { MdState { in_fence: false, fence_lang: "" } }
+
+// Scan bytes once; ASCII delimiters cannot split a UTF-8 character.
+priv fn md_inline(line: str, caps: TermCaps) -> str {
+    let out = ""
+    let i: u64 = 0
+    let start: u64 = 0
+    let bold = false
+    let code = false
+    while i < line.len() {
+        let tick = line[i..i + 1] == "`"
+        let stars = !code && i + 1 < line.len() && line[i..i + 2] == "**"
+        if tick || stars {
+            out.push(line[start..i])
+            if tick { code = !code } else { bold = !bold }
+            if caps.color {
+                out.push("\x1b[0m")
+                if bold { out.push("\x1b[1m") }
+                if code { out.push("\x1b[2;38;2;255;147;174m") }
+            }
+            i = i + if tick { 1 } else { 2 }
+            start = i
+        } else { i = i + 1 }
+    }
+    out.push(line[start..line.len()])
+    if caps.color && (bold || code) { out.push("\x1b[0m") }
+    out
+}
+
+pub fn render_md_line(mut state: MdState, line: str, caps: TermCaps) -> str {
+    if line.starts_with("```") {
+        state.in_fence = !state.in_fence
+        state.fence_lang = if state.in_fence { line[3..line.len()].trim().clone() } else { "" }
+        let border = if caps.unicode { "──" } else { "--" }
+        return tui_style(blood_theme().muted, "${border} ${state.fence_lang}", caps)
+    }
+    if state.in_fence {
+        let gutter = if caps.unicode { "│ " } else { "| " }
+        return "${tui_style(blood_theme().muted, gutter, caps)}${line}"
+    }
+    let skip: u64 = if line.starts_with("### ") { 4 } else if line.starts_with("## ") { 3 } else if line.starts_with("# ") { 2 } else { 0 }
+    if skip > 0 {
+        let style = if skip == 2 { "\x1b[1;38;2;220;31;58m" } else { "\x1b[1m" }
+        return tui_style(style, md_inline(line[skip..line.len()].clone(), caps), caps)
+    }
+    if line.starts_with("- ") || line.starts_with("* ") {
+        let bullet = if caps.unicode { "• " } else { "- " }
+        return "${bullet}${md_inline(line[2..line.len()].clone(), caps)}"
+    }
+    md_inline(line, caps)
+}
+
+pub fn render_md_block(text: str, caps: TermCaps) -> str {
+    let state = new_md_state()
+    let out = ""
+    let first = true
+    for line in text.lines() {
+        if !first { out.push("\n") }
+        out.push(render_md_line(mut state, line, caps))
+        first = false
+    }
+    out
+}
