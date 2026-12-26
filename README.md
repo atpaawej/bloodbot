@@ -1,29 +1,81 @@
 # bloodbot
 
-A lightweight, Hermes-style personal coding agent written in [Blood](https://github.com/anomalyco/blood) with typed effects and zero external dependencies.
+A personal coding agent built in [Blood](https://github.com/anomalyco/blood) with typed effects, a small C11 streaming shim, and an inline scrollback terminal UI.
 
-- **Minimal & fast:** Pure Blood stdlib core, no permission/policy bloat, no messaging gateway bloat.
-- **Inline scrollback TUI:** Claude Code-style normal scrollback (no alternate screen / fullscreen mode), commit-once transcript, dirty-frame-gated active bottom bar, calm spinner on waits, zero animation on typing or menus.
-- **10 built-in providers:** `openrouter`, `openai`, `openai-codex` (ChatGPT/Codex OAuth), `anthropic`, `google`, `deepseek`, `groq`, `xai`, `mistral`, `ollama`.
-- **Slash command system:** `/help`, `/models`, `/model`, `/providers`, `/provider`, `/login`, `/logout`, `/new`, `/session`, `/sessions`, `/skills`, `/skill`, `/memory`, `/status`, `/compact`, `/clear`, `/quit` with instant prefix autocomplete.
-- **Effect-isolated core:** `agent.blood` only depends on `Llm`, `Ui`, `Store`, and `Tools` so a future desktop app can attach cleanly.
-- **Hermes-style skills & memory:** Progressive-disclosure `SKILL.md` library + append-only JSONL session memory with `memory_search`.
-- **Direct tool execution:** `read_file`, `write_file`, `edit_file`, `list_dir`, `search`, `run_shell` (with timeout + output truncation).
+```text
+ ▜▄█▄█▄▛   bloodbot
+  ▀███▀    openai-codex · gpt-6.1-sol · new session
+  ▘ ▀ ▝    ~/project
+```
 
-## Usage
+`bloodbot` stays inside your normal terminal scrollback. One renderer owns the screen for the whole session, diffs rows before writing, and emits 0 bytes when nothing changes.
+
+## What it does
+
+- **Streams directly into scrollback.** Tokens render as they arrive via Blood's native C11 shim (`csrc/term.c` and `csrc/net.c`, linked directly by `blood build` with `dlopen("libcurl.so.4")`). Finished blocks commit once; the active tail, rolling 3-line thought window, tool previews, and editable composer update together inside synchronized frames (`?2026h/?2026l`).
+- **Renders terminal Markdown.** Headings, nested blockquotes, inline-before-wrap links, hanging-indent lists, task lists, code fences, and width-budgeted cell-wrapped tables fit your viewport width.
+- **Keeps you in control of the keyboard.** Queue follow-up prompts while a turn is running. Press `Esc` once to close a picker or interrupt an active stream. Press `Esc` twice on an idle composer to clear your draft. Press `Ctrl+C` twice when idle to exit.
+- **Unifies providers and supports custom endpoints.** `/providers` and `/login` group OpenAI under one row (`ChatGPT / Codex OAuth` or `OpenAI API key`) alongside `xAI · Grok`, `Anthropic`, `OpenRouter`, `Google Gemini`, `DeepSeek`, `Groq`, `Mistral`, and `Ollama`. `+ Add custom provider` walks through Base URL, optional masked API key, live `/models` discovery, and an editable hostname slug, then saves the provider to `<state_dir>/providers.json`.
+- **Connects to HTTP and stdio MCP servers.** `/mcp` opens an inline manager with live statuses, `Reconnect / Restart`, `Disable` / `Enable`, `Authenticate`, `Set bearer token`, `Clear auth`, `View tools`, and `Remove`. Adding an HTTP server with an empty bearer token hits the server first and launches OAuth 2.0 + PKCE automatically on `401 Needs auth`, including RFC 9728 protected-resource discovery and RFC 7591 dynamic client registration. Stateful `Mcp-Session-Id` headers are reused automatically.
+- **Persists sessions globally.** Sessions follow you across directories. `/resume` (or `/sessions`, `bloodbot -r`, `bloodbot -c`) replays the transcript on a clean screen and supports inline rename (`Ctrl+R`), archive/unarchive (`Ctrl+E`), show/hide archived (`Ctrl+S`), and two-press delete (`Ctrl+D`). Generic first turns are auto-titled silently in the background.
+- **Loads Agent Skills and searches memory.** Discovers `SKILL.md` files from `<workspace>/.agents/skills`, `$HOME/.agents/skills`, and `<state_dir>/skills` in priority order and exposes them as `/<skill-name>` commands. Past turns are stored in append-only JSONL and searchable with `/memory <query>`.
+- **Runs direct local tools.** Built-in tools cover `read_file`, `write_file`, `edit_file`, `list_dir`, `search`, and `run_shell` (with timeout and output truncation).
+
+## Quick start
 
 ```bash
-bloodbot                        # interactive inline scrollback TUI
+bloodbot                        # start the inline TUI
 bloodbot "fix the failing test" # one-shot mode
-bloodbot --provider ollama --model qwen2.5-coder:7b
-bloodbot --session my-task
+bloodbot -c                     # continue the latest session
+bloodbot -r [query]             # pick and resume a saved session
+bloodbot --replay-limit 40      # cap replayed transcript messages
+bloodbot --provider ollama --model qwen3:8b
 bloodbot --no-color
 bloodbot --help
 ```
 
-## Architecture
+### Non-interactive subcommands
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the module map, effect boundaries, and extension points (including the planned desktop UI).
+```bash
+bloodbot sessions list
+bloodbot sessions rename <id> "<title>"
+bloodbot sessions archive <id>
+bloodbot sessions unarchive <id>
+bloodbot sessions delete <id>
+
+bloodbot mcp list
+bloodbot mcp add <name> <url>
+bloodbot mcp add <name> -- <command> [args...]
+bloodbot mcp login <name>
+bloodbot mcp enable <name>
+bloodbot mcp disable <name>
+bloodbot mcp remove <name>
+```
+
+## Slash commands
+
+Type `/` to open the two-column autocomplete palette. Installed skills appear alongside the built-in commands:
+
+| Command | Alias | Arguments | Action |
+|---|---|---|---|
+| `/help` | | | Show commands |
+| `/models` | | `[query]` | Pick a model from configured providers |
+| `/providers` | | | Switch providers, sign in, or add a custom provider |
+| `/login` | | `<provider>` | Sign in via API key or ChatGPT / Codex OAuth |
+| `/logout` | | `<provider>` | Remove a saved credential |
+| `/new` | `/clear` | `[title]` | Start a fresh session (saves current) |
+| `/resume` | `/sessions` | `[query]` | Pick, rename, archive, delete, or resume a session |
+| `/fork` | | `[title]` | Branch the current session into a new copy |
+| `/undo` | | | Revert the last turn (non-destructive) |
+| `/redo` | | | Restore the last undone turn |
+| `/rename` | `/title` | `<text>` | Rename the current session |
+| `/delete` | | `<id>` | Delete a saved session |
+| `/mcp` | `/mcps` | | Manage MCP servers |
+| `/skills` | | | List installed skills |
+| `/memory` | | `<query>` | Search past sessions |
+| `/status` | | | Show provider, model, session, and workspace |
+| `/compact` | | `[focus]` | Summarize history into a checkpoint |
+| `/quit` | `/exit` | | Exit `bloodbot` |
 
 ## Configuration
 
@@ -38,19 +90,29 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the module map, effect boundaries, an
 | `BLOODBOT_MAX_STEPS` | — | `20` |
 | `BLOODBOT_SHELL_TIMEOUT_MS` | — | `60000` |
 | `BLOODBOT_MAX_OUTPUT_BYTES` | — | `32768` |
+| `BLOODBOT_MCP_PORT` | — | `1455` |
+| `BLOODBOT_MCP_CLIENT_ID` | — | dynamic registration |
+| `BLOODBOT_NO_BROWSER` | — | `""` (`1` disables auto-opening browser) |
 
-Credentials saved via `auth.blood` live at `<state_dir>/auth.json` with mode `0600`.
+Saved credentials live at `<state_dir>/auth.json` with mode `0600`. Custom providers live at `<state_dir>/providers.json`.
 
-## Development
+## Architecture
 
-Requires the Blood toolchain (`blood 0.0.19+`). Native binaries and host-effect tests require Clang 16+.
+`agent.blood` depends only on the `Llm`, `Ui`, `Store`, and `Tools` effects, keeping the core loop separate from the terminal UI. See [ARCHITECTURE.md](ARCHITECTURE.md) for the module map and `ADR-001` (single-owner inline TUI).
+
+## Build and verify
+
+Requires Blood `0.0.19+`, Clang `16+` (for native builds and host-effect tests), and `python3` (for the end-to-end verification harness).
 
 ```bash
 blood check
-blood test --engine vm   # pure logic tests (no clang required)
-blood test               # full test suite (requires clang)
-blood build bloodbot.main -o ./bloodbot
+blood test --engine vm            # pure unit tests (no Clang needed)
+blood test                        # full native test suite
+blood build bloodbot.main -o build/bloodbot
+bash tools/ci/verify.sh           # check, tests, build, and 13 CLI/PTY E2E scenarios
 ```
+
+Current verified baseline is recorded in [VERIFYING.md](VERIFYING.md): 202/202 native tests, 2/2 harness self-tests, and 13/13 CLI/PTY scenarios passing.
 
 ## License
 
