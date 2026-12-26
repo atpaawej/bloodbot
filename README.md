@@ -1,31 +1,31 @@
-# bloodbot
+<div align="center">
+<pre>
+ ▜▄█▄█▄▛
+  ▀███▀
+  ▘ ▀ ▝
+</pre>
+<h1>bloodbot</h1>
+<p>A lightweight personal agent in <a href="https://github.com/anomalyco/blood">Blood</a>, built like Hermes Agent and OpenClaw without the runtime weight.</p>
+</div>
 
-A personal coding agent built in [Blood](https://github.com/anomalyco/blood) with typed effects, a small C11 streaming shim, and an inline scrollback terminal UI.
+`bloodbot` runs in your normal terminal scrollback with typed effects, a small C11 streaming shim, and direct access to your skills, memory, files, shell, and MCP servers. One renderer owns the screen for the whole session, diffs rows before writing, and emits 0 bytes when nothing changes.
 
-```text
- ▜▄█▄█▄▛   bloodbot
-  ▀███▀    openai-codex · gpt-6.1-sol · new session
-  ▘ ▀ ▝    ~/project
-```
+## Why bloodbot
 
-`bloodbot` stays inside your normal terminal scrollback. One renderer owns the screen for the whole session, diffs rows before writing, and emits 0 bytes when nothing changes.
-
-## What it does
-
-- **Streams directly into scrollback.** Tokens render as they arrive via Blood's native C11 shim (`csrc/term.c` and `csrc/net.c`, linked directly by `blood build` with `dlopen("libcurl.so.4")`). Finished blocks commit once; the active tail, rolling 3-line thought window, tool previews, and editable composer update together inside synchronized frames (`?2026h/?2026l`).
-- **Renders terminal Markdown.** Headings, nested blockquotes, inline-before-wrap links, hanging-indent lists, task lists, code fences, and width-budgeted cell-wrapped tables fit your viewport width.
-- **Keeps you in control of the keyboard.** Queue follow-up prompts while a turn is running. Press `Esc` once to close a picker or interrupt an active stream. Press `Esc` twice on an idle composer to clear your draft. Press `Ctrl+C` twice when idle to exit.
-- **Unifies providers and supports custom endpoints.** `/providers` and `/login` group OpenAI under one row (`ChatGPT / Codex OAuth` or `OpenAI API key`) alongside `xAI · Grok`, `Anthropic`, `OpenRouter`, `Google Gemini`, `DeepSeek`, `Groq`, `Mistral`, and `Ollama`. `+ Add custom provider` walks through Base URL, optional masked API key, live `/models` discovery, and an editable hostname slug, then saves the provider to `<state_dir>/providers.json`.
-- **Connects to HTTP and stdio MCP servers.** `/mcp` opens an inline manager with live statuses, `Reconnect / Restart`, `Disable` / `Enable`, `Authenticate`, `Set bearer token`, `Clear auth`, `View tools`, and `Remove`. Adding an HTTP server with an empty bearer token hits the server first and launches OAuth 2.0 + PKCE automatically on `401 Needs auth`, including RFC 9728 protected-resource discovery and RFC 7591 dynamic client registration. Stateful `Mcp-Session-Id` headers are reused automatically.
-- **Persists sessions globally.** Sessions follow you across directories. `/resume` (or `/sessions`, `bloodbot -r`, `bloodbot -c`) replays the transcript on a clean screen and supports inline rename (`Ctrl+R`), archive/unarchive (`Ctrl+E`), show/hide archived (`Ctrl+S`), and two-press delete (`Ctrl+D`). Generic first turns are auto-titled silently in the background.
-- **Loads Agent Skills and searches memory.** Discovers `SKILL.md` files from `<workspace>/.agents/skills`, `$HOME/.agents/skills`, and `<state_dir>/skills` in priority order and exposes them as `/<skill-name>` commands. Past turns are stored in append-only JSONL and searchable with `/memory <query>`.
-- **Runs direct local tools.** Built-in tools cover `read_file`, `write_file`, `edit_file`, `list_dir`, `search`, and `run_shell` (with timeout and output truncation).
+- **Built for personal work across directories.** Sessions are global rather than tied to a repo. Resume any past conversation from anywhere, search your history with `/memory <query>`, and let skills follow you through `$HOME/.agents/skills`.
+- **Small native binary.** Core logic is written in Blood (`0.0.19+`). HTTP streaming and terminal multiplexing live in a small C11 shim (`csrc/term.c` and `csrc/net.c`) compiled straight into the binary via `blood build` using `dlopen("libcurl.so.4")`.
+- **Inline scrollback TUI.** Keeps your terminal history intact. Finished output commits once while the live tail, rolling 3-line thought window, tool previews, and editable composer update inside synchronized frames (`?2026h/?2026l`).
+- **Real Markdown in the terminal.** Headings, nested blockquotes, inline-before-wrap links, hanging-indent lists, task lists, code fences, and width-budgeted cell-wrapped tables fit your viewport.
+- **Fast keyboard ergonomics.** Queue follow-up prompts while a turn is running. Press `Esc` once to close a picker or interrupt an active stream. Press `Esc` twice on an idle composer to clear your draft. Press `Ctrl+C` twice when idle to exit.
+- **One place for providers and custom endpoints.** `/providers` and `/login` group OpenAI under one row (`ChatGPT / Codex OAuth` or `OpenAI API key`) alongside `xAI · Grok`, `Anthropic`, `OpenRouter`, `Google Gemini`, `DeepSeek`, `Groq`, `Mistral`, and `Ollama`. `+ Add custom provider` walks through Base URL, optional masked API key, live `/models` discovery, and an editable hostname slug, then saves to `<state_dir>/providers.json`.
+- **HTTP and stdio MCP with OAuth out of the box.** `/mcp` opens an inline manager with live statuses, `Reconnect / Restart`, `Disable` / `Enable`, `Authenticate`, `Set bearer token`, `Clear auth`, `View tools`, and `Remove`. Adding an HTTP server with an empty bearer token probes the endpoint and triggers OAuth 2.0 + PKCE automatically on `401 Needs auth`, with RFC 9728 protected-resource discovery, RFC 7591 dynamic client registration, and stateful `Mcp-Session-Id` reuse.
+- **Progressive-disclosure skills & local tools.** Discovers `SKILL.md` files from `<workspace>/.agents/skills`, `$HOME/.agents/skills`, and `<state_dir>/skills` in priority order and exposes them as `/<skill-name>` commands. Built-in tools cover `read_file`, `write_file`, `edit_file`, `list_dir`, `search`, and `run_shell` (with timeout and output truncation).
 
 ## Quick start
 
 ```bash
 bloodbot                        # start the inline TUI
-bloodbot "fix the failing test" # one-shot mode
+bloodbot "summarize my notes"   # one-shot mode
 bloodbot -c                     # continue the latest session
 bloodbot -r [query]             # pick and resume a saved session
 bloodbot --replay-limit 40      # cap replayed transcript messages
@@ -54,7 +54,7 @@ bloodbot mcp remove <name>
 
 ## Slash commands
 
-Type `/` to open the two-column autocomplete palette. Installed skills appear alongside the built-in commands:
+Type `/` to open the two-column autocomplete palette. Installed skills appear right alongside the built-in commands:
 
 | Command | Alias | Arguments | Action |
 |---|---|---|---|
