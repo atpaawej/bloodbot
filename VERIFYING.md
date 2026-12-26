@@ -89,3 +89,36 @@ PASS: slash_menu
 ```
 
 The slash_menu pass exercises live opening without Enter, filtering, Down selection, Tab completion, Esc dismissal, Ctrl-C clearing, quit, original terminal attribute restoration, and no alternate screen. Existing six scenarios also passed. Earlier runs exposed and corrected TTY detection and a trailing-space assertion. Linux TTY detection uses `/proc` to inspect the parent stdin; other operating systems remain unverified.
+
+## Partial Picker / Prompt foundation (2026-12-26)
+
+Added the pure PromptSpec/PickerItem renderer, filtering, masking, cursor helpers,
+composer compatibility wrapper and command metadata adapter. This is incomplete:
+main.blood still uses the existing composer loop and numbered login wizard;
+unified interactive pickers and the revised login PTY scenario are unverified
+because they have not been implemented.
+
+Latest `bash tools/ci/verify.sh`: exit 0; check passed, 74/74 native tests
+(6 executed, 68 cached), 2/2 harness self-tests, binary build, 7/7 existing
+CLI/PTY scenarios passed using temporary workspace/state and local HTTP stand-in.
+An earlier run observed 6/7 with a slash-menu cursor assertion failure; the
+subsequent full run passed. Existing login proof covers the old wizard only.
+
+### Unified Picker / Prompt wiring — 2026-12-26
+
+Applied the verify skill to the built CLI and inline PTY surface, using temporary
+workspace/state directories and the local HTTP stand-in only.
+
+- `bash tools/ci/verify.sh`: exit 0; check passed, 74/74 tests passed
+  (5 executed, 69 cached), harness self-tests 2/2, real binary E2E 7/7.
+- Login PTY proof: provider filtering, custom URL, masked key dots with cursor
+  immediately after them, live models, saved auth mode 0600, authenticated model
+  discovery and chat request, no plaintext key in captured interaction output,
+  no alternate screen, and exact terminal settings restoration passed.
+- `python3 tools/ci/stress_100_e2e.py --binary build/bloodbot --turns 100`:
+  exit 0; 100/100 turns, 240/240 JSONL records with exact ordering and unique
+  final markers. Latency min/median/p95/max: 20.123/21.996/39.340/56.605 ms.
+  RSS at turns 1/25/50/75/100: 2716/2756/2792/2832/2880 kB (+164 kB).
+  JSONL integrity, no alternate screen, and terminal restoration all passed.
+- External paid providers and OAuth exchange were not exercised; OAuth remains
+  an instruction/authorize-URL flow. No affected local surface remains blocked.

@@ -139,12 +139,15 @@ fn cli_terminal(script: str) -> str needs { std.sys.Process } fails { std.sys.Io
     if result.status == std.sys.Exit.Code(0) { result.stdout.trim() } else { "" }
 }
 
-fn cli_compose(caps: TermCaps, mut pending: std.Vec<u8>, mut eof: bool) -> Option<str>
+pub enum PromptOutcome { Submit(str), Pick(str), Cancel, Eof }
+
+fn cli_prompt(title: str, initial: str, mask: bool, live_commands: bool, items: std.Vec<PickerItem>, empty_hint: str, caps: TermCaps, mut pending: std.Vec<u8>, mut eof: bool) -> PromptOutcome
     needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
     let saved = cli_terminal("test -t 0 </proc/$$PPID/fd/0 && stty -g </dev/tty 2>/dev/null")?
     if saved.is_empty() {
+        if !title.is_empty() { cli_print("${title}\n")? }
         cli_print(if caps.unicode { "❯ " } else { "> " })?
-        return cli_read_line(mut pending, mut eof)?
+        return match cli_read_line(mut pending, mut eof)? { .Some(line) => .Submit(line), .None => .Eof }
     }
     defer {
         try { let _ = cli_terminal("stty '${saved}' </dev/tty 2>/dev/null")? }
@@ -152,6 +155,8 @@ fn cli_compose(caps: TermCaps, mut pending: std.Vec<u8>, mut eof: bool) -> Optio
     }
     let _ = cli_terminal("stty -icanon -echo -isig min 1 time 0 </dev/tty")?
     let input: std.Vec<u8> = []
+    let j: u64 = 0
+    while j < initial.len() { input.push(initial.byte(j)); j = j + 1 }
     let selected: u64 = 0
     let dismissed = false
     let escape: u64 = 0
@@ -166,18 +171,18 @@ fn cli_compose(caps: TermCaps, mut pending: std.Vec<u8>, mut eof: bool) -> Optio
     }
     while true {
         let text = try { std.text.from_utf8(input)? } catch { std.Malformed { .. } => "" }
-        let items = complete_slash_commands(text)
-        let open = !dismissed && text.starts_with("/") && !text.contains(" ") && !items.is_empty()
-        if selected >= items.len() { selected = 0 }
-        let rendered = render_composer(text,
-            SlashMenuState { open: open, selected: selected, dismissed: dismissed, items: items.clone() }, caps)
+        let choices = if live_commands { command_picker_items(text) } else { filter_picker_items(items, text) }
+        let open = !dismissed && !choices.is_empty() && (!live_commands || (text.starts_with("/") && !text.contains(" ")))
+        if selected >= choices.len() { selected = 0 }
+        let displayed = prompt_displayed(text, mask, caps)
+        let rendered = render_prompt(PromptSpec { title: title.clone(), input: text.clone(), mask, items: if open { choices.clone() } else { [] }, selected, empty_hint: empty_hint.clone() }, caps)
         if rendered != gate.last_active {
             if parked_up > 0 { cli_print("\x1b[${parked_up}B")?; parked_up = 0 }
             cli_print(next_active_frame(mut gate, rendered))?
-            let cursor_seq = render_composer_cursor(gate.active_lines, text, caps)
+            let cursor_seq = render_prompt_cursor(gate.active_lines, !title.is_empty(), displayed, caps)
             if !cursor_seq.is_empty() {
                 cli_print(cursor_seq)?
-                parked_up = composer_cursor_up(gate.active_lines)
+                parked_up = prompt_cursor_up(gate.active_lines, !title.is_empty())
             }
         }
         if pending.is_empty() {
@@ -185,11 +190,12 @@ fn cli_compose(caps: TermCaps, mut pending: std.Vec<u8>, mut eof: bool) -> Optio
             let size = std.sys.Stdio.read_in(mut bytes)?
             if size == 0 {
                 if escape == 1 {
+                    if !live_commands { return .Cancel }
                     dismissed = true; escape = 0
                     let _ = cli_terminal("stty min 1 time 0 </dev/tty")?
                     continue
                 }
-                return .None
+                return .Eof
             }
             for byte in bytes.view_of() { pending.push(byte) }
         }
@@ -198,8 +204,8 @@ fn cli_compose(caps: TermCaps, mut pending: std.Vec<u8>, mut eof: bool) -> Optio
         if escape == 1 { let _ = cli_terminal("stty min 1 time 0 </dev/tty")? }
         if escape == 1 && byte == 91 { escape = 2; continue }
         if escape == 2 {
-            if open && byte == 65 { selected = (selected + items.len() - 1) % items.len() }
-            if open && byte == 66 { selected = (selected + 1) % items.len() }
+            if open && byte == 65 { selected = (selected + choices.len() - 1) % choices.len() }
+            if open && byte == 66 { selected = (selected + 1) % choices.len() }
             escape = 0
             continue
         }
@@ -210,24 +216,24 @@ fn cli_compose(caps: TermCaps, mut pending: std.Vec<u8>, mut eof: bool) -> Optio
             continue
         }
         if byte == 3 {
-            if input.is_empty() { return .None }
+            if input.is_empty() { return if live_commands { .Eof } else { .Cancel } }
             input.clear(); dismissed = false; selected = 0; continue
         }
-        if byte == 4 && input.is_empty() { return .None }
+        if byte == 4 && input.is_empty() { return .Eof }
         if byte == 10 || byte == 13 {
             if open {
-                if parse_slash_input(text) is .Unknown(_) { return .Some(items[selected].name.clone()) }
+                if !live_commands { return .Pick(choices[selected].value.clone()) }
+                if parse_slash_input(text) is .Unknown(_) { return .Submit(choices[selected].value.clone()) }
             }
-            return .Some(text)
+            return .Submit(text)
         }
         if open && (byte == 16 || byte == 14) {
-            selected = if byte == 16 { (selected + items.len() - 1) % items.len() } else { (selected + 1) % items.len() }
+            selected = if byte == 16 { (selected + choices.len() - 1) % choices.len() } else { (selected + 1) % choices.len() }
             continue
         }
         if open && byte == 9 {
-            let command = items[selected]
-            let completed = command.name.clone()
-            if !command.args_hint.is_empty() { completed.push(" ") }
+            let completed = choices[selected].value.clone()
+            if live_commands { for command in builtin_commands() { if command.name == completed && !command.args_hint.is_empty() { completed.push(" ") } } }
             input.clear()
             let j: u64 = 0
             while j < completed.len() { input.push(completed.byte(j)); j = j + 1 }
@@ -245,7 +251,15 @@ fn cli_compose(caps: TermCaps, mut pending: std.Vec<u8>, mut eof: bool) -> Optio
             input.push(byte); dismissed = false; selected = 0
         }
     }
-    .None
+    .Eof
+}
+
+fn cli_compose(caps: TermCaps, mut pending: std.Vec<u8>, mut eof: bool) -> Option<str>
+    needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    match cli_prompt("", "", false, true, [], "", caps, mut pending, mut eof)? {
+        .Submit(text) | .Pick(text) => .Some(text),
+        _ => .None,
+    }
 }
 
 fn cli_session_valid(id: str) -> bool {
@@ -457,64 +471,46 @@ fn cli_fetch_models(cfg: Config) -> (std.Vec<str>, bool) needs { std.sys.Process
 fn cli_login_wizard(cfg: Config, arg: str, mut pending: std.Vec<u8>, mut eof: bool) -> Config
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process }
     fails { BotError, std.sys.IoError, std.Malformed } {
+    let caps = detect_term_caps(false, std.sys.Env.var("TERM") ?? "", 120)
+    let provider_items: std.Vec<PickerItem> = []
+    for p in builtin_providers() { provider_items.push(PickerItem { value: p.id.clone(), label: p.id.clone(), detail: p.name.clone() }) }
+    provider_items.push(PickerItem { value: "custom", label: "custom", detail: "OpenAI-compatible endpoint" })
     let id = arg.clone()
     if id.is_empty() {
-        let n: u64 = 1
-        for p in builtin_providers() { cli_print("$n. ${p.id}\n")?; n = n + 1 }
-        cli_print("11. custom (OpenAI-compatible endpoint)\nProvider: ")?
-        id = cli_read_line(mut pending, mut eof)? ?? ""
+        id = match cli_prompt("Login · Choose provider", "", false, false, provider_items, "No matching providers", caps, mut pending, mut eof)? {
+            .Submit(v) | .Pick(v) => v, _ => return cfg.clone(),
+        }
     }
-    if id.is_empty() || id == "q" || id == "cancel" { cli_print("Login cancelled.\n")?; return cfg.clone() }
-    let n: u64 = 1
-    for p in builtin_providers() { if id == "$n" { id = p.id.clone() }; n = n + 1 }
-    if id == "11" { id = "custom" }
     if id == "openai-codex" { cli_print(cli_login(id, cfg.state_dir)?)?; return cfg.clone() }
     let next = cfg.clone()
     let needs_key = true
     if id == "custom" {
-        cli_print("Base URL: ")?
-        next.base_url = cli_read_line(mut pending, mut eof)? ?? ""
+        next.base_url = match cli_prompt("Login · custom · Base URL", "", false, false, [], "", caps, mut pending, mut eof)? {
+            .Submit(v) => v, _ => return cfg.clone(),
+        }
         if next.base_url.is_empty() { return cfg.clone() }
     } else {
         let .Some(p) = find_provider(id) else { fail bot_err("Unknown provider: $id") }
-        id = p.id.clone()
         next.base_url = p.base_url.clone()
         next.model = p.default_model.clone()
         needs_key = p.auth_kind == .ApiKey
     }
     next.api_key = ""
     if needs_key {
-        let cmd = std.sys.command("sh")
-        for a in ["-c", "stty -echo </dev/tty 2>/dev/null"] { std.sys.arg(mut cmd, a) }
-        let hidden = try { std.sys.Process.run_status(cmd)?.status == std.sys.Exit.Code(0) } catch { std.sys.IoError { .. } => false }
-        defer {
-            if hidden {
-                let restore = std.sys.command("sh")
-                for a in ["-c", "stty echo </dev/tty 2>/dev/null"] { std.sys.arg(mut restore, a) }
-                try { let _ = std.sys.Process.run_status(restore)? } catch { std.sys.IoError { .. } => {} }
-            }
+        next.api_key = match cli_prompt("Login · $id · API key", "", true, false, [], "", caps, mut pending, mut eof)? {
+            .Submit(v) => v, _ => return cfg.clone(),
         }
-        cli_print("API key: ")?
-        next.api_key = cli_read_line(mut pending, mut eof)? ?? ""
-        cli_print("\n")?
         set_api_key_credential(next.state_dir, id, next.api_key)?
     }
     let (ids, live) = cli_fetch_models(next)
     let source = if live { "live" } else { "catalog fallback" }
-    cli_print("Models ($source) — source: $source\n")?
-    let index: u64 = 0
-    for model in ids {
-        index = index + 1
-        if index <= 25 { cli_print("$index. $model\n")? }
+    let models: std.Vec<PickerItem> = []
+    for model in ids { models.push(PickerItem { value: model.clone(), label: model.clone(), detail: "" }) }
+    let selection = match cli_prompt("Login · $id · Choose model ($source)", "", false, false, models, "Type a model id and press Enter", caps, mut pending, mut eof)? {
+        .Submit(v) | .Pick(v) => v, _ => return cfg.clone(),
     }
-    cli_print("Model (number, any model id, or Enter for default): ")?
-    let selection = cli_read_line(mut pending, mut eof)? ?? ""
-    if selection.is_empty() { if !ids.is_empty() { next.model = ids[0].clone() } }
-    else {
-        next.model = selection.clone()
-        let i: u64 = 0
-        for model in ids { i = i + 1; if selection == "$i" { next.model = model.clone() } }
-    }
+    if !selection.is_empty() { next.model = selection }
+    else if !ids.is_empty() { next.model = ids[0].clone() }
     cli_print("Connected: $id / ${next.model} (${mask_secret(next.api_key)})\n")?
     next
 }

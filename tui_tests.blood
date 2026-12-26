@@ -219,3 +219,15 @@ test "composer cursor parks on the prompt line after input" {
     assert composer_cursor_up(lines) == 1
     assert render_composer_cursor(lines, "/mo", caps) == "\r\x1b[1A\x1b[6G"
 }
+
+test "prompt masking filtering title and cursor" {
+    let caps = TermCaps { color: false, unicode: true, width: 80 }
+    let items: std.Vec<PickerItem> = [PickerItem { value: "openai", label: "OpenAI", detail: "API key" }]
+    assert filter_picker_items(items, "OPEN").len() == 1
+    let rendered = render_prompt(PromptSpec { title: "Login", input: "secret", mask: true, items: [], selected: 0, empty_hint: "" }, caps)
+    assert rendered.contains("❯ ••••••")
+    assert !rendered.contains("secret")
+    assert !rendered.contains("\x1b[?1049")
+    assert prompt_cursor_up(count_lines(rendered), true) == 1
+    assert render_prompt_cursor(count_lines(rendered), true, "••••••", caps).contains("[1A")
+}

@@ -100,3 +100,9 @@ pub fn format_slash_help() -> str {
     }
     out
 }
+
+pub fn command_picker_items(prefix: str) -> std.Vec<PickerItem> {
+    let items: std.Vec<PickerItem> = []
+    for cmd in complete_slash_commands(prefix) { items.push(PickerItem { value: cmd.name.clone(), label: cmd.name.clone(), detail: cmd.summary.clone() }) }
+    items
+}

@@ -181,7 +181,34 @@ pub fn next_active_frame(mut gate: TuiFrameGate, rendered: str) -> str {
 
 pub struct SlashMenuState { open: bool, selected: u64, dismissed: bool, items: std.Vec<CommandSpec> }
 
+@derive(std.Eq)
+pub struct PickerItem { value: str, label: str, detail: str }
+
+pub struct PromptSpec { title: str, input: str, mask: bool, items: std.Vec<PickerItem>, selected: u64, empty_hint: str }
+
+pub fn prompt_displayed(input: str, mask: bool, caps: TermCaps) -> str {
+    if !mask { return input.clone() }
+    let out = ""
+    for _ in input.chars() { out.push(if caps.unicode { "•" } else { "*" }) }
+    out
+}
+
+pub fn filter_picker_items(items: std.Vec<PickerItem>, query: str) -> std.Vec<PickerItem> {
+    let out: std.Vec<PickerItem> = []
+    for item in items {
+        if item.value.lower().contains(query.lower()) || item.label.lower().contains(query.lower()) || item.detail.lower().contains(query.lower()) { out.push(item.clone()) }
+    }
+    out
+}
+
 pub fn render_composer(input: str, menu: SlashMenuState, caps: TermCaps) -> str {
+    let items: std.Vec<PickerItem> = []
+    if menu.open { for item in menu.items { items.push(PickerItem { value: item.name.clone(), label: item.name.clone(), detail: item.summary.clone() }) } }
+    render_prompt(PromptSpec { title: "", input: input.clone(), mask: false, items, selected: menu.selected, empty_hint: "" }, caps)
+}
+
+pub fn render_prompt(spec: PromptSpec, caps: TermCaps) -> str {
+    let input = prompt_displayed(spec.input, spec.mask, caps)
     let rule = ""
     let n: u64 = 0
     while n + 1 < caps.width && n < 160 {
@@ -190,25 +217,27 @@ pub fn render_composer(input: str, menu: SlashMenuState, caps: TermCaps) -> str 
     }
     let prompt = if caps.unicode { "❯" } else { ">" }
     let line = tui_row("${prompt} ${input}", caps)
-    let out = "${tui_muted(rule.clone(), caps)}\n${line}\n${tui_muted(rule, caps)}"
-    if menu.open {
+    let heading = if spec.title.is_empty() { "" } else { "${tui_muted(tui_row(spec.title, caps), caps)}\n" }
+    let out = "${heading}${tui_muted(rule.clone(), caps)}\n${line}\n${tui_muted(rule, caps)}"
+    if !spec.items.is_empty() {
         let width: u64 = 0
-        for item in menu.items { if item.name.len() > width { width = item.name.len() } }
-        let start = if menu.selected >= 8 { menu.selected - 7 } else { 0 }
+        for item in spec.items { if item.label.len() > width { width = item.label.len() } }
+        let start = if spec.selected >= 8 { spec.selected - 7 } else { 0 }
         let i = start
-        while i < menu.items.len() && i < start + 8 {
-            let item = menu.items[i]
-            let label = item.name.clone()
+        while i < spec.items.len() && i < start + 8 {
+            let item = spec.items[i]
+            let label = item.label.clone()
             while label.len() < width + 2 { label.push(" ") }
-            let mark = if i == menu.selected { "›" } else { " " }
-            let row = tui_row("${mark} ${label}${item.summary}", caps)
+            let mark = if i == spec.selected { "›" } else { " " }
+            let row = tui_row("${mark} ${label}${item.detail}", caps)
             out.push("\n")
-            if i == menu.selected && caps.color { out.push("\x1b[1;36m${row}\x1b[0m") }
+            if i == spec.selected && caps.color { out.push("\x1b[1;36m${row}\x1b[0m") }
             else { out.push(tui_muted(row, caps)) }
             i = i + 1
         }
-        if menu.items.len() > i { out.push("\n↓ ${menu.items.len() - i} more") }
+        if spec.items.len() > i { out.push("\n↓ ${spec.items.len() - i} more") }
     }
+    if spec.items.is_empty() && !spec.empty_hint.is_empty() { out.push("\n${tui_muted(tui_row(spec.empty_hint, caps), caps)}") }
     out
 }
 
@@ -227,4 +256,14 @@ pub fn render_composer_cursor(active_lines: u64, input: str, caps: TermCaps) -> 
     for _ in shown.chars() { col = col + 1 }
     if col > caps.width && caps.width > 0 { col = caps.width }
     "\r\x1b[${up}A\x1b[${col}G"
+}
+
+pub fn prompt_cursor_up(active_lines: u64, has_title: bool) -> u64 {
+    let before: u64 = if has_title { 3 } else { 2 }
+    if active_lines > before { active_lines - before } else { 0 }
+}
+
+pub fn render_prompt_cursor(active_lines: u64, has_title: bool, displayed: str, caps: TermCaps) -> str {
+    let adjusted = if has_title && active_lines > 0 { active_lines - 1 } else { active_lines }
+    render_composer_cursor(adjusted, displayed, caps)
 }

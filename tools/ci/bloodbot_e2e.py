@@ -163,15 +163,28 @@ def scenario(binary, kind):
                     assert not screen.saw_alt_screen
                     return
                 if kind=='login_wizard':
-                    for command, expected in [('/login','11. custom'),('11','Base URL:'),(url,'API key:'),('wiz-secret-999','server-dynamic-model-1'),('1','Connected:'),('hello wizard','E2E_FINAL_REPLY')]:
-                        raw.clear(); os.write(master,(command+'\n').encode()); expect(expected)
+                    for command, expected in [('/login','openrouter'),('custom','Base URL'),(url,'API key'),('wiz-secret-999','server-dynamic-model-1'),('','Connected:'),('hello wizard','E2E_FINAL_REPLY')]:
+                        raw.clear()
+                        if command=='wiz-secret-999':
+                            os.write(master,command.encode())
+                            expect('•'*len(command))
+                            assert 'wiz-secret-999' not in raw.decode(errors='replace')
+                            rows=[i for i,r in enumerate(screen.lines) if ''.join(r).startswith('❯ ')]
+                            assert rows and screen.row==rows[-1] and screen.col==2+len(command), screen.text()
+                            os.write(master,b'\n')
+                        else: os.write(master,(command+'\n').encode())
+                        expect(expected)
+                        assert 'wiz-secret-999' not in raw.decode(errors='replace')
+                        assert '1. OpenRouter' not in raw.decode(errors='replace')
                         if command=='wiz-secret-999':
                             expect('(live)'); assert 'wiz-secret-999' not in raw.decode(errors='replace')
+                    assert '1. OpenRouter' not in raw.decode(errors='replace')
                     assert stat.S_IMODE((state/'auth.json').stat().st_mode)==0o600
                     assert 'wiz-secret-999' in (state/'auth.json').read_text()
                     assert any(path=='/v1/models' and body['authorization']=='Bearer wiz-secret-999' for path,body in requests)
                     assert any(path=='/v1/chat/completions' and body['authorization']=='Bearer wiz-secret-999' and body['model']=='server-dynamic-model-1' for path,body in requests)
                     os.write(master,b'/quit\n'); expect('Goodbye.'); assert child.wait(timeout=5)==0
+                    assert termios.tcgetattr(slave)==original_attrs
                     assert not screen.saw_alt_screen
                     return
                 # Prompt against the isolated endpoint before switching to curated Ollama.
