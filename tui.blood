@@ -135,7 +135,23 @@ pub fn format_tool_result(name: str, ok: bool, raw: str) -> str {
     clamp_cols(tui_inline(raw.trim()), 100)
 }
 
-pub fn format_tool_summary(name: str, args_json: str) -> str {
+priv fn tool_display_name(name: str) -> str {
+    match name {
+        "bash" => "Bash",
+        "read" => "Read",
+        "write" => "Write",
+        "edit" => "Edit",
+        "ls" => "List",
+        "search" => "Search",
+        "skill_list" => "Skills",
+        "skill_load" => "Skill",
+        "skill_save" => "SaveSkill",
+        "memory_search" => "Memory",
+        _ => name.clone(),
+    }
+}
+
+priv fn format_tool_arg(name: str, args_json: str, max_cols: u64, unicode: bool) -> str {
     let preview = try {
         let args = std.json.decode<TuiSummaryArgs>(args_json)?
         let key = if find_tool_spec(name) is .Some(spec) { spec.summary_key } else { "" }
@@ -147,8 +163,20 @@ pub fn format_tool_summary(name: str, args_json: str) -> str {
             _ => "",
         }
     } catch { std.json.Bad { .. } => "" }
-    let detail = if preview.is_empty() { args_json.clone() } else { preview }
-    "${name} ${clamp_cols(tui_inline(detail), 120)}"
+    let detail = tui_inline(if preview.is_empty() { args_json.clone() } else { preview })
+    if detail.is_empty() || max_cols == 0 { return "" }
+    if visible_width(detail) <= max_cols { return detail }
+    let ellipsis = if unicode { "…" } else { "..." }
+    let ell_w = visible_width(ellipsis)
+    if max_cols <= ell_w { return ellipsis }
+    let clipped = clamp_cols(detail, max_cols - ell_w).trim()
+    "${clipped}${ellipsis}"
+}
+
+pub fn format_tool_summary(name: str, args_json: str) -> str {
+    let arg = format_tool_arg(name, args_json, 72, true)
+    let label = tool_display_name(name)
+    if arg.is_empty() { label } else { "${label}(${arg})" }
 }
 
 pub fn activity_verb(step: u64) -> str {
@@ -267,19 +295,29 @@ pub fn render_event_commit(ev: Event, caps: TermCaps) -> str {
         Event.Token(text) => text.clone(),
         Event.ToolStart(name, summary) => {
             let mark = if caps.unicode { "●" } else { "*" }
+            let label = tool_display_name(name)
+            // Reserve: "  ● " (4) + label + "()" (2) + right margin (2)
+            let overhead = 8 + visible_width(label)
+            let budget = if caps.width > overhead { caps.width - overhead } else { 0 }
+            let arg = format_tool_arg(name, summary, budget, caps.unicode)
+            if !caps.color {
+                let text = if arg.is_empty() { "  ${mark} ${label}" } else { "  ${mark} ${label}(${arg})" }
+                return "${tui_row(text, caps)}\n"
+            }
             let styled_mark = tui_style("\x1b[39m", mark, caps)
-            let line = tui_row("  ${mark} ${format_tool_summary(name, summary)}", caps)
-            let out = if line.starts_with("  ${mark}") {
-                "  ${styled_mark}${line[2 + mark.len()..line.len()]}"
-            } else { line }
-            "${out}\n"
+            let styled_label = "\x1b[1m${label}\x1b[22m"
+            let styled_arg = if arg.is_empty() { "" } else { tui_muted("(${arg})", caps) }
+            "  ${styled_mark} ${styled_label}${styled_arg}\n"
         },
         Event.ToolDone(name, ok, summary) => {
             let mark = if caps.unicode { "⎿" } else { "`-" }
-            let result = if ok { "ok" } else { "err" }
-            let summary = format_tool_result(name, ok, summary)
-            let line = tui_row("  ${mark} ${result} ${name}: ${summary}", caps)
-            "${tui_style(if ok { blood_theme().ok } else { blood_theme().primary }, line, caps)}\n"
+            let text = format_tool_result(name, ok, summary)
+            let color = if ok { blood_theme().ok } else { blood_theme().primary }
+            let line = tui_row("  ${mark}  ${text}", caps)
+            if !caps.color { return "${line}\n" }
+            let prefix = "  ${mark}  "
+            let body = if line.starts_with(prefix) { line[prefix.len()..line.len()].clone() } else { text }
+            "  ${tui_muted(mark, caps)}  ${tui_style(color, body, caps)}\n"
         },
         Event.Done(text) => {
             if text.is_empty() { "\n" } else { "\n\n${text}\n" }

@@ -164,7 +164,7 @@ pub fn cli_compose(caps: TermCaps, mut pending: std.Vec<u8>, mut eof: bool) -> O
 
 
 pub fn cli_is_tty() -> bool needs { std.sys.Process } fails { std.sys.IoError } {
-    cli_terminal("test -t 0 </proc/$$PPID/fd/0 && test -t 1 </proc/$$PPID/fd/1 && echo 1")? == "1"
+    cli_terminal("test -t 0 </proc/$$PPID/fd/0 && test -t 0 </proc/$$PPID/fd/1 && echo 1")? == "1"
 }
 
 pub fn cli_term_size() -> TermSize needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {

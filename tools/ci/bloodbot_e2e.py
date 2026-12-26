@@ -181,16 +181,30 @@ def scenario(binary, kind):
                     class SlowStreamHandler(http.server.BaseHTTPRequestHandler):
                         def log_message(self, *args): pass
                         def do_POST(self):
-                            _ = self.rfile.read(int(self.headers['Content-Length']))
+                            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                             self.send_response(200)
                             self.send_header('Content-Type', 'text/event-stream')
                             self.send_header('Transfer-Encoding', 'chunked')
                             self.end_headers()
-                            chunks = [
-                                ('data: ' + json.dumps({'choices': [{'delta': {'reasoning_content': 'checking layout'}, 'finish_reason': None}]}) + '\n\n', 0.25),
-                                ('data: ' + json.dumps({'choices': [{'delta': {'content': 'Hello **bold** — it’s `code` 🚀\n```txt\ninside\n```\n| Key | Val |\n|---|---|\n| OS | Linux |'}, 'finish_reason': 'stop'}]}) + '\n\n', 0.25),
-                                ('data: [DONE]\n\n', 0.05),
-                            ]
+                            msgs = body.get('messages', [])
+                            last_role = msgs[-1]['role'] if msgs else ''
+                            last_content = msgs[-1].get('content', '') if msgs else ''
+                            if 'run slow tool' in last_content and last_role == 'user':
+                                chunks = [
+                                    ('data: ' + json.dumps({'choices': [{'delta': {'tool_calls': [{'index': 0, 'id': 'call_slow', 'type': 'function', 'function': {'name': 'bash', 'arguments': json.dumps({'command': 'sleep 0.6 && echo slow_tool_ok'})}}]}, 'finish_reason': 'tool_calls'}]}) + '\n\n', 0.05),
+                                    ('data: [DONE]\n\n', 0.02),
+                                ]
+                            elif last_role == 'tool':
+                                chunks = [
+                                    ('data: ' + json.dumps({'choices': [{'delta': {'content': 'TOOL_LOOP_DONE'}, 'finish_reason': 'stop'}]}) + '\n\n', 0.05),
+                                    ('data: [DONE]\n\n', 0.02),
+                                ]
+                            else:
+                                chunks = [
+                                    ('data: ' + json.dumps({'choices': [{'delta': {'reasoning_content': 'checking layout'}, 'finish_reason': None}]}) + '\n\n', 0.25),
+                                    ('data: ' + json.dumps({'choices': [{'delta': {'content': 'Hello **bold** — it’s `code` 🚀\n```txt\ninside\n```\n| Key | Val |\n|---|---|\n| OS | Linux |'}, 'finish_reason': 'stop'}]}) + '\n\n', 0.25),
+                                    ('data: [DONE]\n\n', 0.05),
+                                ]
                             for chunk, delay in chunks:
                                 time.sleep(delay)
                                 data = chunk.encode()
@@ -247,7 +261,23 @@ def scenario(binary, kind):
                         # 3. Real ticking timer advanced beyond 0.0s!
                         timers = set(re.findall(r'\((\d+\.\d+)s\)', stream_raw))
                         assert any(t != '0.0' for t in timers), timers
-                        # 4. Composer returned cleanly & zero alt-screen!
+                        # 4. Slow synchronous tool keeps composer visible mid-execution & renders clean row!
+                        raw.clear()
+                        os.write(master, b'run slow tool\n')
+                        expect('sleep 0.6 && echo slow_tool_ok')
+                        time.sleep(0.15)
+                        while select.select([master], [], [], 0.05)[0]:
+                            data = os.read(master, 65536); raw.extend(data); screen.feed(data)
+                        mid_tool = screen.text()
+                        assert 'Bash(sleep 0.6 && echo slow_tool_ok)' in mid_tool, mid_tool
+                        assert '❯' in mid_tool and mid_tool.count('─') >= 238, mid_tool
+                        expect('TOOL_LOOP_DONE')
+                        while select.select([master], [], [], 0.05)[0]:
+                            data = os.read(master, 65536); raw.extend(data); screen.feed(data)
+                        tool_rendered = screen.text()
+                        assert 'exit 0 · 1 lines' in tool_rendered, tool_rendered
+                        assert 'ok bash:' not in tool_rendered, tool_rendered
+                        # 5. Composer returned cleanly & zero alt-screen!
                         assert not screen.saw_alt_screen
                         os.write(master, b'/quit\n'); expect('Goodbye.')
                         assert child.wait(timeout=5) == 0

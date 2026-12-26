@@ -83,9 +83,9 @@ test "tui event commits match every Event variant" {
     let caps = tui_plain_caps()
     assert render_user_commit("hello\nworld", caps) == "\n❯ hello\nworld\n"
     assert render_event_commit(Event.Token("hello\n世界"), caps) == "hello\n世界"
-    assert render_event_commit(Event.ToolStart("read", "file.txt"), caps) == "  ● read file.txt\n"
-    assert render_event_commit(Event.ToolDone("read", true, "2 lines"), caps) == "  ⎿ ok read: 2 lines\n"
-    assert render_event_commit(Event.ToolDone("read", false, "missing"), caps) == "  ⎿ err read: missing\n"
+    assert render_event_commit(Event.ToolStart("read", "file.txt"), caps) == "  ● Read(file.txt)\n"
+    assert render_event_commit(Event.ToolDone("read", true, "2 lines"), caps) == "  ⎿  2 lines\n"
+    assert render_event_commit(Event.ToolDone("read", false, "missing"), caps) == "  ⎿  missing\n"
     assert render_event_commit(Event.Done("hello\nworld"), caps) == "\n\nhello\nworld\n"
     assert render_event_commit(Event.Done(""), caps) == "\n"
     assert render_event_commit(Event.Error("offline"), caps) == "\nError: offline\n"
@@ -95,8 +95,8 @@ test "tui event commits match every Event variant" {
     caps.color = false
     caps.unicode = false
     assert render_user_commit("hello", caps) == "\n> hello\n"
-    assert render_event_commit(Event.ToolStart("read", "file"), caps) == "  * read file\n"
-    assert render_event_commit(Event.ToolDone("read", true, "done"), caps) == "  `- ok read: done\n"
+    assert render_event_commit(Event.ToolStart("read", "file"), caps) == "  * Read(file)\n"
+    assert render_event_commit(Event.ToolDone("read", true, "done"), caps) == "  `-  done\n"
 }
 
 test "tui suggestions are bounded compact and descriptions are muted" {
@@ -233,17 +233,20 @@ test "prompt masking filtering title and cursor" {
 }
 
  test "activity summaries are compact" {
-    assert format_tool_summary("read", "{\"path\":\"main.blood\"}") == "read main.blood"
-    assert format_tool_summary("bash", "{\"command\":\"git status\"}") == "bash git status"
-    assert format_tool_summary("search", "{\"query\":\"hello\"}") == "search hello"
-    assert format_tool_summary("read", "bad\njson") == "read bad json"
+    assert format_tool_summary("read", "{\"path\":\"main.blood\"}") == "Read(main.blood)"
+    assert format_tool_summary("bash", "{\"command\":\"git status\"}") == "Bash(git status)"
+    assert format_tool_summary("search", "{\"query\":\"hello\"}") == "Search(hello)"
+    assert format_tool_summary("read", "bad\njson") == "Read(bad json)"
     assert activity_verb(8) == "Thinking"
     assert activity_verb(7) == "Refining"
     assert pulse_glyph(6, true) == "·"
     assert pulse_glyph(2, false) == "*"
     assert format_thought_summary(2400) == "∴ Thought for 2.4s"
     assert format_thought_summary(100) == "∴ Thought for 0.1s"
-    assert render_event_commit(Event.ToolDone("read", true, "a\nb"), tui_plain_caps()) == "  ⎿ ok read: 2 lines\n"
+    assert render_event_commit(Event.ToolDone("read", true, "a\nb"), tui_plain_caps()) == "  ⎿  2 lines\n"
+    let long_cmd = "{\"command\":\"echo 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789\"}"
+    let truncated = format_tool_summary("bash", long_cmd)
+    assert truncated.starts_with("Bash(") && truncated.ends_with("…)")
 }
 
 
@@ -296,9 +299,20 @@ test "tui summaries follow registry summary keys" {
     for spec in builtin_tool_specs() {
         let args = r#"{"path":"path-value","command":"command-value","query":"query-value","name":"name-value"}"#
         let expected = if spec.summary_key.is_empty() { args.clone() } else { "${spec.summary_key}-value" }
-        assert format_tool_summary(spec.name, args) == "${spec.name} ${clamp_cols(expected, 120)}"
+        let label = match spec.name {
+            "bash" => "Bash", "read" => "Read", "write" => "Write", "edit" => "Edit",
+            "ls" => "List", "search" => "Search", "skill_list" => "Skills",
+            "skill_load" => "Skill", "skill_save" => "SaveSkill", "memory_search" => "Memory",
+            _ => spec.name.clone(),
+        }
+        if spec.summary_key.is_empty() {
+            let s = format_tool_summary(spec.name, args)
+            assert s.starts_with("${label}(") && s.ends_with("…)")
+        } else {
+            assert format_tool_summary(spec.name, args) == "${label}(${expected})"
+        }
     }
-    assert format_tool_summary("unknown", "{}") == "unknown {}"
+    assert format_tool_summary("unknown", "{}") == "unknown({})"
 }
 
 test "tui user blocks have padded neutral bands and plain fallbacks" {

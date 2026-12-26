@@ -333,5 +333,22 @@ composer repaint during synchronous tool execution is not implemented or proved.
   - No alternate screen: **True** · Terminal restored: **True**
 - Still honestly unverified / blocked by environment or Blood 0.0.19 stdlib:
   - `http.blood` live streaming worker still writes directly to `/proc/$PPID/fd/1` because Blood 0.0.19 `std.sys.Process` only provides blocking `run_status` (no streaming child pipes yet).
-  - Dedicated slow-tool PTY assertion verifying the composer mid-tool-execution has not been added to `bloodbot_e2e.py`.
   - Live paid-provider visual inspection, Anthropic SSE streaming, and macOS/arm64 execution.
+
+### Clean Claude Code-style tool call rows & slow-tool mid-execution PTY proof — 2026-12-26
+
+- **`tui.blood`**: Redesigned `format_tool_summary` and `Event.ToolStart` / `Event.ToolDone` in `render_event_commit`:
+  - `ToolStart`: `● Bash(…)` / `● Read(…)` with bold tool name, dim parens + width-aware `…` ellipsis truncation (instead of raw command walls chopped mid-flag).
+  - `ToolDone`: `  ⎿  exit 0 · 35 lines` with dim `⎿` tree connector and green/red status text (removed redundant `ok bash:` prefix).
+- **`term.blood`**: Fixed real bug caught by the new slow-tool PTY assertion: `cli_is_tty()` ran `test -t 1 </proc/$$PPID/fd/1` (which tested `sh`'s captured stdout pipe, always false!). Fixed to `test -t 0 </proc/$$PPID/fd/1`.
+- **`tui_tests.blood`**: Updated tool summary/event assertions and added truncation ellipsis coverage.
+- **`tools/ci/bloodbot_e2e.py`**: Added slow-tool turn (`sleep 0.6 && echo slow_tool_ok`) inside `visual_streaming` proving:
+  - Tool header renders cleanly as `Bash(sleep 0.6 && echo slow_tool_ok)`
+  - Composer (`❯` + full-width `─` hairlines ≥238 chars) stays visibly rendered **mid-tool-execution**
+  - Result renders cleanly as `exit 0 · 1 lines` without `ok bash:`.
+- `bash tools/ci/verify.sh` → **exit `0`**:
+  - `ok: check`
+  - Harness self-tests: **2/2 scenarios passed**
+  - Native tests: **117/117 passed** (`listed=0 picked=117 executed=7 passed=117 failed=0 skipped=0 refused=0 cached=110`)
+  - Binary build: `ok: built bloodbot.main -> build/bloodbot`
+  - Real CLI/PTY E2E: **10/10 scenarios passed** (`help`, `tools`, `error`, `codex_responses`, `anthropic_messages`, `pty`, `login_wizard`, `slash_menu`, `codex_oauth`, `visual_streaming`)
