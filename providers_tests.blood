@@ -159,3 +159,9 @@ test "providers cached models JSON roundtrip" {
     assert std.json.decode<std.Vec<CachedModels>>(std.json.encode(entries))? == [entry]
     assert models_cache_path("/tmp/state") == "/tmp/state/models-cache.json"
 }
+
+test "providers parse Codex models slug catalog and filter hidden entries" {
+    let body = "{\"models\":[{\"slug\":\"hidden-model\",\"visibility\":\"hide\"},{\"slug\":\"gpt-5.3-codex\",\"display_name\":\"GPT-5.3 Codex\",\"visibility\":\"list\"},{\"slug\":\"gpt-5.2-codex\",\"visibility\":\"list\"}]}"
+    let parsed = parse_models_response_json(body)?
+    assert parsed == ["gpt-5.3-codex", "gpt-5.2-codex"]
+}

@@ -322,10 +322,14 @@ pub fn anthropic_complete(messages: std.Vec<Message>, tools_json: str, cfg: Conf
 }
 pub fn fetch_models_for_provider(base_url: str, api_key: str, wire: WireKind, timeout_ms: u64) -> std.Vec<str>
     needs { std.sys.Process, std.sys.Fs } fails { BotError } {
-    let headers: std.Vec<str> = []
+    let url = models_endpoint(base_url)
+    let headers: std.Vec<str> = ["Accept: application/json"]
+    if wire == WireKind.OpenAiResponses || url.contains("/backend-api/codex") {
+        if !url.contains("client_version=") { url.push("?client_version=0.178.0") }
+    }
     if wire == WireKind.Anthropic { headers.push("x-api-key: $api_key"); headers.push("anthropic-version: 2023-06-01") }
     else { if !api_key.is_empty() { headers.push("Authorization: Bearer $api_key") } }
-    let response = http_get_headers(models_endpoint(base_url), headers, timeout_ms)?
+    let response = http_get_headers(url, headers, timeout_ms)?
     if response.status < 200 || response.status >= 300 { fail bot_err("Models HTTP ${response.status}") }
     parse_models_response_json(response.body)?
 }

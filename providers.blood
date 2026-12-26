@@ -139,12 +139,32 @@ pub fn parse_models_response_json(body: str) -> std.Vec<str> fails { BotError } 
         doc.skip_value()?
         if doc.next_doc()?.is_some() { fail bot_err("Invalid models response: multiple JSON documents") }
         let root = std.json.Cursor.new(bytes)
-        let data = root.field("data")?
         let models: std.Vec<str> = []
-        while data.next_elem()? is .Some(model) {
-            models.push(model.field("id")?.as_str()?)
+        if root.opt_field("data")? is .Some(data) {
+            while data.next_elem()? is .Some(model) {
+                let id = model.field("id")?.as_str()?
+                if id.starts_with("models/") { id = id[7..id.len()].clone() }
+                if !id.is_empty() { models.push(id) }
+            }
+            return models
         }
-        models
+        if root.opt_field("models")? is .Some(list) {
+            while list.next_elem()? is .Some(model) {
+                let slug = model.str_or("slug", "")?
+                if !slug.is_empty() {
+                    let vis = model.str_or("visibility", "list")?
+                    if vis != "list" { continue }
+                    models.push(slug)
+                } else {
+                    let id = model.str_or("id", "")?
+                    if id.is_empty() { id = model.str_or("name", "")? }
+                    if id.starts_with("models/") { id = id[7..id.len()].clone() }
+                    if !id.is_empty() { models.push(id) }
+                }
+            }
+            return models
+        }
+        fail bot_err("Invalid models response JSON or response shape")
     } catch {
         std.json.Bad { .. } => fail bot_err("Invalid models response JSON or response shape"),
         _ => ?,
