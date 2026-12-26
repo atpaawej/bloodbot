@@ -90,6 +90,42 @@ pub fn delete_session_files(state_dir: str, session_id: str) needs { std.sys.Fs 
     }
 }
 
+pub fn set_session_archived(state_dir: str, session_id: str, archived: bool, now_ms: u64) -> SessionInfo needs { std.sys.Fs } fails { BotError } {
+    if !is_valid_session_id(session_id) {
+        fail bot_err("Invalid session identifier")
+    }
+    match load_session_info(state_dir, session_id)? {
+        .Some(info) => {
+            let updated = info.clone()
+            updated.archived = archived
+            updated.updated_ms = now_ms
+            save_session_info(state_dir, updated.clone())?
+            updated
+        },
+        .None => fail bot_err("Session not found: $session_id"),
+    }
+}
+
+pub fn rename_session(state_dir: str, session_id: str, title: str, now_ms: u64) -> SessionInfo needs { std.sys.Fs } fails { BotError } {
+    if !is_valid_session_id(session_id) {
+        fail bot_err("Invalid session identifier")
+    }
+    let clean = title.trim()
+    if clean.is_empty() {
+        fail bot_err("Session title cannot be empty")
+    }
+    match load_session_info(state_dir, session_id)? {
+        .Some(info) => {
+            let updated = info.clone()
+            updated.title = clean
+            updated.updated_ms = now_ms
+            save_session_info(state_dir, updated.clone())?
+            updated
+        },
+        .None => fail bot_err("Session not found: $session_id"),
+    }
+}
+
 pub fn load_session_entries(state_dir: str, session_id: str) -> std.Vec<SessionMessage> needs { std.sys.Fs } fails { BotError } {
     let path = session_path(state_dir, session_id)?
     try {

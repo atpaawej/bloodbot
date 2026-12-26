@@ -225,12 +225,12 @@ priv fn cli_find_unique_session(sessions: std.Vec<SessionInfo>, query: str) -> O
     if partial.len() == 1 { .Some(partial[0].clone()) } else { .None }
 }
 
-priv fn cli_sessions_picker(cfg: Config, query: str, caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool, raw_ok: bool) -> Option<str>
+priv fn cli_sessions_picker(mut cfg: Config, query: str, caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool, raw_ok: bool) -> Option<str>
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, C } fails { BotError, std.sys.IoError, std.Malformed } {
-    let sessions = list_all_sessions(cfg.state_dir)?
-    let now_ms = cli_now_ms()
     let q = query.trim()
     if !raw_ok {
+        let sessions = filter_archived_sessions(list_all_sessions(cfg.state_dir)?, false)
+        let now_ms = cli_now_ms()
         if sessions.is_empty() { cli_print("No saved sessions.\n")?; return .None }
         let ql = q.lower()
         let shown: u64 = 0
@@ -244,22 +244,68 @@ priv fn cli_sessions_picker(cfg: Config, query: str, caps: TermCaps, mut screen:
         if shown == 0 { cli_print("No matching sessions.\n")? }
         return .None
     }
-    let items: std.Vec<PickerItem> = []
-    for info in sessions {
-        items.push(PickerItem {
-            value: info.id.clone(),
-            label: format_session_label(info),
-            detail: format_session_detail(info, now_ms),
-        })
+    let show_archived = false
+    while true {
+        let all_sessions = list_all_sessions(cfg.state_dir)?
+        if all_sessions.is_empty() {
+            cli_commit_out(mut screen, "No saved sessions yet.\n", caps, raw_ok)?
+            return .None
+        }
+        let sessions = filter_archived_sessions(all_sessions, show_archived)
+        let now_ms = cli_now_ms()
+        let items: std.Vec<PickerItem> = []
+        for info in sessions {
+            items.push(PickerItem {
+                value: info.id.clone(),
+                label: format_session_label(info),
+                detail: format_session_detail(info, now_ms),
+            })
+        }
+        let title = if show_archived { "Sessions · resume (incl. archived)" } else { "Sessions · resume" }
+        let empty_hint = if items.is_empty() && !show_archived {
+            "All sessions archived — press Ctrl+S to show"
+        } else {
+            "No matching sessions"
+        }
+        match cli_session_picker(title, q, items, empty_hint, caps, mut screen, mut pending, mut eof)? {
+            .Resume(id) => return if id.is_empty() { .None } else { .Some(id) },
+            .Rename(id) => {
+                let current_title = ""
+                for info in all_sessions {
+                    if info.id == id {
+                        current_title = info.title.clone()
+                        break
+                    }
+                }
+                match cli_prompt("Rename session", current_title, false, false, [], "", caps, mut screen, mut pending, mut eof)? {
+                    .Submit(new_title) => {
+                        let clean = new_title.trim()
+                        if !clean.is_empty() {
+                            let _ = rename_session(cfg.state_dir, id, clean, cli_now_ms())?
+                        }
+                    },
+                    _ => {},
+                }
+            },
+            .ToggleArchive(id) => {
+                for info in all_sessions {
+                    if info.id == id {
+                        let _ = set_session_archived(cfg.state_dir, id, !info.archived, cli_now_ms())?
+                        break
+                    }
+                }
+            },
+            .ToggleShowArchived => {
+                show_archived = !show_archived
+            },
+            .Delete(id) => {
+                delete_session_files(cfg.state_dir, id)?
+                if cfg.session_id == id { cfg.session_id = "" }
+            },
+            .Cancel => return .None,
+        }
     }
-    if items.is_empty() {
-        cli_commit_out(mut screen, "No saved sessions yet.\n", caps, raw_ok)?
-        return .None
-    }
-    match cli_prompt("Sessions · resume", q, false, false, items, "No matching sessions", caps, mut screen, mut pending, mut eof)? {
-        .Pick(v) | .Submit(v) => if v.is_empty() { .None } else { .Some(v) },
-        _ => .None,
-    }
+    .None
 }
 
 priv fn cli_compact_session(cfg: Config, focus: str)
@@ -403,7 +449,7 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
             } else {
                 cli_print(render_header(cli_state(cfg, initial_label), caps))?
                 handled_launch = true
-                if cli_sessions_picker(cfg, q, caps, mut screen, mut pending, mut eof, raw_ok)? is .Some(id) {
+                if cli_sessions_picker(mut cfg, q, caps, mut screen, mut pending, mut eof, raw_ok)? is .Some(id) {
                     cli_resume_session(mut cfg, id, opts.replay_limit, caps, mut screen, raw_ok)?
                     draft_title = ""
                     has_custom_title = false
@@ -534,8 +580,11 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                     has_custom_title = false
                 },
                 .Sessions(query) => {
-                    if cli_sessions_picker(cfg, query, live_caps, mut screen, mut pending, mut eof, raw_ok)? is .Some(id) {
+                    if cli_sessions_picker(mut cfg, query, live_caps, mut screen, mut pending, mut eof, raw_ok)? is .Some(id) {
                         cli_resume_session(mut cfg, id, opts.replay_limit, live_caps, mut screen, raw_ok)?
+                        draft_title = ""
+                        has_custom_title = false
+                    } else if cfg.session_id.is_empty() {
                         draft_title = ""
                         has_custom_title = false
                     }
@@ -752,7 +801,7 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
     }
 }
 
-priv fn cli_now_ms() -> u64 needs { std.sys.Process } {
+pub fn cli_now_ms() -> u64 needs { std.sys.Process } {
     let clock = std.sys.command("date")
     std.sys.arg(mut clock, "+%s")
     (std.num.parse_u64((try { std.sys.Process.run_status(clock)?.stdout.trim() } catch { std.sys.IoError { .. } => "0" })) ?? 0) * 1000

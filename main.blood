@@ -114,13 +114,77 @@ pub fn detect_term_caps(no_color: bool, term: str, cols: u64) -> TermCaps {
         width: if cols == 0 { 80 } else { cols } }
 }
 
-pub fn main() {
+priv fn run_sessions_cli(args: std.Vec<str>, cfg: Config)
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Process } fails { BotError, std.sys.IoError } {
+    let sub = if args.len() >= 2 { args[1].clone() } else { "list" }
+    let now_ms = cli_now_ms()
+    match sub {
+        "list" => {
+            let include_all = false
+            let i: u64 = 2
+            while i < args.len() {
+                if args[i] == "--all" { include_all = true }
+                else { fail bot_err("Usage: bloodbot sessions list [--all]") }
+                i = i + 1
+            }
+            let sessions = filter_archived_sessions(list_all_sessions(cfg.state_dir)?, include_all)
+            if sessions.is_empty() {
+                cli_print("No saved sessions.\n")?
+                return
+            }
+            for info in sessions {
+                cli_print("${info.id}  ${format_session_label(info)}  (${format_session_detail(info, now_ms)})\n")?
+            }
+        },
+        "rename" => {
+            if args.len() < 4 { fail bot_err("Usage: bloodbot sessions rename <id> <title...>") }
+            let id = args[2].clone()
+            if !cli_session_valid(id) { fail bot_err("Invalid session identifier") }
+            let parts: std.Vec<str> = []
+            let i: u64 = 3
+            while i < args.len() { parts.push(args[i].clone()); i = i + 1 }
+            let title = std.text.join(parts, " ")
+            let updated = rename_session(cfg.state_dir, id, title, now_ms)?
+            cli_print("Renamed ${updated.id}: ${updated.title}\n")?
+        },
+        "archive" => {
+            if args.len() != 3 { fail bot_err("Usage: bloodbot sessions archive <id>") }
+            let id = args[2].clone()
+            if !cli_session_valid(id) { fail bot_err("Invalid session identifier") }
+            let updated = set_session_archived(cfg.state_dir, id, true, now_ms)?
+            cli_print("Archived session: ${updated.id}\n")?
+        },
+        "unarchive" => {
+            if args.len() != 3 { fail bot_err("Usage: bloodbot sessions unarchive <id>") }
+            let id = args[2].clone()
+            if !cli_session_valid(id) { fail bot_err("Invalid session identifier") }
+            let updated = set_session_archived(cfg.state_dir, id, false, now_ms)?
+            cli_print("Unarchived session: ${updated.id}\n")?
+        },
+        "delete" => {
+            if args.len() != 3 { fail bot_err("Usage: bloodbot sessions delete <id>") }
+            let id = args[2].clone()
+            if !cli_session_valid(id) { fail bot_err("Invalid session identifier") }
+            delete_session_files(cfg.state_dir, id)?
+            cli_print("Deleted session: ${id}\n")?
+        },
+        _ => fail bot_err("Unknown sessions subcommand: $sub. Use: list [--all], rename <id> <title...>, archive <id>, unarchive <id>, delete <id>"),
+    }
+}
+
+pub fn main() fails { BotError } {
     provide { std.sys.Host } {
         try {
             // std.os.args() excludes argv[0] in Blood.
-            let args = parse_cli_args(std.os.args())
+            let raw_args = std.os.args()
+            if raw_args.len() >= 1 && raw_args[0] == "sessions" {
+                let cfg = load_config()
+                run_sessions_cli(raw_args, cfg)?
+                return
+            }
+            let args = parse_cli_args(raw_args)
             if args.help {
-                cli_print("Usage: bloodbot [--provider ID] [--model ID] [--session ID] [-c|--continue] [-r|--resume [QUERY]] [--replay-limit N] [--no-color] [--] [PROMPT...]\nAliases: -p, -m, -s, -c, -r, -h / --help\nNo prompt starts the inline scrollback REPL.\n\n${format_slash_help()}")?
+                cli_print("Usage: bloodbot [--provider ID] [--model ID] [--session ID] [-c|--continue] [-r|--resume [QUERY]] [--replay-limit N] [--no-color] [--] [PROMPT...]\n       bloodbot sessions list [--all] | rename <id> <title...> | archive <id> | unarchive <id> | delete <id>\nAliases: -p, -m, -s, -c, -r, -h / --help\nNo prompt starts the inline scrollback REPL.\n\n${format_slash_help()}")?
                 return
             }
             if !args.error.is_empty() { fail bot_err("${args.error}. Use --help.") }
@@ -164,9 +228,19 @@ pub fn main() {
                 else { cli_turn(args.prompt, cfg)? }
             }
         } catch {
-            BotError { message } => std.sys.Stdio.eprintln("Error: $message"),
-            std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("Error: ${std.sys.IoKind.message(kind)}"),
-            std.Malformed { .. } => std.sys.Stdio.eprintln("Error: stdin is not valid UTF-8"),
+            BotError { message } => {
+                std.sys.Stdio.eprintln("Error: $message")
+                fail BotError { message }
+            },
+            std.sys.IoError { kind, .. } => {
+                let message = std.sys.IoKind.message(kind)
+                std.sys.Stdio.eprintln("Error: $message")
+                fail bot_err(message)
+            },
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("Error: stdin is not valid UTF-8")
+                fail bot_err("stdin is not valid UTF-8")
+            },
         }
     }
 }

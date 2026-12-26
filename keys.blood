@@ -1,7 +1,7 @@
 namespace bloodbot;
 
 @derive(std.Eq)
-pub enum KeyEvent { Char(str), Paste(str), Enter, Newline, Backspace, Tab, Up, Down, Left, Right, Home, End, Delete, Escape, CtrlC, CtrlD, CtrlN, CtrlP, Ignore }
+pub enum KeyEvent { Char(str), Paste(str), Enter, Newline, Backspace, Tab, Up, Down, Left, Right, Home, End, Delete, Escape, CtrlC, CtrlD, CtrlE, CtrlN, CtrlP, CtrlR, CtrlS, Ignore }
 
 pub struct KeyParser { esc_buf: std.Vec<u8>, utf8_buf: std.Vec<u8>, paste_buf: std.Vec<u8>, in_esc: bool, in_paste: bool }
 
@@ -114,8 +114,9 @@ pub fn push_key_byte(mut p: KeyParser, b: u8) -> Option<KeyEvent> {
         // Process the new leading byte normally; do not discard valid following text.
     }
     match b {
-        3 => .Some(.CtrlC), 4 => .Some(.CtrlD), 9 => .Some(.Tab),
+        3 => .Some(.CtrlC), 4 => .Some(.CtrlD), 5 => .Some(.CtrlE), 9 => .Some(.Tab),
         10 => .Some(.Newline), 13 => .Some(.Enter), 14 => .Some(.CtrlN), 16 => .Some(.CtrlP),
+        18 => .Some(.CtrlR), 19 => .Some(.CtrlS),
         8 | 127 => .Some(.Backspace),
         27 => { p.in_esc = true; .None },
         _ => {

@@ -13,27 +13,23 @@ pub enum SlashAction {
 
 pub fn builtin_commands() -> std.Vec<CommandSpec> {
     [
-        CommandSpec { name: "/help", alias: "/h", args_hint: "", summary: "show commands" },
+        CommandSpec { name: "/help", alias: "", args_hint: "", summary: "show commands" },
         CommandSpec { name: "/models", alias: "", args_hint: "[query]", summary: "list models for active provider" },
-        CommandSpec { name: "/model", alias: "/m", args_hint: "<id>", summary: "switch active model" },
         CommandSpec { name: "/providers", alias: "", args_hint: "", summary: "list built-in providers" },
-        CommandSpec { name: "/provider", alias: "/p", args_hint: "<id> [model]", summary: "switch provider" },
         CommandSpec { name: "/login", alias: "", args_hint: "<provider>", summary: "sign in (API key or ChatGPT Codex OAuth)" },
         CommandSpec { name: "/logout", alias: "", args_hint: "<provider>", summary: "remove saved credential" },
         CommandSpec { name: "/new", alias: "/clear", args_hint: "[title]", summary: "start a fresh session (saves current)" },
         CommandSpec { name: "/resume", alias: "/sessions", args_hint: "[query]", summary: "pick and resume a saved session" },
-        CommandSpec { name: "/session", alias: "", args_hint: "<id>", summary: "switch session id" },
         CommandSpec { name: "/fork", alias: "", args_hint: "[title]", summary: "branch current session into a new copy" },
         CommandSpec { name: "/undo", alias: "", args_hint: "", summary: "revert the last turn (non-destructive)" },
         CommandSpec { name: "/redo", alias: "", args_hint: "", summary: "restore the last undone turn" },
         CommandSpec { name: "/rename", alias: "/title", args_hint: "<text>", summary: "rename current session" },
         CommandSpec { name: "/delete", alias: "", args_hint: "<id>", summary: "delete a saved session" },
         CommandSpec { name: "/skills", alias: "", args_hint: "", summary: "list installed skills" },
-        CommandSpec { name: "/skill", alias: "", args_hint: "<name>", summary: "inspect a skill" },
         CommandSpec { name: "/memory", alias: "", args_hint: "<query>", summary: "search past sessions" },
         CommandSpec { name: "/status", alias: "", args_hint: "", summary: "show provider, model, session, workspace" },
         CommandSpec { name: "/compact", alias: "", args_hint: "[focus]", summary: "summarize history into checkpoint" },
-        CommandSpec { name: "/quit", alias: "/q", args_hint: "", summary: "exit bloodbot (/exit also works)" },
+        CommandSpec { name: "/quit", alias: "/exit", args_hint: "", summary: "exit bloodbot" },
     ]
 }
 
@@ -49,16 +45,13 @@ pub fn parse_slash_input(line: str) -> SlashAction {
     let cmd = line[0..end]
     let args = line[end..].trim()
     match cmd {
-        "/help" | "/h" => .Help,
+        "/help" => .Help,
         "/models" => .Models(args),
-        "/model" | "/m" => .SetModel(args),
         "/providers" => .Providers,
-        "/provider" | "/p" => .SetProvider(args),
         "/login" => .Login(args),
         "/logout" => .Logout(args),
         "/new" | "/reset" => .NewSession(args),
         "/clear" => .Clear(args),
-        "/session" => .Session(args),
         "/sessions" | "/resume" | "/continue" => .Sessions(args),
         "/fork" => .Fork(args),
         "/undo" | "/rewind" => .Undo,
@@ -66,11 +59,10 @@ pub fn parse_slash_input(line: str) -> SlashAction {
         "/rename" | "/title" => .Title(args),
         "/delete" => .DeleteSession(args),
         "/skills" => .Skills,
-        "/skill" => .SkillLoad(args),
         "/memory" => .Memory(args),
         "/status" => .Status,
         "/compact" | "/summarize" => .Compact(args),
-        "/quit" | "/q" | "/exit" => .Quit,
+        "/quit" | "/exit" => .Quit,
         _ => .Unknown(cmd.clone()),
     }
 }

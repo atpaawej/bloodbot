@@ -374,6 +374,18 @@ def scenario(binary, kind):
                     time.sleep(1.1)
                     command('UNIQUE_MARKER_B', 'E2E_FINAL_REPLY')
                     assert 'UNIQUE_MARKER_B' in screen.text(), screen.text()
+                    # Verify removed aliases are NOT in '/' autocomplete.
+                    for removed in ('/model', '/provider', '/session', '/skill'):
+                        raw.clear()
+                        os.write(master, removed.encode())
+                        expect('❯ ' + removed)
+                        time.sleep(0.15)
+                        while select.select([master],[],[],.05)[0]:
+                            data=os.read(master,65536); raw.extend(data); screen.feed(data)
+                        menu_text = screen.text()
+                        assert f'› {removed} ' not in menu_text and f'  {removed} ' not in menu_text, f'Removed alias {removed} still in autocomplete:\n{menu_text}'
+                        os.write(master, b'\x03')
+                        expect('❯')
                     # Wait briefly so Session B has a strictly newer updated_ms than Session A.
                     raw.clear()
                     os.write(master, b'/res')
@@ -381,21 +393,100 @@ def scenario(binary, kind):
                     assert '/resume' in screen.text(), screen.text()
                     os.write(master, b'\x03')
                     expect('❯')
-                    command('/resume Alpha', 'Sessions · resume')
-                    assert 'Alpha Session' in screen.text(), screen.text()
+                    # Inline CRUD inside /sessions picker: Ctrl+R rename, Ctrl+E archive, Ctrl+S show archived, Ctrl+D 2-press delete.
+                    def wait_screen(needle, absent=None):
+                        deadline = time.monotonic() + 10
+                        while True:
+                            if select.select([master],[],[],.05)[0]:
+                                data=os.read(master,65536); raw.extend(data); screen.feed(data)
+                            txt = screen.text()
+                            if needle in txt and (absent is None or absent not in txt):
+                                return txt
+                            assert time.monotonic() < deadline, f'Timed out waiting for {needle!r} (absent={absent!r}):\n{txt}'
+                    command('/sessions Alpha', 'Sessions · resume')
+                    wait_screen('Alpha Session')
+                    alpha_id = next(s['id'] for s in index() if s['title'] == 'Alpha Session')
+                    # Ctrl+R rename inline
+                    raw.clear(); os.write(master, b'\x12')
+                    wait_screen('Rename session')
+                    os.write(master, b' v2\r')
+                    wait_screen('Sessions · resume')
+                    assert next(s for s in index() if s['id'] == alpha_id)['title'] == 'Alpha Session v2', index()
+                    # Clear filter query then re-open on Alpha Session v2
+                    # Ctrl+E archive (hides it from picker)
+                    raw.clear(); os.write(master, b'\x05')
+                    wait_screen('No matching sessions')
+                    assert next(s for s in index() if s['id'] == alpha_id)['archived'] is True, index()
+                    # Ctrl+S reveals archived sessions again
+                    raw.clear(); os.write(master, b'\x13')
+                    wait_screen('incl. archived')
+                    wait_screen('Alpha Session v2')
+                    # Ctrl+D once asks confirmation and does NOT delete
+                    raw.clear(); os.write(master, b'\x04')
+                    wait_screen('Press Ctrl+D again to delete')
+                    assert any(s['id'] == alpha_id for s in index()), f'1st Ctrl+D deleted session prematurely: {index()}'
+                    # Any other key cancels delete confirmation
+                    raw.clear(); os.write(master, b'\x1b')
+                    wait_screen('Enter resume', absent='Press Ctrl+D again')
+                    assert any(s['id'] == alpha_id for s in index()), index()
+                    # Ctrl+D twice deletes cleanly from index.json and disk
+                    raw.clear(); os.write(master, b'\x04')
+                    wait_screen('Press Ctrl+D again to delete')
+                    raw.clear(); os.write(master, b'\x04')
+                    wait_screen('No matching sessions')
+                    assert not any(s['id'] == alpha_id for s in index()), f'2nd Ctrl+D did not delete session: {index()}'
+                    assert not (state/'sessions'/f'{alpha_id}.jsonl').exists()
+                    # Cancel picker back to main composer
+                    raw.clear(); os.write(master, b'\x1b')
+                    expect('\x1b[?2004h'); expect('❯')
+                    # Create a fresh Alpha session to test resume replay clearing Session B
+                    command('/new', 'new session')
+                    command('UNIQUE_MARKER_C', 'E2E_FINAL_REPLY')
+                    command('/rename Gamma Session', 'Title: Gamma Session')
+                    command('/new', 'new session')
+                    time.sleep(1.1)
+                    command('UNIQUE_MARKER_B', 'E2E_FINAL_REPLY')
+                    command('/resume Gamma', 'Sessions · resume')
+                    assert 'Gamma Session' in screen.text(), screen.text()
                     raw.clear()
                     os.write(master, b'\r')
-                    expect('UNIQUE_MARKER_A')
+                    expect('UNIQUE_MARKER_C')
                     expect('\x1b[?2004h')
                     expect('❯')
                     replayed_text = screen.text()
-                    assert 'UNIQUE_MARKER_B' not in replayed_text, f'Old session B text leaked after resuming A:\n{replayed_text}'
-                    assert 'UNIQUE_MARKER_A' in replayed_text, replayed_text
+                    assert 'UNIQUE_MARKER_B' not in replayed_text, f'Old session B text leaked after resuming Gamma:\n{replayed_text}'
+                    assert 'UNIQUE_MARKER_C' in replayed_text, replayed_text
                     assert 'E2E_FINAL_REPLY' in replayed_text, replayed_text
                     raw.clear(); os.write(master, b'/quit\r'); expect('Goodbye.')
                     assert child.wait(timeout=5)==0
                     assert termios.tcgetattr(slave)==original_attrs
                     assert not screen.saw_alt_screen
+                    # Non-interactive CLI CRUD subcommands: list, rename, archive, unarchive, delete, error exit.
+                    gamma_id = next(s['id'] for s in index() if s['title'] == 'Gamma Session')
+                    code, out = run(binary, env, 'sessions', 'list')
+                    assert code == 0 and gamma_id in out and 'Gamma Session' in out, (code, out)
+                    code, out = run(binary, env, 'sessions', 'rename', gamma_id, 'Gamma', 'CLI', 'Title')
+                    assert code == 0 and 'Gamma CLI Title' in out, (code, out)
+                    assert next(s for s in index() if s['id'] == gamma_id)['title'] == 'Gamma CLI Title', index()
+                    code, out = run(binary, env, 'sessions', 'archive', gamma_id)
+                    assert code == 0, (code, out)
+                    assert next(s for s in index() if s['id'] == gamma_id)['archived'] is True, index()
+                    code, out = run(binary, env, 'sessions', 'list')
+                    assert code == 0 and gamma_id not in out, (code, out)
+                    code, out = run(binary, env, 'sessions', 'list', '--all')
+                    assert code == 0 and gamma_id in out and 'archived' in out, (code, out)
+                    code, out = run(binary, env, 'sessions', 'unarchive', gamma_id)
+                    assert code == 0, (code, out)
+                    code, out = run(binary, env, 'sessions', 'list')
+                    assert code == 0 and gamma_id in out, (code, out)
+                    code, out = run(binary, env, 'sessions', 'delete', gamma_id)
+                    assert code == 0, (code, out)
+                    assert not any(s['id'] == gamma_id for s in index()), index()
+                    assert not (state/'sessions'/f'{gamma_id}.jsonl').exists()
+                    code, out = run(binary, env, 'sessions', 'delete', '../bad')
+                    assert code != 0 and 'Error:' in out, (code, out)
+                    code, out = run(binary, env, 'sessions', 'rename', gamma_id)
+                    assert code != 0 and 'Error:' in out, (code, out)
                     # Launch --continue from a brand-new different temp workspace directory.
                     other_ws = workspace.parent / 'other_workspace'
                     other_ws.mkdir(exist_ok=True)
@@ -680,7 +771,7 @@ def scenario(binary, kind):
                     visible('❯')
                     assert_cursor_on('❯ ')
                     os.write(master,b'/')
-                    visible('/help'); visible('/login'); visible('/model')
+                    visible('/help'); visible('/login'); visible('/models')
                     assert_cursor_on('❯ /')
                     os.write(master,b'demo')
                     visible('/demo-skill')
@@ -691,12 +782,12 @@ def scenario(binary, kind):
                     os.write(master,b'mo')
                     visible('❯ /mo', '/login')
                     assert_cursor_on('❯ /mo')
-                    os.write(master,b'\x1b[B')
-                    visible('› /model ')
+                    os.write(master,b'\x1b[B\x1b[A')
+                    visible('› /models ')
                     assert_cursor_on('❯ /mo')
                     os.write(master,b'\t')
-                    visible('❯ /model', '/models')
-                    assert_cursor_on('❯ /model ')
+                    visible('❯ /models')
+                    assert_cursor_on('❯ /models ')
                     os.write(master,b'\x03/')
                     visible('/help')
                     os.write(master,b'\x1b')
@@ -736,7 +827,7 @@ def scenario(binary, kind):
                     return
                 # Prompt against the isolated endpoint before switching to curated Ollama.
                 expect('\x1b[?2004h'); expect('❯')
-                for command, expected in [('hello','E2E_FINAL_REPLY'),('/help','show commands'),('/providers','OpenRouter'),('/provider ollama','Provider: ollama'),('/models\r','Model:'),('/model local-proof','Model: local-proof'),('/status','Auth:'),('/new','new session')]:
+                for command, expected in [('hello','E2E_FINAL_REPLY'),('/help','show commands'),('/providers','OpenRouter'),('/models\r','Model:'),('/status','Auth:'),('/new','new session')]:
                     raw.clear(); os.write(master,(command+'\r').encode()); expect(expected)
                     if command == 'hello':
                         assert '❯ hello' in screen.text() or '> hello' in screen.text(), screen.text()

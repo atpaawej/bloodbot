@@ -878,3 +878,63 @@ JSONL integrity | True
 ```
 
 Not verified: live paid-provider inference, macOS/arm64 execution. No commit or push.
+
+### Session CRUD Batch 2: inline `/sessions` picker CRUD & CLI subcommands — 2026-12-27
+
+Target: `build/bloodbot` (Linux x86_64), CLI and inline scrollback TUI inside temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR` with local HTTP stand-in only. Owned files changed: `term.blood`, `app.blood`, `main.blood`, `tui_tests.blood`, `tools/ci/bloodbot_e2e.py`, `VERIFYING.md`.
+
+Changes:
+- **Inline Session CRUD picker (`term.blood`, `app.blood`)**:
+  - Added `SessionPickerOutcome` (`Resume(str)`, `Rename(str)`, `ToggleArchive(str)`, `ToggleShowArchived`, `Delete(str)`, `Cancel`) and `cli_session_picker(...)` reusing `render_prompt_sized`, `paint_diff`, `KeyParser`, and the persistent `ScreenState` (ADR-001 intact, zero alt-screen).
+  - Handles `Enter` (resume), `Ctrl+R` (rename inline via pre-filled prompt and loop back), `Ctrl+E` (toggle archive and loop back), `Ctrl+S` (toggle showing archived sessions and loop back), 2-press `Ctrl+D` delete confirmation (1st press shows `Press Ctrl+D again to delete "<label>" (any other key cancels)`, any other key cancels cleanly, 2nd press deletes and loops back), and `Esc`/`Ctrl+C` (cancel).
+  - Renders muted footer hint line beneath picker (`↑↓ select · Enter resume · Ctrl+R rename · Ctrl+E archive · Ctrl+S archived · Ctrl+D delete · Esc cancel`), clamped to `caps.width - 1`.
+  - Non-TTY `/sessions` prints non-archived sessions.
+  - Exported `pub fn cli_now_ms()` in `app.blood` for CLI reuse.
+- **Non-interactive CLI CRUD subcommands (`main.blood`)**:
+  - Added `run_sessions_cli` handling `bloodbot sessions list [--all]`, `rename <id> <title...>`, `archive <id>`, `unarchive <id>`, and `delete <id>`.
+  - Updated `main()` signature to `fails { BotError }` so missing args or invalid ids print a crisp `Error: ...` message to stderr and exit non-zero. Updated `--help`.
+- **Tests (`tui_tests.blood`)**: Updated stale `↓ 13 more` assertions to `↓ 9 more` matching the 17-entry `builtin_commands()`.
+- **E2E (`tools/ci/bloodbot_e2e.py`)**:
+  - Updated `pty` and `slash_menu` for removed aliases (`/model`, `/provider`, `/session`, `/skill`).
+  - Extended `sessions` real-PTY scenario proving removed aliases are absent from `/` autocomplete, `Ctrl+R` inline rename updates `index.json`, `Ctrl+E` archives (hiding from picker) and `Ctrl+S` reveals it again, 1st `Ctrl+D` asks confirmation without deleting, `Esc` cancels delete confirmation, 2nd `Ctrl+D` deletes from `index.json` and disk, and all `bloodbot sessions list|list --all|rename|archive|unarchive|delete` plus invalid-id/missing-args error exits pass.
+  - First run exited 1 (`11/12`): `slash_menu` pressed `Down` expecting `/models`, which is now index 0 (so `Down` landed on user skill `/mobile-native`). Changed to `\x1b[B\x1b[A`; the full rerun below passed.
+
+Exact `bash tools/ci/verify.sh && python3 tools/ci/stress_100_e2e.py --binary build/bloodbot --turns 100` output (**exit 0**, 27s):
+
+```text
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=180 executed=12 passed=180 failed=0 skipped=0 refused=0 cached=168
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+12/12 scenarios passed
+Owned PID: 299435
+JSONL records: 240 / 240; exact ordering and unique final markers: PASS
+Metric | Result
+Completed turns | 100/100
+Latency ms min / median / p95 / max | 19.761 / 33.221 / 66.299 / 107.602
+RSS turn 1 | 14076 kB; delta +0 kB
+RSS turn 25 | 14180 kB; delta +104 kB
+RSS turn 50 | 14328 kB; delta +252 kB
+RSS turn 75 | 14396 kB; delta +320 kB
+RSS turn 100 | 14408 kB; delta +332 kB
+No alternate screen | True
+Terminal restored | True
+Exit code | 0
+JSONL integrity | True
+```
+
+Not verified: live paid-provider inference, macOS/arm64 execution. No commit or push.

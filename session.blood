@@ -18,6 +18,7 @@ pub struct SessionInfo {
     revert_message_id: str,
     message_count: u64,
     tokens: TokenUsage,
+    archived: bool = false,
 }
 
 @derive(std.Eq, std.Json)
@@ -63,6 +64,7 @@ pub fn new_session_info(id: str, parent_id: str, title: str, directory: str, now
         revert_message_id: "",
         message_count: 0,
         tokens: empty_usage(),
+        archived: false,
     }
 }
 
@@ -231,6 +233,7 @@ pub fn format_session_detail(info: SessionInfo, now_ms: u64) -> str {
     let detail = "${format_session_age(info.updated_ms, now_ms)} · ${msgs}"
     if !info.parent_id.is_empty() { detail.push(" · forked") }
     if !info.revert_message_id.is_empty() { detail.push(" · undone") }
+    if info.archived { detail.push(" · archived") }
     detail
 }
 
@@ -456,6 +459,15 @@ pub fn remove_session_info(sessions: std.Vec<SessionInfo>, session_id: str) -> s
     let out: std.Vec<SessionInfo> = []
     for existing in sessions {
         if existing.id != session_id { out.push(existing.clone()) }
+    }
+    out
+}
+
+pub fn filter_archived_sessions(sessions: std.Vec<SessionInfo>, include_archived: bool) -> std.Vec<SessionInfo> {
+    if include_archived { return sessions.clone() }
+    let out: std.Vec<SessionInfo> = []
+    for info in sessions {
+        if !info.archived { out.push(info.clone()) }
     }
     out
 }

@@ -19,6 +19,8 @@ test "session titles ages and labels are compact" {
     assert format_session_detail(info, 121000) == "2m ago · 4 msgs · forked"
     info.revert_message_id = "m2"
     assert format_session_detail(info, 121000) == "2m ago · 4 msgs · forked · undone"
+    info.archived = true
+    assert format_session_detail(info, 121000) == "2m ago · 4 msgs · forked · undone · archived"
 }
 
 test "session to_llm_messages honors compaction checkpoints and revert boundary" {
@@ -214,4 +216,25 @@ test "render_replay_entry renders user assistant tool and compaction entries" {
     assert cmp_out.contains("∴ Compacted checkpoint")
     let ascii_caps = TermCaps { color: false, unicode: false, width: 80 }
     assert render_replay_entry(cmp_msg, ascii_caps).contains("Compacted checkpoint")
+}
+
+test "session archived defaults false for legacy JSON and filters cleanly" {
+    let legacy = "{\"id\":\"ses_old\",\"parent_id\":\"\",\"title\":\"Legacy\",\"directory\":\"/repo\",\"created_ms\":10,\"updated_ms\":20,\"revert_message_id\":\"\",\"message_count\":2,\"tokens\":{\"input\":1,\"output\":2,\"reasoning\":0}}"
+    let decoded = std.json.decode<SessionInfo>(legacy)?
+    assert decoded.id == "ses_old"
+    assert !decoded.archived
+    assert !format_session_detail(decoded, 20).contains("archived")
+
+    let active = new_session_info("ses_a", "", "Active", "/repo", 100)
+    let arch = new_session_info("ses_b", "", "Archived", "/repo", 200)
+    arch.archived = true
+    let list: std.Vec<SessionInfo> = [active, arch]
+
+    let hidden = filter_archived_sessions(list, false)
+    assert hidden.len() == 1
+    assert hidden[0].id == "ses_a"
+
+    let shown = filter_archived_sessions(list, true)
+    assert shown.len() == 2
+    assert shown[1].archived
 }
