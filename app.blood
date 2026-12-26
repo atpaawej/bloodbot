@@ -723,7 +723,7 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                 },
                 .Status => {
                     let label = if cfg.session_id.is_empty() { "new session (unsaved draft)" } else { cfg.session_id.clone() }
-                    cli_commit_out(mut screen, "Provider: ${active_provider_id(cfg)}\nModel: ${cfg.model}\nSession: $label\nWorkspace: ${cfg.workspace}\nAuth: ${mask_secret(cfg.api_key)}\n", live_caps, raw_ok)?
+                    cli_commit_out(mut screen, "Provider: ${active_provider_id(cfg)}\nModel: ${cfg.model}\nWeb: ${if active_web_config(cfg.state_dir).search_backend.is_empty() { "(none)" } else { active_web_config(cfg.state_dir).search_backend }}\nSession: $label\nWorkspace: ${cfg.workspace}\nAuth: ${mask_secret(cfg.api_key)}\n", live_caps, raw_ok)?
                 },
                 .Compact(focus) => {
                     if raw_ok {
@@ -922,12 +922,40 @@ priv fn cli_login_wizard(cfg: Config, arg: str, mut screen: ScreenState, mut pen
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, C }
     fails { BotError, std.sys.IoError, std.Malformed } {
     let caps = detect_term_caps(false, std.sys.Env.var("TERM") ?? "", cli_live_size(raw_ok)?.cols)
-    let provider_items = cli_provider_picker_items(cfg, load_custom_providers(cfg.state_dir))
+    let provider_items: std.Vec<PickerItem> = []
+    let web_cfg = active_web_config(cfg.state_dir)
+    provider_items.push(PickerItem { value: "web", label: "Web search", detail: if web_cfg.search_backend.is_empty() { "not configured" } else { web_cfg.search_backend.clone() } })
+    for item in cli_provider_picker_items(cfg, load_custom_providers(cfg.state_dir)) { provider_items.push(item.clone()) }
     let id = arg.clone()
     if id.is_empty() {
         id = match cli_prompt("Login · Choose provider", "", false, false, provider_items, "No matching providers", caps, mut screen, mut pending, mut eof)? {
             .Submit(v) | .Pick(v) => v, _ => return cfg.clone(),
         }
+    }
+    if id == "web" || id == "websearch" {
+        let items: std.Vec<PickerItem> = []
+        for spec in builtin_web_backends() {
+            let configured = if spec.id == "searxng" { !web_cfg.searxng_url.is_empty() } else { !web_key(cfg.state_dir, spec.id).is_empty() }
+            items.push(PickerItem { value: spec.id.clone(), label: spec.name.clone(), detail: if web_cfg.search_backend == spec.id { "active" } else if configured { "configured" } else { "" } })
+        }
+        let selected = match cli_prompt("Web search · Choose backend", "", false, false, items, "", caps, mut screen, mut pending, mut eof)? {
+            .Pick(v) | .Submit(v) => v, _ => return cfg.clone(),
+        }
+        let .Some(spec) = find_web_backend(selected) else { fail bot_err("Unknown web backend") }
+        let next = web_cfg.clone()
+        if selected == "searxng" {
+            let url = match cli_prompt("Web search · SearXNG · Base URL", next.searxng_url, false, false, [], "", caps, mut screen, mut pending, mut eof)? { .Submit(v) => v, _ => return cfg.clone() }
+            if !(url.starts_with("http://") || url.starts_with("https://")) { fail bot_err("Base URL must start with http:// or https://") }
+            next.searxng_url = url
+        } else {
+            let key = match cli_prompt("Web search · ${spec.name} · API key (Enter keeps existing)", "", true, false, [], "", caps, mut screen, mut pending, mut eof)? { .Submit(v) => v, _ => return cfg.clone() }
+            if !key.is_empty() { set_api_key_credential(cfg.state_dir, "web:$selected", key)? }
+            else if web_key(cfg.state_dir, selected).is_empty() { fail bot_err("An API key is required") }
+        }
+        next.search_backend = selected.clone(); next.fetch_backend = selected.clone()
+        save_web_config(cfg.state_dir, next)?
+        cli_commit_out(mut screen, "Web: $selected\n", caps, raw_ok)?
+        return cfg.clone()
     }
     if id.starts_with("custom:") {
         let next = cli_apply_provider(cfg, id, "")?

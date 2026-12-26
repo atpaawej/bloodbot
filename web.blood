@@ -1,0 +1,175 @@
+namespace bloodbot;
+
+@derive(std.Eq, std.Json)
+pub struct WebConfig { search_backend: str = "", fetch_backend: str = "", searxng_url: str = "" }
+pub struct WebBackendSpec { id: str, name: str, api_key_env: str, supports_fetch: bool }
+pub struct WebResult { title: str, url: str, snippet: str, date: str }
+pub fn builtin_web_backends() -> std.Vec<WebBackendSpec> {
+    [
+        WebBackendSpec { id: "exa", name: "Exa", api_key_env: "EXA_API_KEY", supports_fetch: true },
+        WebBackendSpec { id: "tinyfish", name: "TinyFish", api_key_env: "TINYFISH_API_KEY", supports_fetch: true },
+        WebBackendSpec { id: "tavily", name: "Tavily", api_key_env: "TAVILY_API_KEY", supports_fetch: true },
+        WebBackendSpec { id: "firecrawl", name: "Firecrawl", api_key_env: "FIRECRAWL_API_KEY", supports_fetch: true },
+        WebBackendSpec { id: "brave", name: "Brave Search", api_key_env: "BRAVE_API_KEY", supports_fetch: false },
+        WebBackendSpec { id: "searxng", name: "SearXNG", api_key_env: "SEARXNG_URL", supports_fetch: false },
+    ]
+}
+pub fn find_web_backend(id: str) -> Option<WebBackendSpec> {
+    for spec in builtin_web_backends() { if spec.id == id { return .Some(spec.clone()) } }
+    .None
+}
+pub fn load_web_config(state_dir: str) -> WebConfig needs { std.sys.Fs } {
+    try { std.json.decode<WebConfig>(std.sys.Fs.read_text(std.path.join(state_dir, "web.json"))?)? }
+    catch { _ => WebConfig {} }
+}
+pub fn save_web_config(state_dir: str, cfg: WebConfig) needs { std.sys.Fs } fails { BotError } {
+    try { std.sys.Fs.make_dir_all(state_dir)?; std.sys.write_text(std.path.join(state_dir, "web.json"), std.json.encode(cfg))? }
+    catch { _ => fail bot_err("Cannot save web configuration") }
+}
+pub fn web_key(state_dir: str, id: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let entries = try { load_auth_entries(state_dir)? } catch { _ => [] }
+    for entry in entries { if entry.provider_id == "web:$id" && !entry.access_token.is_empty() { return entry.access_token.clone() } }
+    if find_web_backend(id) is .Some(spec) { if id != "searxng" { return std.sys.Env.var(spec.api_key_env) ?? "" } }
+    ""
+}
+pub fn active_web_config(state_dir: str) -> WebConfig needs { std.sys.Fs, std.sys.Env } {
+    let cfg = load_web_config(state_dir)
+    if cfg.search_backend.is_empty() {
+        for spec in builtin_web_backends() {
+            if cfg.search_backend.is_empty() && (!(std.sys.Env.var(spec.api_key_env) ?? "").is_empty() || !web_key(state_dir, spec.id).is_empty()) {
+                cfg.search_backend = spec.id.clone(); cfg.fetch_backend = spec.id.clone()
+            }
+        }
+    }
+    if cfg.searxng_url.is_empty() { cfg.searxng_url = std.sys.Env.var("SEARXNG_URL") ?? "" }
+    cfg
+}
+pub fn web_headers(id: str, key: str) -> std.Vec<str> {
+    if key.is_empty() { return [] }
+    match id { "exa" => ["x-api-key: $key"], "tinyfish" => ["X-API-Key: $key"], "brave" => ["X-Subscription-Token: $key"], _ => ["Authorization: Bearer $key"] }
+}
+pub fn web_request_body(id: str, input: str, limit: u64, fetch: bool) -> str {
+    let s = std.json.encode(input)
+    if fetch {
+        match id {
+            "exa" => "{\"ids\":[$s],\"text\":true}",
+            "tavily" => "{\"urls\":[$s]}",
+            "firecrawl" => "{\"url\":$s,\"formats\":[\"markdown\"]}",
+            _ => "{\"url\":$s}",
+        }
+    } else {
+        match id {
+            "exa" => "{\"query\":$s,\"numResults\":$limit,\"contents\":{\"text\":true}}",
+            "firecrawl" => "{\"query\":$s,\"limit\":$limit}",
+            _ => "{\"query\":$s,\"max_results\":$limit}",
+        }
+    }
+}
+pub fn parse_web_results(id: str, body: str) -> std.Vec<WebResult> fails { BotError } {
+    try {
+        let root = std.json.Cursor.new(std.bytes.of_str(body))
+        let rows = std.json.Cursor.new(std.bytes.of_str(body))
+        if id == "brave" { rows = root.field("web")?.field("results")? }
+        else if id == "firecrawl" {
+            rows = root.field("data")?
+            let nested = try { rows.opt_field("web")? } catch { _ => .None }
+            if nested is .Some(web) { rows = web }
+        } else { rows = root.field("results")? }
+        let out: std.Vec<WebResult> = []
+        while rows.next_elem()? is .Some(row) {
+            let snippet = row.str_or("text", "")?
+            if snippet.is_empty() { snippet = row.str_or("content", "")? }
+            if snippet.is_empty() { snippet = row.str_or("description", "")? }
+            if snippet.is_empty() { snippet = row.str_or("snippet", "")? }
+            out.push(WebResult { title: row.str_or("title", "Untitled")?, url: row.str_or("url", "")?, snippet, date: row.str_or("publishedDate", row.str_or("published_date", "")?)? })
+        }
+        out
+    } catch { _ => fail bot_err("Invalid web search response") }
+}
+pub fn format_web_search_results(results: std.Vec<WebResult>) -> str {
+    let out = ""; let n: u64 = 0
+    for result in results {
+        n = n + 1
+        out.push("$n. [${result.title}](${result.url})\n${result.snippet}")
+        if !result.date.is_empty() { out.push("\n${result.date}") }
+        out.push("\n\n")
+    }
+    if out.is_empty() { "No results found." } else { out }
+}
+pub fn html_to_readable_text(html: str, max_chars: u64) -> str {
+    let out = ""; let i: u64 = 0; let hidden = ""; let space = false
+    let lower = html.lower()
+    while i < html.len() {
+        if html[i..].starts_with("<") {
+            let end = i
+            while end < html.len() && !html[end..].starts_with(">") { end = end + 1 }
+            let tag = lower[i..end]
+            if tag.starts_with("<script") { hidden = "script" }
+            else if tag.starts_with("<style") { hidden = "style" }
+            else if (!hidden.is_empty()) && tag.starts_with("</$hidden") { hidden = "" }
+            space = true; i = std.num.min(end + 1, html.len()); continue
+        }
+        let end = i + 1
+        while end < html.len() && !html.is_char_boundary(end) { end = end + 1 }
+        let ch = html[i..end]
+        if hidden.is_empty() {
+            if ch == " " || ch == "\n" || ch == "\r" || ch == "\t" { space = true }
+            else { if space && !out.is_empty() { out.push(" ") }; space = false; out.push(ch) }
+        }
+        i = end
+    }
+    for (entity, value) in [("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&amp;", "&")] { out = out.replace(entity, value) }
+    let clean = ""
+    for part in out.split(" ") {
+        if part.is_empty() { continue }
+        if !clean.is_empty() { clean.push(" ") }
+        clean.push(part)
+    }
+    clean[0..clean.floor_char_boundary(std.num.min(clean.len(), max_chars))].trim()
+}
+pub fn parse_web_fetch(id: str, body: str) -> str fails { BotError } {
+    try {
+        let root = std.json.Cursor.new(std.bytes.of_str(body))
+        if id == "firecrawl" { return root.field("data")?.str_or("markdown", "")? }
+        if id == "tinyfish" { return root.str_or("markdown", root.str_or("content", root.str_or("text", "")?)?)? }
+        let rows = root.field("results")?
+        let out = ""
+        while rows.next_elem()? is .Some(row) { out.push(row.str_or("text", row.str_or("raw_content", "")?)?); out.push("\n") }
+        out
+    } catch { _ => fail bot_err("Invalid web fetch response") }
+}
+pub fn web_endpoint(id: str, fetch: bool, cfg: WebConfig) -> str needs { std.sys.Env } {
+    let path = if fetch { match id { "exa" => "/contents", "tavily" => "/extract", "firecrawl" => "/v2/scrape", _ => "/fetch" } }
+        else { match id { "firecrawl" => "/v2/search", "brave" => "/res/v1/web/search", _ => "/search" } }
+    let base = std.sys.Env.var("BLOODBOT_WEB_BASE_URL") ?? ""
+    if base.is_empty() { base = match id { "exa" => "https://api.exa.ai", "tinyfish" => if fetch { "https://api.fetch.tinyfish.ai" } else { "https://api.search.tinyfish.ai" }, "tavily" => "https://api.tavily.com", "firecrawl" => "https://api.firecrawl.dev", "brave" => "https://api.search.brave.com", _ => cfg.searxng_url.clone() } }
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    "$base$path"
+}
+pub fn run_web_search(state_dir: str, query: str, max_results: u64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { BotError } {
+    if query.trim().is_empty() { fail bot_err("Search query must not be empty") }
+    let cfg = active_web_config(state_dir); let id = cfg.search_backend
+    let .Some(spec) = find_web_backend(id) else { fail bot_err("Configure web search with /login -> Web search or set EXA_API_KEY, TINYFISH_API_KEY, TAVILY_API_KEY, FIRECRAWL_API_KEY, BRAVE_API_KEY, or SEARXNG_URL") }
+    let key = web_key(state_dir, id)
+    if id != "searxng" && key.is_empty() { fail bot_err("Run /login -> Web search or set ${spec.api_key_env}") }
+    let limit = std.num.min(std.num.max(max_results, 1), 20)
+    let endpoint = web_endpoint(id, false, cfg)
+    let response = if id == "brave" || id == "searxng" { http_get_headers("$endpoint?format=json&q=${url_encode_component(query)}&count=$limit", web_headers(id, key), 30000)? }
+        else { http_post_json_headers(endpoint, web_headers(id, key), web_request_body(id, query, limit, false), 30000)? }
+    if response.status < 200 || response.status >= 300 { fail bot_err("Web search HTTP ${response.status}") }
+    let results = parse_web_results(id, response.body)?
+    let bounded: std.Vec<WebResult> = []
+    for row in results { if bounded.len() < limit { bounded.push(row.clone()) } }
+    format_web_search_results(bounded)
+}
+pub fn run_web_fetch(state_dir: str, url: str, max_chars: u64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { BotError } {
+    if !(url.starts_with("https://") || url.starts_with("http://")) { fail bot_err("URL must start with http:// or https://") }
+    let cfg = active_web_config(state_dir); let id = cfg.fetch_backend
+    let backend = false
+    if find_web_backend(id) is .Some(spec) { backend = spec.supports_fetch }
+    let response = if backend { http_post_json_headers(web_endpoint(id, true, cfg), web_headers(id, web_key(state_dir, id)), web_request_body(id, url, 0, true), 30000)? }
+        else { http_get(url, "", 30000)? }
+    if response.status < 200 || response.status >= 300 { fail bot_err("Web fetch HTTP ${response.status}") }
+    let text = if backend { parse_web_fetch(id, response.body)? } else { response.body }
+    html_to_readable_text(text, std.num.min(max_chars, 200000))
+}

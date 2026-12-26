@@ -132,6 +132,73 @@ def self_http():
         assert requests[0][0]=='/v1/chat/completions'
 
 
+def web_tools(binary):
+    hits=[]
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self,*args): pass
+        def reply(self,value):
+            data=value.encode() if isinstance(value,str) else json.dumps(value).encode()
+            self.send_response(200); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data)
+        def do_GET(self):
+            hits.append((self.path,None,None))
+            self.reply('<style>HIDDEN</style><h1>Readable &amp; clean</h1><script>HIDDEN</script>')
+        def do_POST(self):
+            body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            hits.append((self.path,self.headers.get('x-api-key'),body))
+            if self.path=='/search': self.reply({'results':[{'title':'Local proof','url':'https://example.test','text':'Search snippet'}]}); return
+            if self.path=='/contents': self.reply({'results':[{'text':'<p>Backend &amp; clean</p>'}]}); return
+            messages=body.get('messages',[])
+            prompt=next((m.get('content','') for m in reversed(messages) if m['role']=='user'),'')
+            if any(m['role']=='tool' for m in messages): msg={'role':'assistant','content':'WEB_DONE'}
+            else:
+                name='web_fetch' if 'fetch' in prompt else 'web_search'
+                args={'url':origin+'/page'} if name=='web_fetch' else {'query':'proof'}
+                msg={'role':'assistant','content':None,'tool_calls':[{'id':'web-call','type':'function','function':{'name':name,'arguments':json.dumps(args)}}]}
+            self.reply({'choices':[{'message':msg,'finish_reason':'stop'}]})
+    srv=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler)
+    thr=threading.Thread(target=srv.serve_forever,daemon=True); thr.start()
+    origin=f'http://127.0.0.1:{srv.server_port}'
+    try:
+        with sandbox(origin+'/v1') as (env,workspace,state):
+            for name in ('EXA_API_KEY','TINYFISH_API_KEY','TAVILY_API_KEY','FIRECRAWL_API_KEY','BRAVE_API_KEY','SEARXNG_URL'): env.pop(name,None)
+            env['BLOODBOT_WEB_BASE_URL']=origin
+            code,out=run(binary,env,'--session','unconfigured','search proof')
+            assert code==0,out
+            assert '/login' in (state/'sessions/unconfigured.jsonl').read_text()
+            code,out=run(binary,env,'--session','direct','fetch proof')
+            assert code==0,out
+            transcript=(state/'sessions/direct.jsonl').read_text()
+            assert 'Readable & clean' in transcript and 'HIDDEN' not in transcript,transcript
+            master,slave=pty.openpty()
+            child=subprocess.Popen([binary,'--no-color'],env=env,stdin=slave,stdout=slave,stderr=slave)
+            raw=bytearray()
+            def expect(text):
+                deadline=time.monotonic()+15
+                while text not in raw.decode(errors='replace'):
+                    assert time.monotonic()<deadline,raw.decode(errors='replace')
+                    if select.select([master],[],[],.1)[0]: raw.extend(os.read(master,65536))
+            try:
+                expect('❯'); os.write(master,b'/login\r'); expect('Web search')
+                raw.clear(); os.write(master,b'web\r'); expect('Exa')
+                for name in ('TinyFish','Tavily','Firecrawl','Brave Search','SearXNG'):
+                    expect(name)
+                os.write(master,b'\r'); expect('API key')
+                raw.clear(); os.write(master,b'web-proof-secret'); expect('•'); assert b'web-proof-secret' not in raw
+                os.write(master,b'\r'); expect('Web: exa')
+                os.write(master,b'/quit\r'); child.wait(timeout=5)
+            finally: stop(child); os.close(master); os.close(slave)
+            auth=json.loads((state/'auth.json').read_text())
+            assert any(e['provider_id']=='web:exa' and e['access_token']=='web-proof-secret' for e in auth)
+            assert stat.S_IMODE((state/'auth.json').stat().st_mode)==0o600
+            assert json.loads((state/'web.json').read_text())['search_backend']=='exa'
+            for session,prompt,expected in [('search','search proof','Search snippet'),('fetch','fetch proof','Backend & clean')]:
+                code,out=run(binary,env,'--session',session,prompt); assert code==0,out
+                assert expected in (state/f'sessions/{session}.jsonl').read_text()
+            assert any(path=='/search' and key=='web-proof-secret' and body['query']=='proof' for path,key,body in hits)
+            assert any(path=='/contents' and key=='web-proof-secret' for path,key,body in hits)
+    finally: srv.shutdown(); srv.server_close(); thr.join()
+
+
 def scenario(binary, kind):
     with server(error=kind=='error',tools=kind=='tools',mcp=kind=='mcp') as (url, requests), sandbox(url) as (env, workspace, state):
         if kind=='mcp':
@@ -1092,6 +1159,7 @@ for line in sys.stdin:
 def main():
     parser=argparse.ArgumentParser(); parser.add_argument('--self-test',action='store_true'); parser.add_argument('--binary',default='build/bloodbot'); args=parser.parse_args()
     tests=[('terminal screen',self_screen),('HTTP stand-in',self_http)] if args.self_test else [(name,lambda name=name:scenario(str(Path(args.binary).resolve()),name)) for name in ('help','tools','error','codex_responses','anthropic_messages','pty','sessions','login_wizard','slash_menu','codex_oauth','visual_streaming','tui_reliability','mcp')]
+    if not args.self_test: tests.append(('web_tools',lambda:web_tools(str(Path(args.binary).resolve()))))
     failures=0
     for name, test in tests:
         try: test(); print('PASS:',name)

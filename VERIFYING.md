@@ -1185,3 +1185,32 @@ composer pass completed 12/13 because slash_menu still used Ctrl+C to clear a
 draft. Its input was updated to double Esc before the final successful pass.
 No commits or pushes were made; the pre-existing tracked tools/ci/__pycache__
 change remains unstaged.
+
+## Web search and fetch (2026-12-27)
+
+Final proof: `bash tools/ci/verify.sh` exited **0** against rebuilt
+`build/bloodbot`: **206/206 native tests**, **2/2 harness self-tests**, and
+**14/14 CLI/PTY scenarios** passed. No native tests failed, skipped, or were
+refused. Full output: `/tmp/web-verify-final.log`. Four new pure tests cover the
+six-backend registry, config JSON, request/header builders, all six search
+response shapes, four backend fetch response shapes, formatting, and HTML
+stripping/truncation. The isolated `web_tools` binary scenario also passed.
+
+The web real pass used temporary workspace/state directories and a loopback HTTP
+stand-in. It verified the visible Web search login group and six backend rows,
+masked Exa key entry, saved `web:exa` credentials with mode 0600, persisted web
+configuration, authenticated search and backend fetch, unconfigured direct HTTP
+fetch with HTML/script/style stripping, and actionable unconfigured search errors.
+Existing inline TUI and CLI scenarios passed; agent.blood and terminal ownership
+were unchanged. Live third-party APIs were not called; external service behavior,
+redirecting pages, and every backend's interactive configuration were not verified
+against live services. Pure tests cover their request/response handling.
+
+Intermediate failures were corrected: the group initially fell below the picker
+viewport, so it was moved to the first row; the new PTY script initially used
+unsupported Ctrl+U, then was corrected to inspect all six visible entries. An
+initial native run also identified registry-count/name expectations and the
+summary-key fixture, corrected before the final complete pass. An overlapping
+check superseded the first compilation attempt. None of these intermediate runs
+are claimed as final proof. No commits or pushes; tools/ci/__pycache__ remains
+unstaged.

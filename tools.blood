@@ -8,6 +8,8 @@ pub struct ToolOutput { ok: bool, summary: str, content: str }
 
 pub fn builtin_tool_specs() -> std.Vec<ToolSpec> {
     [
+        ToolSpec { name: "web_search", description: "Search the web.", parameters_json: r#"{"type":"object","properties":{"query":{"type":"string"},"max_results":{"type":"integer"}},"required":["query"],"additionalProperties":false}"#, summary_key: "query" },
+        ToolSpec { name: "web_fetch", description: "Fetch readable text from a web URL.", parameters_json: r#"{"type":"object","properties":{"url":{"type":"string"},"max_chars":{"type":"integer"}},"required":["url"],"additionalProperties":false}"#, summary_key: "" },
         ToolSpec { name: "read", description: "Read a UTF-8 file.", parameters_json: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}"#, summary_key: "path" },
         ToolSpec { name: "write", description: "Write a UTF-8 file.", parameters_json: r#"{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"],"additionalProperties":false}"#, summary_key: "path" },
         ToolSpec { name: "edit", description: "Replace the first exact occurrence of old_text.", parameters_json: r#"{"type":"object","properties":{"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"}},"required":["path","old_text","new_text"],"additionalProperties":false}"#, summary_key: "path" },
@@ -64,6 +66,10 @@ pub fn resolve_path(workspace: str, path: str) -> str {
     if workspace.ends_with("/") { "$workspace$path" } else { "$workspace/$path" }
 }
 
+@derive(std.Json)
+struct WebSearchArgs { query: str, max_results: u64 = 5 }
+@derive(std.Json)
+struct WebFetchArgs { url: str, max_chars: u64 = 20000 }
 @derive(std.Json)
 struct PathArgs { path: str }
 @derive(std.Json)
@@ -175,6 +181,8 @@ pub fn execute_tool_result(name: str, args_json: str, cfg: Config) -> ToolOutput
                 let args = std.json.decode<SkillSaveArgs>(args_json)?
                 std.json.encode(save_skill(cfg.state_dir, args.name, args.description, args.body)?)
             },
+            "web_search" => { let args = std.json.decode<WebSearchArgs>(args_json)?; run_web_search(cfg.state_dir, args.query, args.max_results)? },
+            "web_fetch" => { let args = std.json.decode<WebFetchArgs>(args_json)?; run_web_fetch(cfg.state_dir, args.url, args.max_chars)? },
             "memory_search" => {
                 let args = std.json.decode<MemoryArgs>(args_json)?
                 std.json.encode(Store.search_memory(args.query, args.limit)?)

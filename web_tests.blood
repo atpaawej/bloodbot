@@ -1,0 +1,37 @@
+namespace bloodbot;
+
+test "web registry and configuration round trip" {
+    assert builtin_web_backends().len() == 6
+    for spec in builtin_web_backends() { assert find_web_backend(spec.id).is_some() }
+    assert find_web_backend("unknown").is_none()
+    let cfg = WebConfig { search_backend: "exa", fetch_backend: "exa", searxng_url: "http://localhost" }
+    assert std.json.decode<WebConfig>(std.json.encode(cfg))? == cfg
+}
+test "web request builders and headers" {
+    for spec in builtin_web_backends() {
+        assert web_request_body(spec.id, "quoted \"query", 3, false).contains("quoted")
+        assert web_request_body(spec.id, "https://example.com", 0, true).contains("https://example.com")
+    }
+    assert web_headers("exa", "secret") == ["x-api-key: secret"]
+    assert web_headers("brave", "secret") == ["X-Subscription-Token: secret"]
+    assert web_headers("tavily", "secret") == ["Authorization: Bearer secret"]
+}
+test "web parsers support all backends" {
+    for id in ["exa", "tinyfish", "tavily", "searxng"] {
+        let rows = parse_web_results(id, r#"{"results":[{"title":"Title","url":"https://example.com","content":"Snippet"}]}"#)?
+        assert rows.len() == 1
+        assert format_web_search_results(rows).contains("1. [Title](https://example.com)")
+    }
+    assert parse_web_results("brave", r#"{"web":{"results":[{"title":"B","description":"D"}]}}"#)?.len() == 1
+    assert parse_web_results("firecrawl", r#"{"data":{"web":[{"title":"F"}]}}"#)?.len() == 1
+    assert parse_web_fetch("exa", r#"{"results":[{"text":"Exa text"}]}"#)?.trim() == "Exa text"
+    assert parse_web_fetch("tavily", r#"{"results":[{"raw_content":"Tavily text"}]}"#)?.trim() == "Tavily text"
+    assert parse_web_fetch("firecrawl", r#"{"data":{"markdown":"Fire text"}}"#)? == "Fire text"
+    assert parse_web_fetch("tinyfish", r#"{"content":"Tiny text"}"#)? == "Tiny text"
+}
+test "web HTML stripping and truncation" {
+    assert html_to_readable_text("<STYLE>bad</STYLE><p>Hello &amp; world</p><script>hidden</script>", 100) == "Hello & world"
+    assert html_to_readable_text("<p>abcdef</p>", 3) == "abc"
+    assert html_to_readable_text("一二三", 4) == "一"
+    assert html_to_readable_text("text", 0) == ""
+}
