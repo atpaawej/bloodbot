@@ -29,7 +29,7 @@
 curl -fsSL https://raw.githubusercontent.com/atpaawej/bloodbot/main/install.sh | sh
 ```
 
-*Prebuilt binaries target Linux `x86_64` for `v0.0.1-alpha` (use WSL on Windows).*
+*Prebuilt binaries target Linux `x86_64` and macOS `arm64` for `v0.0.1-alpha` (use WSL on Windows).*
 
 ```bash
 bloodbot                        # start chatting
