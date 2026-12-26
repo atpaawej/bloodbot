@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Real binary verification using only Python's standard library."""
+import argparse
+import contextlib
+import http.server
+import json
+import os
+from pathlib import Path
+import pty
+import select
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.request
+from terminal_screen import Screen
+
+
+@contextlib.contextmanager
+def server(error=False, tools=False):
+    requests = []
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args): pass
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            requests.append((self.path, body))
+            index = len(requests)-1
+            msg = {'role': 'assistant', 'content': 'E2E_FINAL_REPLY'}
+            if tools and index < 3:
+                name, args = [('write_file', {'path':'proof.txt','content':'verified\n'}), ('read_file', {'path':'proof.txt'}), ('run_shell', {'command':'cat proof.txt > shell-proof.txt'})][index]
+                msg = {'role':'assistant','content':None,'tool_calls':[{'id':f'call{index}','type':'function','function':{'name':name,'arguments':json.dumps(args)}}]}
+            payload = json.dumps({'error':{'message':'synthetic unauthorized'}} if error else {'choices':[{'message':msg,'finish_reason':'stop'}]}).encode()
+            self.send_response(401 if error else 200)
+            self.send_header('Content-Type','application/json'); self.send_header('Content-Length',str(len(payload))); self.end_headers(); self.wfile.write(payload)
+    httpd = http.server.ThreadingHTTPServer(('127.0.0.1',0), Handler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True); thread.start()
+    try: yield f'http://127.0.0.1:{httpd.server_port}/v1', requests
+    finally: httpd.shutdown(); httpd.server_close(); thread.join()
+
+
+@contextlib.contextmanager
+def sandbox(url):
+    with tempfile.TemporaryDirectory(prefix='bloodbot-e2e-') as root:
+        workspace, state = Path(root)/'workspace', Path(root)/'state'
+        workspace.mkdir(); state.mkdir()
+        env = {k:v for k,v in os.environ.items() if not k.startswith(('BLOODBOT_', 'OPENAI_', 'OPENROUTER_'))}
+        env.update(BLOODBOT_WORKSPACE=str(workspace), BLOODBOT_STATE_DIR=str(state), BLOODBOT_BASE_URL=url, BLOODBOT_API_KEY='test-key-synthetic', TERM='xterm-256color', COLUMNS='120')
+        yield env, workspace, state
+
+
+def stop(child):
+    if child.poll() is None:
+        child.terminate()
+        try: child.wait(timeout=3)
+        except subprocess.TimeoutExpired: child.kill(); child.wait()
+
+
+def run(binary, env, *args, input=''):
+    child = subprocess.Popen([binary,*args],env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+    pid = child.pid
+    try:
+        out, err = child.communicate(input, timeout=20)
+        return child.returncode, out+err
+    finally: stop(child)
+
+
+def self_screen():
+    s=Screen(2,8)
+    for byte in '一x\rA\x1b[2GZ\n\rsecond\n\rthird'.encode(): s.feed(bytes([byte]))
+    assert s.history and 'third' in s.text()
+    s.feed(b'\x1b]0;title\x1b\\\x1b[2J\x1b[Hok'); assert s.text().startswith('ok')
+    assert not s.saw_alt_screen
+    s.feed(b'\x1b[?1049h'); assert s.saw_alt_screen
+    t=Screen(); t.feed(b'\x1b[?47h'); assert t.saw_alt_screen
+
+
+def self_http():
+    with server() as (url, requests):
+        response=urllib.request.urlopen(urllib.request.Request(url+'/chat/completions',data=b'{"messages":[]}',headers={'Content-Type':'application/json'}),timeout=3)
+        assert json.load(response)['choices'][0]['message']['content']=='E2E_FINAL_REPLY'
+        assert requests[0][0]=='/v1/chat/completions'
+
+
+def scenario(binary, kind):
+    with server(error=kind=='error',tools=kind=='tools') as (url, requests), sandbox(url) as (env, workspace, state):
+        if kind=='help':
+            for args, inp in [(('--help',),''),(('--no-color',),'/help\n/quit\n')]:
+                code,out=run(binary,env,*args,input=inp); assert code==0 and '/providers' in out and '/quit' in out, out
+        elif kind=='tools':
+            code,out=run(binary,env,'--session','proof','perform proof')
+            assert code==0 and out.count('E2E_FINAL_REPLY')==1, out
+            assert (workspace/'proof.txt').read_text()=='verified\n'
+            assert (workspace/'shell-proof.txt').read_text()=='verified\n'
+            messages=[json.loads(line) for line in (state/'sessions/proof.jsonl').read_text().splitlines()]
+            assert [m['role'] for m in messages]==['user','assistant','tool','assistant','tool','assistant','tool','assistant'], messages
+            assert messages[-1]['content']=='E2E_FINAL_REPLY' and len(requests)==4
+        elif kind=='error':
+            code,out=run(binary,env,'hello'); assert (code!=0 or 'Error:' in out) and '401' in out, out
+        elif kind=='transport':
+            for provider in ('anthropic','openai-codex'):
+                code,out=run(binary,env,'--provider',provider,'hello'); assert 'transport not implemented' in out, out
+            assert not requests
+        else:
+            master,slave=pty.openpty()
+            child=subprocess.Popen([binary,'--no-color'],env=env,stdin=slave,stdout=slave,stderr=slave)
+            pid=child.pid
+            os.close(slave); screen=Screen(); raw=bytearray()
+            def expect(needle):
+                deadline=time.monotonic()+15
+                while needle not in raw.decode(errors='replace'):
+                    assert time.monotonic()<deadline, raw.decode(errors='replace')
+                    if select.select([master],[],[],.1)[0]:
+                        data=os.read(master,65536); raw.extend(data); screen.feed(data)
+            try:
+                expect('bloodbot')
+                # Prompt against the isolated endpoint before switching to curated Ollama.
+                for command, expected in [('hello','E2E_FINAL_REPLY'),('/help','show commands'),('/providers','OpenRouter'),('/provider ollama','Provider: ollama'),('/models','Ollama models'),('/model local-proof','Model: local-proof'),('/status','Auth:'),('/login openai-codex','Codex OAuth authorize URL:'),('/new','Session: session-1')]:
+                    raw.clear(); os.write(master,(command+'\n').encode()); expect(expected)
+                    if command.startswith('/login'): expect('https://auth.openai.com/')
+                raw.clear(); os.write(master,b'/clear\n'); expect('bloodbot')
+                os.write(master,b'/quit\n'); expect('Goodbye.'); assert child.wait(timeout=5)==0
+                assert not screen.saw_alt_screen
+            finally: stop(child); os.close(master)
+
+
+def main():
+    parser=argparse.ArgumentParser(); parser.add_argument('--self-test',action='store_true'); parser.add_argument('--binary',default='build/bloodbot'); args=parser.parse_args()
+    tests=[('terminal screen',self_screen),('HTTP stand-in',self_http)] if args.self_test else [(name,lambda name=name:scenario(str(Path(args.binary).resolve()),name)) for name in ('help','tools','error','transport','pty')]
+    failures=0
+    for name, test in tests:
+        try: test(); print('PASS:',name)
+        except Exception as exc: failures+=1; print('FAIL:',name,repr(exc))
+    print(f'{len(tests)-failures}/{len(tests)} scenarios passed')
+    return bool(failures)
+
+if __name__=='__main__': raise SystemExit(main())

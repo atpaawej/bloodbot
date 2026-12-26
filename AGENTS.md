@@ -7,7 +7,7 @@ Blood package (`package.blood` + `.blood` files) — lightweight Hermes-style pe
 - Run `blood guide` for syntax/laws, `blood guide std` for typed stdlib signatures, and `blood guide list` for all topics.
 - Run `blood check` after every edit (auto-syncs disk).
 - Run `blood test --engine vm` for pure unit tests (works without Clang).
-- Run `blood test` and `blood build bloodbot.main -o ./bloodbot` when Clang 16+ is available.
+- Run `blood test` and `blood build bloodbot.main -o build/bloodbot` when Clang 16+ is available.
 
 ## Architecture & Orchestration
 
@@ -19,12 +19,16 @@ Blood package (`package.blood` + `.blood` files) — lightweight Hermes-style pe
   - Tools & Skills: `skills.blood`, `tools.blood`, `tools_tests.blood`
   - LLM transport: `llm.blood`, `llm_tests.blood`
   - Agent loop: `agent.blood`, `agent_tests.blood`
+  - Providers & Auth: `providers.blood`, `providers_tests.blood`, `auth.blood`, `auth_tests.blood`
+  - Slash commands & TUI: `commands.blood`, `commands_tests.blood`, `tui.blood`, `tui_tests.blood`
   - CLI entrypoint: `main.blood`
+  - Verification harness: `tools/ci/*`, `VERIFYING.md`
 
-## Verification
+## Verification Rule (MANDATORY — No Unproved Ships)
 
-- Follow `.agents/skills/verify/SKILL.md` for verifying changes.
-- A passing build or unit test is never **proof** — run a real pass on every affected **surface** before claiming done.
-- **Surfaces:** CLI / REPL (`bloodbot` binary).
-- **Safe boundary:** run against a temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR` and a local HTTP stand-in for `/chat/completions` so real user files and paid APIs are untouched.
-- **Process rule:** capture PIDs at spawn and stop only processes you started.
+- **Hard rule:** Before shipping, committing, or claiming any change is done, it **must be proved to work** on every affected **surface** using a real pass. A passing `blood check` or unit test is **never** proof.
+- Follow `.agents/skills/verify/SKILL.md` and run `bash tools/ci/verify.sh`.
+- **Surfaces:** CLI / inline scrollback TUI (`build/bloodbot` binary).
+- **Safe boundary:** run against a temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR` and a local HTTP stand-in for `/chat/completions` inside `tools/ci/bloodbot_e2e.py` so real user files and paid APIs are untouched.
+- **Process rule:** capture PIDs at spawn and stop only processes you started (never `pkill -f`).
+- **Honest reporting:** record exact verified counts and any blocked/unverified items in [VERIFYING.md](VERIFYING.md). Never skip, hide, or fake a refused check.
