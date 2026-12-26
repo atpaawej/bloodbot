@@ -1315,3 +1315,41 @@ PASS: memory_loop
 ```
 
 Remaining limitations: live paid-provider inference and macOS/arm64 execution were not exercised (loopback HTTP stand-in used). No commits or pushes; `tools/ci/__pycache__` remains unstaged.
+
+## `v0.0.1-alpha` release preparation — 2026-12-26
+
+Target: `build/bloodbot` (Linux x86_64, Clang 21.1.8 + Blood 0.0.19), CLI and inline scrollback TUI inside temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR` with local HTTP stand-ins only.
+
+Changes (owned files only: `agent.blood`, `install.sh`, `README.md`, `VERIFYING.md`):
+- **`agent.blood`**: Updated `build_system_prompt` opening line to position `bloodbot` as a lightweight personal agent (`"inspect, edit, research, and complete tasks"`), keeping `Available skills:` formatting and all `agent_tests.blood` assertions intact.
+- **`install.sh`** (new, executable, POSIX `#!/bin/sh`, `set -eu`): Downloads `bloodbot-${VERSION}-linux-x86_64.tar.gz` and `SHA256SUMS` into a `mktemp -d` directory with cleanup `trap`, resolves latest release tag via GitHub Releases API (`?per_page=1`, falling back to `v0.0.1-alpha` for prereleases), supports `BLOODBOT_VERSION` and `BLOODBOT_INSTALL_DIR` (default `$HOME/.local/bin`), verifies SHA-256 strictly (`sha256sum` or `shasum -a 256`), installs with `chmod 0755`, prints PATH guidance if needed, and rejects unsupported OS/arch with a clear message. Verified with `sh -n install.sh`.
+- **`README.md`**: Added the one-line `curl -fsSL https://raw.githubusercontent.com/atpaawej/bloodbot/main/install.sh | sh` installer command and Linux `x86_64` / WSL note under `## Quick start`.
+
+Final proof: `chmod +x install.sh && sh -n install.sh && bash tools/ci/verify.sh` exited **0**:
+
+```text
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=218 executed=29 passed=218 failed=0 skipped=0 refused=0 cached=189
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+PASS: mcp
+PASS: web_tools
+PASS: memory_loop
+15/15 scenarios passed
+```
+
+Remaining limitations: live GitHub release download (`curl | sh` end-to-end against published tag), live paid-provider inference, and macOS/arm64 execution are not yet verified here (the orchestrator handles git tag/release and live `curl | sh` verification). No commits, pushes, tags, or releases performed; `tools/ci/__pycache__` remains unstaged.

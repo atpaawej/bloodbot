@@ -26,6 +26,12 @@
 ## Quick start
 
 ```bash
+curl -fsSL https://raw.githubusercontent.com/atpaawej/bloodbot/main/install.sh | sh
+```
+
+*Prebuilt binaries target Linux `x86_64` for `v0.0.1-alpha` (use WSL on Windows).*
+
+```bash
 bloodbot                        # start chatting
 bloodbot "summarize my notes"   # ask one question and exit
 bloodbot -c                     # continue your latest conversation
