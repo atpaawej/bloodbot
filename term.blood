@@ -50,26 +50,30 @@ pub fn merge_command_and_skill_items(prefix: str, skills: std.Vec<SkillInfo>) ->
     items
 }
 
-pub fn cli_prompt(title: str, initial: str, mask: bool, live_commands: bool, items: std.Vec<PickerItem>, empty_hint: str, caps: TermCaps, mut pending: std.Vec<u8>, mut eof: bool) -> PromptOutcome
-    needs { std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
-    cli_prompt_with_skills(title, initial, mask, live_commands, items, [], empty_hint, caps, mut pending, mut eof)?
+priv fn term_cols_from(packed: i32) -> u64 {
+    let c = unpack_cols(packed)
+    if c < 12 { 12 } else { c.to_u64() }
 }
 
-pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_commands: bool, items: std.Vec<PickerItem>, skills: std.Vec<SkillInfo>, empty_hint: str, caps: TermCaps, mut pending: std.Vec<u8>, mut eof: bool) -> PromptOutcome
-    needs { std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
-    let saved = cli_terminal("test -t 0 </proc/$$PPID/fd/0 && stty -g </dev/tty 2>/dev/null")?
-    if saved.is_empty() {
+priv fn term_rows_from(packed: i32) -> u64 {
+    let r = unpack_rows(packed)
+    if r < 1 { 24 } else { r.to_u64() }
+}
+
+pub fn cli_prompt(title: str, initial: str, mask: bool, live_commands: bool, items: std.Vec<PickerItem>, empty_hint: str, caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool) -> PromptOutcome
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Env, C } fails { std.sys.IoError, std.Malformed } {
+    cli_prompt_with_skills(title, initial, mask, live_commands, items, [], empty_hint, caps, mut screen, mut pending, mut eof)?
+}
+
+pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_commands: bool, items: std.Vec<PickerItem>, skills: std.Vec<SkillInfo>, empty_hint: str, caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool) -> PromptOutcome
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Env, C } fails { std.sys.IoError, std.Malformed } {
+    let is_tty = C.term_is_tty() == 1
+    if !is_tty {
         if !title.is_empty() { cli_print("${title}\n")? }
         cli_print(if caps.unicode { "❯ " } else { "> " })?
         return match cli_read_line(mut pending, mut eof)? { .Some(line) => .Submit(line), .None => .Eof }
     }
     let caps = caps.clone()
-    cli_print("\n")?
-    defer {
-        try { let _ = cli_terminal("stty '${saved}' </dev/tty 2>/dev/null")? }
-        catch { std.sys.IoError { .. } => {} }
-    }
-    let _ = cli_terminal("stty -icanon -echo -isig -icrnl min 1 time 0 </dev/tty")?
     let input: std.Vec<u8> = []
     let j: u64 = 0
     while j < initial.len() { input.push(initial.byte(j)); j = j + 1 }
@@ -77,39 +81,44 @@ pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_command
     let dismissed = false
     let parser = new_key_parser()
     let escape_wait = false
-    let prev_cols: u64 = 0
-    let renderer = new_renderer()
+    let in_buf = std.bytes.Bytes.zeroed(1024)
     defer {
-        try {
-            let erased = render_erase_footer(mut renderer)
-            if !erased.is_empty() { cli_print("\x1b[?2026h\x1b[?25l${erased}\x1b[?25h\x1b[?2026l")? }
+        if !live_commands {
+            let erased = erase_screen(mut screen)
+            if !erased.is_empty() { let _ = C.term_write(erased) }
         }
-        catch { std.sys.IoError { .. } => {} }
-        try { cli_print(render_reset_modes())? } catch { std.sys.IoError { .. } => {} }
     }
-    cli_print(render_bracketed_paste_on())?
+    let _ = C.term_write(render_bracketed_paste_on())
     while true {
         let text = decode_display_utf8(input)
         let choices = if live_commands { merge_command_and_skill_items(text, skills) } else { filter_picker_items(items, text) }
         let open = !dismissed && !choices.is_empty() && (!live_commands || (text.starts_with("/") && !text.contains(" ")))
         if selected >= choices.len() { selected = 0 }
-        let size = cli_term_size()?
+        let packed = C.term_size()
+        let size = TermSize { cols: term_cols_from(packed), rows: term_rows_from(packed) }
         caps.width = size.cols
         let displayed = prompt_displayed(text, mask, caps)
         let rendered = render_prompt_sized(PromptSpec { title: title.clone(), input: text.clone(), mask, items: if open { choices.clone() } else { [] }, selected, empty_hint: empty_hint.clone() }, caps, size)
-        let rows = visual_rows(rendered, size.cols)
-        let cursor_up = prompt_cursor_up_sized(rows, !title.is_empty(), displayed, caps)
+        let next_rows = screen_split_rows(rendered)
+        let cursor_up = prompt_cursor_up_sized(next_rows.len(), !title.is_empty(), displayed, caps)
         let cursor_col = prompt_cursor_col(displayed, caps)
-        let frame = set_footer_frame_sized(mut renderer, rendered, size.cols, prev_cols, cursor_up, cursor_col)
-        prev_cols = size.cols
-        if !frame.is_empty() { cli_print(frame)? }
+        let frame = paint_diff(mut screen, [], next_rows, size.cols, cursor_up, cursor_col)
+        if !frame.is_empty() { let _ = C.term_write(frame) }
         if pending.is_empty() {
-            let bytes = std.bytes.Bytes.new()
-            let size = std.sys.Stdio.read_in(mut bytes)?
-            if size == 0 {
+            let cur_wait: i32 = if escape_wait { 100 } else { -1 }
+            let ev = C.wait(cur_wait)
+            if (ev & EV_QUIT) != 0 {
+                return if live_commands { .Eof } else { .Cancel }
+            }
+            if (ev & EV_RESIZE) != 0 {
+                // Loop immediately to reflow with updated C.term_size().
+                if (ev & EV_STDIN) == 0 { continue }
+            }
+            let rn = C.term_read(mut in_buf.slice_mut(0, 1024))
+            if rn < 0 {
+                eof = true
                 if escape_wait {
                     escape_wait = false
-                    let _ = cli_terminal("stty min 1 time 0 </dev/tty")?
                     if flush_lone_escape(mut parser).is_some() {
                         if !live_commands { return .Cancel }
                         dismissed = true
@@ -118,18 +127,29 @@ pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_command
                 }
                 return .Eof
             }
-            for byte in bytes.view_of() { pending.push(byte) }
+            if rn == 0 {
+                if escape_wait {
+                    escape_wait = false
+                    if flush_lone_escape(mut parser).is_some() {
+                        if !live_commands { return .Cancel }
+                        dismissed = true
+                    }
+                }
+                continue
+            }
+            let k: u64 = 0
+            let count = rn.to_u64()
+            let view = in_buf.view_of()
+            while k < count { pending.push(view[k]); k = k + 1 }
         }
         let raw_byte = pending[0]
         pending = pending.slice(1, pending.len())
         if escape_wait {
             escape_wait = false
-            let _ = cli_terminal("stty min 1 time 0 </dev/tty")?
         }
         let event = push_key_byte(mut parser, raw_byte)
         if raw_byte == 27 && parser.in_esc && parser.esc_buf.is_empty() {
             escape_wait = true
-            let _ = cli_terminal("stty min 0 time 1 </dev/tty")?
         }
         let byte: u8 = match event {
             .None => { continue },
@@ -190,22 +210,22 @@ pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_command
     .Eof
 }
 
-pub fn cli_compose(caps: TermCaps, mut pending: std.Vec<u8>, mut eof: bool) -> Option<str>
-    needs { std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
-    cli_compose_with_skills(caps, [], mut pending, mut eof)?
+pub fn cli_compose(caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool) -> Option<str>
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Env, C } fails { std.sys.IoError, std.Malformed } {
+    cli_compose_with_skills(caps, [], mut screen, mut pending, mut eof)?
 }
 
-pub fn cli_compose_with_skills_initial(caps: TermCaps, skills: std.Vec<SkillInfo>, initial: str, mut pending: std.Vec<u8>, mut eof: bool) -> Option<str>
-    needs { std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
-    match cli_prompt_with_skills("", initial, false, true, [], skills, "", caps, mut pending, mut eof)? {
+pub fn cli_compose_with_skills_initial(caps: TermCaps, skills: std.Vec<SkillInfo>, initial: str, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool) -> Option<str>
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Env, C } fails { std.sys.IoError, std.Malformed } {
+    match cli_prompt_with_skills("", initial, false, true, [], skills, "", caps, mut screen, mut pending, mut eof)? {
         .Submit(text) | .Pick(text) => .Some(text),
         _ => .None,
     }
 }
 
-pub fn cli_compose_with_skills(caps: TermCaps, skills: std.Vec<SkillInfo>, mut pending: std.Vec<u8>, mut eof: bool) -> Option<str>
-    needs { std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
-    cli_compose_with_skills_initial(caps, skills, "", mut pending, mut eof)?
+pub fn cli_compose_with_skills(caps: TermCaps, skills: std.Vec<SkillInfo>, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool) -> Option<str>
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Env, C } fails { std.sys.IoError, std.Malformed } {
+    cli_compose_with_skills_initial(caps, skills, "", mut screen, mut pending, mut eof)?
 }
 
 

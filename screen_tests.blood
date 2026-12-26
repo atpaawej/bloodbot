@@ -1,0 +1,179 @@
+namespace bloodbot;
+
+priv fn test_screen_sync(s: str) -> str {
+    "\x1b[?2026h\x1b[?25l${s}\x1b[?25h\x1b[?2026l"
+}
+
+priv fn assert_no_alt_screen(s: str) {
+    assert !s.contains("?1049")
+    assert !s.contains("?1047")
+    assert !s.contains("?47")
+}
+
+test "screen initial render paints all rows and parks cursor" {
+    let st = new_screen()
+    assert st == ScreenState { prev_rows: [], prev_cols: 0, parked_up: 0, cursor_col: 0 }
+
+    let rows: std.Vec<str> = ["status", "──────", "❯ hi", "──────"]
+    let out = paint_diff(mut st, [], rows, 80, 1, 5)
+    assert out == test_screen_sync("status\n──────\n❯ hi\n──────\r\x1b[1A\x1b[5G")
+    assert st == ScreenState {
+        prev_rows: ["status", "──────", "❯ hi", "──────"],
+        prev_cols: 80,
+        parked_up: 1,
+        cursor_col: 5
+    }
+    assert_no_alt_screen(out)
+}
+
+test "screen identical frame emits zero bytes" {
+    let st = new_screen()
+    let rows: std.Vec<str> = ["status", "──────", "❯ hi", "──────"]
+    let first = paint_diff(mut st, [], rows, 80, 1, 5)
+    assert !first.is_empty()
+
+    let idle = paint_diff(mut st, [], ["status", "──────", "❯ hi", "──────"], 80, 1, 5)
+    assert idle == ""
+    assert idle.len() == 0
+}
+
+test "screen spinner tick emits only row 0 and omits unchanged rows" {
+    let st = new_screen()
+    let _ = paint_diff(mut st, [], ["⠋ thinking", "──────", "❯ hi", "──────"], 80, 1, 5)
+
+    let tick = paint_diff(mut st, [], ["⠙ thinking", "──────", "❯ hi", "──────"], 80, 1, 5)
+    assert tick == test_screen_sync("\x1b[1B\x1b[3A\r\x1b[2K⠙ thinking\x1b[3B\r\x1b[1A\x1b[5G")
+    assert tick.contains("⠙ thinking")
+    assert !tick.contains("──────")
+    assert !tick.contains("❯ hi")
+    assert_no_alt_screen(tick)
+}
+
+test "screen typing emits only composer row and omits spinner and hairlines" {
+    let st = new_screen()
+    let _ = paint_diff(mut st, [], ["⠙ thinking", "──────", "❯ hi", "──────"], 80, 1, 5)
+
+    let typed = paint_diff(mut st, [], ["⠙ thinking", "──────", "❯ hi!", "──────"], 80, 1, 6)
+    assert typed == test_screen_sync("\x1b[1B\x1b[1A\r\x1b[2K❯ hi!\x1b[1B\r\x1b[1A\x1b[6G")
+    assert typed.contains("❯ hi!")
+    assert !typed.contains("⠙ thinking")
+    assert !typed.contains("──────")
+    assert_no_alt_screen(typed)
+}
+
+test "screen commit above live region writes commits once and repaints live rows" {
+    let st = new_screen()
+    let _ = paint_diff(mut st, [], ["old status", "❯ draft"], 80, 0, 8)
+
+    let out = paint_diff(
+        mut st,
+        ["assistant line 1", "assistant line 2\n"],
+        ["new status", "❯ draft"],
+        80,
+        0,
+        8
+    )
+    assert out == test_screen_sync("\r\x1b[1A\x1b[Jassistant line 1\nassistant line 2\nnew status\n❯ draft\r\x1b[8G")
+    assert st.prev_rows == ["new status", "❯ draft"]
+    assert st.prev_cols == 80
+    assert st.parked_up == 0
+    assert st.cursor_col == 8
+    assert_no_alt_screen(out)
+
+    // Subsequent identical frame emits 0 bytes and never reprints commits.
+    let idle = paint_diff(mut st, [], ["new status", "❯ draft"], 80, 0, 8)
+    assert idle == ""
+}
+
+test "screen shrinking live region clears trailing rows" {
+    let st = new_screen()
+    let _ = paint_diff(mut st, [], ["a", "b", "c", "d"], 80, 0, 0)
+
+    // Unchanged new bottom row: preserves "a" and "b", clears trailing rows with \x1b[J.
+    let shrunk_unchanged = paint_diff(mut st, [], ["a", "b"], 80, 0, 0)
+    assert shrunk_unchanged == test_screen_sync("\x1b[1A\r\x1b[J\x1b[1A")
+    assert shrunk_unchanged.contains("\x1b[J")
+    assert !shrunk_unchanged.contains("a")
+    assert !shrunk_unchanged.contains("b")
+    assert st.prev_rows == ["a", "b"]
+    assert_no_alt_screen(shrunk_unchanged)
+
+    // Changed new bottom row: rewrites row 0 and clears trailing row with \x1b[J.
+    let shrunk_changed = paint_diff(mut st, [], ["A"], 80, 0, 0)
+    assert shrunk_changed == test_screen_sync("\x1b[1A\r\x1b[2KA\x1b[J")
+    assert shrunk_changed.contains("\x1b[J")
+    assert_no_alt_screen(shrunk_changed)
+}
+
+test "screen growing live region appends only new rows" {
+    let st = new_screen()
+    let _ = paint_diff(mut st, [], ["row0", "row1"], 80, 0, 2)
+
+    let grown = paint_diff(mut st, [], ["row0", "row1", "row2"], 80, 0, 2)
+    assert grown == test_screen_sync("\n\r\x1b[2Krow2\r\x1b[2G")
+    assert grown.contains("row2")
+    assert !grown.contains("row0")
+    assert !grown.contains("row1")
+    assert st.prev_rows == ["row0", "row1", "row2"]
+    assert_no_alt_screen(grown)
+}
+
+test "screen resize forces clean redraw" {
+    let st = new_screen()
+    let _ = paint_diff(mut st, [], ["top", "❯ hi"], 80, 0, 5)
+
+    let resized = paint_diff(mut st, [], ["top", "❯ hi"], 40, 0, 5)
+    assert resized == test_screen_sync("\r\x1b[1A\x1b[Jtop\n❯ hi\r\x1b[5G")
+    assert st.prev_cols == 40
+    assert_no_alt_screen(resized)
+
+    // Same width again -> 0 bytes.
+    assert paint_diff(mut st, [], ["top", "❯ hi"], 40, 0, 5) == ""
+}
+
+test "screen cursor-only move does not redraw rows" {
+    let st = new_screen()
+    let _ = paint_diff(mut st, [], ["top", "❯ hi"], 80, 0, 5)
+
+    let moved = paint_diff(mut st, [], ["top", "❯ hi"], 80, 0, 3)
+    assert moved == test_screen_sync("\r\x1b[3G")
+    assert !moved.contains("top")
+    assert !moved.contains("❯ hi")
+    assert st.cursor_col == 3
+}
+
+test "screen erase resets cleanly and avoids alternate screen" {
+    let st = new_screen()
+    assert erase_screen(mut st) == ""
+
+    let _ = paint_diff(mut st, [], ["a", "b", "c"], 80, 2, 4)
+    let erased = erase_screen(mut st)
+    assert erased == test_screen_sync("\x1b[2B\r\x1b[2A\x1b[J")
+    assert st == new_screen()
+    assert erase_screen(mut st) == ""
+    assert_no_alt_screen(erased)
+}
+
+test "screen invalidate resets state and permits full repaint" {
+    let st = new_screen()
+    let _ = paint_diff(mut st, [], ["a", "b"], 80, 1, 2)
+    invalidate_screen(mut st)
+    assert st == new_screen()
+
+    let repainted = paint_diff(mut st, [], ["a", "b"], 80, 1, 2)
+    assert repainted == test_screen_sync("a\nb\r\x1b[1A\x1b[2G")
+    assert_no_alt_screen(repainted)
+}
+
+test "screen empty initial render emits zero bytes and clamps cursor" {
+    let st = new_screen()
+    let empty = paint_diff(mut st, [], [], 80, 5, 10)
+    assert empty == ""
+    assert st == ScreenState { prev_rows: [], prev_cols: 80, parked_up: 0, cursor_col: 0 }
+
+    let clamped = paint_diff(mut st, [], ["only"], 5, 99, 99)
+    assert clamped == test_screen_sync("only\r\x1b[5G")
+    assert st.parked_up == 0
+    assert st.cursor_col == 5
+    assert_no_alt_screen(clamped)
+}

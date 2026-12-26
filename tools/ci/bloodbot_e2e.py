@@ -173,7 +173,7 @@ def scenario(binary, kind):
                 raw.clear()
                 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
                 screen = Screen(24, 80)
-                os.write(master, b'\x1b[C'); drain(.3)
+                os.write(master, b'\x1b[C'); prompt(); drain(.3)
                 assert composer() == '❯', screen.text()
                 rules = [line for line in raw.decode().splitlines() if '─' in line]
                 assert rules and all(line.count('─') == 79 for line in rules), rules
@@ -502,6 +502,16 @@ def scenario(binary, kind):
                         # 3. Real ticking timer advanced beyond 0.0s!
                         timers = set(re.findall(r'\((\d+\.\d+)s\)', stream_raw))
                         assert any(t != '0.0' for t in timers), timers
+                        # 3b. ADR-001 row-diff proof: pure spinner-tick frames emit ZERO hairline bytes!
+                        sync_frames = re.findall(r'\x1b\[\?2026h\x1b\[\?25l(.*?)\x1b\[\?25h\x1b\[\?2026l', stream_raw, re.S)
+                        tick_frames = [
+                            f for f in sync_frames
+                            if re.search(r'\((?!0\.0s)\d+\.\d+s\)', f)
+                            and not any(tok in f for tok in ('show markdown', 'checking layout', 'TOK_ALPHA', 'TOK_BETA', 'Thought for', 'follow up'))
+                        ]
+                        assert tick_frames, f'no pure spinner-tick frames found in {len(sync_frames)} sync frames'
+                        for tf in tick_frames:
+                            assert ('─' * 20) not in tf, f'spinner-tick frame redrew hairline rule: {tf!r}'
                         # Clear the preserved mid-stream draft before sending the slow tool turn.
                         os.write(master, b'\x03')
                         time.sleep(0.05)
@@ -677,9 +687,9 @@ def scenario(binary, kind):
                     if command == 'hello':
                         assert '❯ hello' in screen.text() or '> hello' in screen.text(), screen.text()
                     if command.startswith('/login'): expect('https://auth.openai.com/')
-                    raw.clear(); expect('\x1b[?2004h'); expect('❯')
+                    expect('\x1b[?2004h'); expect('❯')
                 raw.clear(); os.write(master,b'/clear\r'); expect('bloodbot')
-                raw.clear(); expect('\x1b[?2004h'); expect('❯')
+                expect('\x1b[?2004h'); expect('❯')
                 os.write(master,b'/quit\r'); expect('Goodbye.'); assert child.wait(timeout=5)==0
                 assert not screen.saw_alt_screen
             finally: stop(child); os.close(master); os.close(slave)

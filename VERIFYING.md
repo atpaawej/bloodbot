@@ -727,3 +727,63 @@ PASS: tui_reliability
 ```
 
 Not verified: live paid-provider streaming, live Anthropic SSE, interactive queued-follow-up / Esc-cancel PTY sub-scenarios, and macOS/arm64 execution. No commit or push.
+
+
+### ADR-001 Phase 2: Single-owner raw mode & row-diffed `paint_diff` — 2026-12-26
+
+Target: `build/bloodbot` (Linux x86_64, Clang 21.1.8 + Blood 0.0.19), CLI and real PTY inside temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR` with local HTTP/OAuth stand-ins only. Owned files changed: `screen.blood`, `term.blood`, `http.blood`, `app.blood`, `main.blood`, `tools/ci/bloodbot_e2e.py`, `VERIFYING.md` (zero edits to `agent.blood`, `effects.blood`, or `llm.blood`).
+
+- **`screen.blood`**: Added `screen_split_rows` and `seed_screen` helpers.
+- **`term.blood`**: `cli_prompt` / `cli_prompt_with_skills` / `cli_compose*` accept the persistent `mut screen: ScreenState`, skip all `stty` shell-outs on TTYs (raw mode owned by `cli_repl`), drive input and immediate `EV_RESIZE` via `C.wait` / `C.term_read` / `C.term_size` / `C.term_write`, render via `paint_diff`, and never erase the composer on `Enter` submit. Modal pickers (`!live_commands`) erase only themselves on exit.
+- **`http.blood`**: Removed `C.term_raw()` / `C.term_cook()` from `http_post_json_stream`. Converted `stream_build_footer` to return row vectors (`std.Vec<str>`), seeded `ScreenState` from the active composer/waiting rows, and routed every tick, keypress, thought collapse, block commit, cancel, and EOF commit through `paint_diff` — leaving the composer intact on EOF (never erased).
+- **`app.blood`**: `cli_repl` enters `C.term_raw()` once at entry and restores via `defer { C.term_write(render_reset_modes()); C.term_cook() }` once at exit, owns one `ScreenState` for the session, uses `C.term_size()` without forking `stty`, and commits slash-command output and turn starts above the persistent composer via `paint_diff`.
+- **`main.blood`**: Passed `C` in the root `provide`, removed the hardcoded fake `RendererState { footer_rows: 3, parked_up: 1, cursor_col: 3 }` in `InlineTuiUi.emit`, kept the persistent composer intact on both `ToolStart` and `ToolDone` via `paint_diff`, and suppressed stray `Event.Done("")` newlines on TTYs.
+- **`tools/ci/bloodbot_e2e.py`**: Added ADR-001 row-diff assertion in `visual_streaming` proving pure spinner-tick frames (timer != `0.0s`) contain zero hairline rule bytes (`'─' * 20` absent). Fixed `pty` redundant `raw.clear()` race after `expect(expected)` and made `tui_reliability` wait for `❯` after resetting `Screen(24, 80)`.
+
+Exact `bash tools/ci/verify.sh` output (**exit 0**, 15s):
+
+```text
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=170 executed=12 passed=170 failed=0 skipped=0 refused=0 cached=158
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+12/12 scenarios passed
+```
+
+Exact `python3 tools/ci/stress_100_e2e.py --binary build/bloodbot --turns 100` output (**exit 0**):
+
+```text
+Owned PID: 282082
+JSONL records: 240 / 240; exact ordering and unique final markers: PASS
+Metric | Result
+Completed turns | 100/100
+Latency ms min / median / p95 / max | 18.282 / 19.810 / 29.236 / 31.870
+RSS turn 1 | 14024 kB; delta +0 kB
+RSS turn 25 | 14128 kB; delta +104 kB
+RSS turn 50 | 14276 kB; delta +252 kB
+RSS turn 75 | 14288 kB; delta +264 kB
+RSS turn 100 | 14296 kB; delta +272 kB
+No alternate screen | True
+Terminal restored | True
+Exit code | 0
+JSONL integrity | True
+```
+
+### Honest Blood 0.0.19 limitation
+
+- **`stream_handoff.json` remains on the `Llm.complete` boundary** because `blood guide effects` forbids mutable borrows in layers (`layer_captures_borrow`), and `service Llm` in `effects.blood` / `agent.blood` is outside this phase's file ownership and returns `LlmResponse` rather than `StreamResult`. Removing `stream_handoff.json` completely requires changing `Llm.complete` (or passing a dedicated in-memory channel/service through `agent.blood` and `effects.blood`).
+- **Not verified:** live paid-provider streaming, live Anthropic SSE, interactive queued-follow-up / Esc-cancel PTY sub-scenarios, and macOS/arm64 execution. No commit or push.

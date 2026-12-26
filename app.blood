@@ -120,12 +120,56 @@ priv fn cli_sync_session_after_turn(cfg: Config, prompt: str, has_custom_title: 
     cli_maybe_auto_title(cfg, info, prompt, entries, has_custom_title)
 }
 
-priv fn cli_sessions_picker(cfg: Config, caps: TermCaps, mut pending: std.Vec<u8>, mut eof: bool) -> Option<str>
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { BotError, std.sys.IoError, std.Malformed } {
+priv fn cli_commit_out(mut screen: ScreenState, text: str, caps: TermCaps, raw_ok: bool)
+    needs { std.sys.Stdio, C } fails { std.sys.IoError } {
+    if !raw_ok {
+        cli_print(text)?
+        return
+    }
+    let clean = if text.ends_with("\n") { text[0..text.len() - 1].clone() } else { text.clone() }
+    let comp_rows = screen_split_rows(render_composer_footer(caps))
+    let commits: std.Vec<str> = if clean.is_empty() { [] } else { [clean] }
+    let frame = paint_diff(mut screen, commits, comp_rows, caps.width, 1, 3)
+    if !frame.is_empty() { let _ = C.term_write(frame) }
+}
+
+priv fn cli_commit_turn_start(mut screen: ScreenState, user_block: str, waiting_line: str, caps: TermCaps, raw_ok: bool)
+    needs { std.sys.Stdio, C } fails { std.sys.IoError } {
+    if !raw_ok {
+        cli_print(user_block)?
+        cli_print(waiting_line)?
+        return
+    }
+    let next_rows: std.Vec<str> = [waiting_line.clone()]
+    for r in screen_split_rows(render_composer_footer(caps)) { next_rows.push(r.clone()) }
+    let frame = paint_diff(mut screen, [user_block.clone()], next_rows, caps.width, 1, 3)
+    if !frame.is_empty() { let _ = C.term_write(frame) }
+}
+
+priv fn cli_sync_screen_composer(mut screen: ScreenState, draft: str, caps: TermCaps, rows: u64) {
+    let comp = render_prompt_sized(PromptSpec { title: "", input: draft.clone(), mask: false, items: [], selected: 0, empty_hint: "" }, caps, TermSize { cols: caps.width, rows })
+    let comp_rows = screen_split_rows(comp)
+    let cursor_up = prompt_cursor_up_sized(comp_rows.len(), false, draft, caps)
+    let cursor_col = prompt_cursor_col(draft, caps)
+    seed_screen(mut screen, comp_rows, caps.width, cursor_up, cursor_col)
+}
+
+priv fn cli_live_size(raw_ok: bool) -> TermSize needs { std.sys.Process, std.sys.Env, C } fails { std.sys.IoError } {
+    if raw_ok {
+        let p = C.term_size()
+        let c = unpack_cols(p)
+        let r = unpack_rows(p)
+        TermSize { cols: if c < 12 { 12 } else { c.to_u64() }, rows: if r < 1 { 24 } else { r.to_u64() } }
+    } else {
+        cli_term_size()?
+    }
+}
+
+priv fn cli_sessions_picker(cfg: Config, caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool, raw_ok: bool) -> Option<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, C } fails { BotError, std.sys.IoError, std.Malformed } {
     let sessions = list_all_sessions(cfg.state_dir)?
     let now_ms = cli_now_ms()
-    let is_tty = (try { cli_is_tty()? } catch { std.sys.IoError { .. } => false })
-    if !is_tty {
+    if !raw_ok {
         if sessions.is_empty() { cli_print("No saved sessions.\n")?; return .None }
         for info in sessions {
             cli_print("  ${format_session_label(info)}  (${format_session_detail(info, now_ms)}) [${info.id}]\n")?
@@ -141,10 +185,10 @@ priv fn cli_sessions_picker(cfg: Config, caps: TermCaps, mut pending: std.Vec<u8
         })
     }
     if items.is_empty() {
-        cli_print("No saved sessions yet.\n")?
+        cli_commit_out(mut screen, "No saved sessions yet.\n", caps, raw_ok)?
         return .None
     }
-    match cli_prompt("Sessions · resume", "", false, false, items, "No matching sessions", caps, mut pending, mut eof)? {
+    match cli_prompt("Sessions · resume", "", false, false, items, "No matching sessions", caps, mut screen, mut pending, mut eof)? {
         .Pick(v) | .Submit(v) => if v.is_empty() { .None } else { .Some(v) },
         _ => .None,
     }
@@ -226,8 +270,17 @@ priv fn find_skill_by_name(skills: std.Vec<SkillInfo>, name: str) -> Option<Skil
 }
 
 pub fn cli_repl(mut cfg: Config, caps: TermCaps)
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, Llm, Ui, Store, Tools }
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, Llm, Ui, Store, Tools, C }
     fails { std.sys.IoError, std.Malformed } {
+    let is_tty = C.term_is_tty() == 1
+    let raw_ok = is_tty && C.term_raw() == 0
+    defer {
+        if raw_ok {
+            let _ = C.term_write(render_reset_modes())
+            C.term_cook()
+        }
+    }
+    let screen = new_screen()
     let draft_title = ""
     let has_custom_title = false
     let initial_label = if cfg.session_id.is_empty() { "new session" } else {
@@ -244,7 +297,7 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
     let next_draft = ""
     let queued_prompts: std.Vec<str> = []
     while true {
-        let live_size = cli_term_size()?
+        let live_size = cli_live_size(raw_ok)?
         let live_caps = TermCaps { color: caps.color, unicode: caps.unicode, width: live_size.cols }
         let line = ""
         if !queued_prompts.is_empty() {
@@ -256,16 +309,22 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
         } else {
             let initial = next_draft.clone()
             next_draft = ""
-            let .Some(entered) = cli_compose_with_skills_initial(live_caps, list_all_skills(cfg.workspace, cfg.state_dir), initial, mut pending, mut eof)? else {
-                cli_print("\nGoodbye.\n")?
+            let .Some(entered) = cli_compose_with_skills_initial(live_caps, list_all_skills(cfg.workspace, cfg.state_dir), initial, mut screen, mut pending, mut eof)? else {
+                if raw_ok {
+                    let erased = erase_screen(mut screen)
+                    if !erased.is_empty() { let _ = C.term_write(erased) }
+                    let _ = C.term_write("\nGoodbye.\n")
+                } else {
+                    cli_print("\nGoodbye.\n")?
+                }
                 break
             }
             line = entered
         }
         try {
             match parse_slash_input(line) {
-                .Help => cli_print(format_slash_help())?,
-                .Providers => cli_print(format_providers_list(cfg.base_url))?,
+                .Help => cli_commit_out(mut screen, format_slash_help(), live_caps, raw_ok)?,
+                .Providers => cli_commit_out(mut screen, format_providers_list(cfg.base_url), live_caps, raw_ok)?,
                 .SetProvider(arg) => {
                     let parts: std.Vec<str> = []
                     for part in arg.replace("\t", " ").split(" ") {
@@ -277,12 +336,11 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
                     // Never leak the previous provider's resolved key to a new host.
                     next.api_key = std.sys.Env.var("BLOODBOT_API_KEY") ?? ""
                     cfg = resolve_credential(next)?
-                    cli_print("Provider: ${active_provider_id(cfg)} / ${cfg.model}\n")?
+                    cli_commit_out(mut screen, "Provider: ${active_provider_id(cfg)} / ${cfg.model}\n", live_caps, raw_ok)?
                 },
                 .Models(query) => {
                     let items = cli_configured_model_items(cfg)
-                    let is_tty = (try { cli_is_tty()? } catch { std.sys.IoError { .. } => false })
-                    if !is_tty {
+                    if !raw_ok {
                         let name = if find_provider(active_provider_id(cfg)) is .Some(p) { p.name } else { "Custom" }
                         cli_print("$name models (live)\n")?
                         for item in items {
@@ -291,7 +349,7 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
                             }
                         }
                     } else {
-                        let picked = match cli_prompt("Models · configured providers", query, false, false, items, "No matching models", live_caps, mut pending, mut eof)? {
+                        let picked = match cli_prompt("Models · configured providers", query, false, false, items, "No matching models", live_caps, mut screen, mut pending, mut eof)? {
                             .Pick(v) | .Submit(v) => v,
                             _ => "",
                         }
@@ -311,30 +369,33 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
                                 cfg.model = picked
                             }
                             save_provider_state(cfg.state_dir, SavedProviderState { provider_id: active_provider_id(cfg), model: cfg.model.clone(), base_url: cfg.base_url.clone() })?
-                            cli_print("Model: ${active_provider_id(cfg)} / ${cfg.model}\n")?
+                            cli_commit_out(mut screen, "Model: ${active_provider_id(cfg)} / ${cfg.model}\n", live_caps, raw_ok)?
                         }
                     }
                 },
                 .SetModel(model) => {
                     if model.is_empty() { fail bot_err("Usage: /model <id>") }
                     cfg.model = model.clone()
-                    cli_print("Model: ${cfg.model}\n")?
+                    cli_commit_out(mut screen, "Model: ${cfg.model}\n", live_caps, raw_ok)?
                 },
-                .Login(id) => { cfg = cli_login_wizard(cfg, id, mut pending, mut eof)? },
+                .Login(id) => { cfg = cli_login_wizard(cfg, id, mut screen, mut pending, mut eof, raw_ok)? },
                 .Logout(id) => {
                     if id.is_empty() { fail bot_err("Usage: /logout <provider>") }
                     remove_credential(cfg.state_dir, id)?
                     if id == active_provider_id(cfg) { cfg.api_key = "" }
-                    cli_print("Removed saved credential for $id. Environment variables are unchanged.\n")?
+                    cli_commit_out(mut screen, "Removed saved credential for $id. Environment variables are unchanged.\n", live_caps, raw_ok)?
                 },
                 .NewSession(title) | .Clear(title) => {
                     cfg.session_id = ""
                     draft_title = title.trim()
                     has_custom_title = !draft_title.is_empty()
                     let label = if draft_title.is_empty() { "new session" } else { draft_title.clone() }
-                    let is_tty = (try { cli_is_tty()? } catch { std.sys.IoError { .. } => false })
-                    let clear_seq = if is_tty { "\x1b[2J\x1b[H" } else { "" }
-                    cli_print("${clear_seq}${render_header(cli_state(cfg, label), live_caps)}")?
+                    if raw_ok {
+                        let _ = C.term_write("\x1b[2J\x1b[H${render_header(cli_state(cfg, label), live_caps)}")
+                        invalidate_screen(mut screen)
+                    } else {
+                        cli_print(render_header(cli_state(cfg, label), live_caps))?
+                    }
                 },
                 .Session(id) => {
                     if !cli_session_valid(id) { fail bot_err("Invalid session identifier") }
@@ -343,21 +404,21 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
                     has_custom_title = false
                     let info = load_session_info(cfg.state_dir, id)?
                     let label = if info is .Some(s) { format_session_label(s) } else { id.clone() }
-                    cli_print("Session: $label ($id)\n")?
+                    cli_commit_out(mut screen, "Session: $label ($id)\n", live_caps, raw_ok)?
                 },
                 .Sessions => {
-                    if cli_sessions_picker(cfg, live_caps, mut pending, mut eof)? is .Some(id) {
+                    if cli_sessions_picker(cfg, live_caps, mut screen, mut pending, mut eof, raw_ok)? is .Some(id) {
                         cfg.session_id = id.clone()
                         draft_title = ""
                         has_custom_title = false
                         let info = load_session_info(cfg.state_dir, id)?
                         let label = if info is .Some(s) { format_session_label(s) } else { id.clone() }
-                        cli_print("Resumed: $label ($id)\n")?
+                        cli_commit_out(mut screen, "Resumed: $label ($id)\n", live_caps, raw_ok)?
                     }
                 },
                 .Fork(title) => {
                     if cfg.session_id.is_empty() {
-                        cli_print("Nothing to fork yet. Send a message first.\n")?
+                        cli_commit_out(mut screen, "Nothing to fork yet. Send a message first.\n", live_caps, raw_ok)?
                     } else {
                         seq = seq + 1
                         let new_id = make_session_id(cli_now_ms(), seq)
@@ -365,12 +426,12 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
                         cfg.session_id = forked.id.clone()
                         draft_title = ""
                         has_custom_title = false
-                        cli_print("Forked: ${format_session_label(forked)} (${forked.id})\n")?
+                        cli_commit_out(mut screen, "Forked: ${format_session_label(forked)} (${forked.id})\n", live_caps, raw_ok)?
                     }
                 },
                 .Undo => {
                     if cfg.session_id.is_empty() {
-                        cli_print("Nothing to undo yet.\n")?
+                        cli_commit_out(mut screen, "Nothing to undo yet.\n", live_caps, raw_ok)?
                     } else {
                         let entries = load_session_entries(cfg.state_dir, cfg.session_id)?
                         let info = match load_session_info(cfg.state_dir, cfg.session_id)? {
@@ -384,15 +445,15 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
                                 info.revert_message_id = target_id
                                 info.updated_ms = cli_now_ms()
                                 save_session_info(cfg.state_dir, info)?
-                                cli_print("Undid turn: $preview\n")?
+                                cli_commit_out(mut screen, "Undid turn: $preview\n", live_caps, raw_ok)?
                             },
-                            .None => cli_print("Nothing earlier to undo.\n")?,
+                            .None => cli_commit_out(mut screen, "Nothing earlier to undo.\n", live_caps, raw_ok)?,
                         }
                     }
                 },
                 .Redo => {
                     if cfg.session_id.is_empty() {
-                        cli_print("Nothing to redo.\n")?
+                        cli_commit_out(mut screen, "Nothing to redo.\n", live_caps, raw_ok)?
                     } else {
                         let entries = load_session_entries(cfg.state_dir, cfg.session_id)?
                         let info = match load_session_info(cfg.state_dir, cfg.session_id)? {
@@ -404,10 +465,10 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
                                 info.revert_message_id = target_id.clone()
                                 info.updated_ms = cli_now_ms()
                                 save_session_info(cfg.state_dir, info)?
-                                if target_id.is_empty() { cli_print("Restored to latest turn.\n")? }
-                                else { cli_print("Redid one turn.\n")? }
+                                if target_id.is_empty() { cli_commit_out(mut screen, "Restored to latest turn.\n", live_caps, raw_ok)? }
+                                else { cli_commit_out(mut screen, "Redid one turn.\n", live_caps, raw_ok)? }
                             },
-                            .None => cli_print("Already at latest turn.\n")?,
+                            .None => cli_commit_out(mut screen, "Already at latest turn.\n", live_caps, raw_ok)?,
                         }
                     }
                 },
@@ -417,7 +478,7 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
                     has_custom_title = true
                     if cfg.session_id.is_empty() {
                         draft_title = clean
-                        cli_print("Draft title: $draft_title\n")?
+                        cli_commit_out(mut screen, "Draft title: $draft_title\n", live_caps, raw_ok)?
                     } else {
                         let info = match load_session_info(cfg.state_dir, cfg.session_id)? {
                             .Some(s) => s,
@@ -426,7 +487,7 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
                         info.title = clean.clone()
                         info.updated_ms = cli_now_ms()
                         save_session_info(cfg.state_dir, info)?
-                        cli_print("Title: $clean\n")?
+                        cli_commit_out(mut screen, "Title: $clean\n", live_caps, raw_ok)?
                     }
                 },
                 .DeleteSession(id) => {
@@ -437,24 +498,39 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
                         draft_title = ""
                         has_custom_title = false
                     }
-                    cli_print("Deleted session: $id\n")?
+                    cli_commit_out(mut screen, "Deleted session: $id\n", live_caps, raw_ok)?
                 },
                 .Skills => {
                     let all = list_all_skills(cfg.workspace, cfg.state_dir)
-                    if all.is_empty() { cli_print("No skills found.\n")? }
-                    else { cli_print("${format_skills_index(all)}\n")? }
+                    if all.is_empty() { cli_commit_out(mut screen, "No skills found.\n", live_caps, raw_ok)? }
+                    else { cli_commit_out(mut screen, "${format_skills_index(all)}\n", live_caps, raw_ok)? }
                 },
-                .SkillLoad(name) => cli_print("${load_skill_any(cfg.workspace, cfg.state_dir, name)?}\n")?,
+                .SkillLoad(name) => cli_commit_out(mut screen, "${load_skill_any(cfg.workspace, cfg.state_dir, name)?}\n", live_caps, raw_ok)?,
                 .Memory(query) => {
                     let hits = Store.search_memory(query, 10)?
-                    cli_print(if hits.is_empty() { "No matching memories.\n" } else { "${std.text.join(hits, "\n")}\n" })?
+                    cli_commit_out(mut screen, if hits.is_empty() { "No matching memories.\n" } else { "${std.text.join(hits, "\n")}\n" }, live_caps, raw_ok)?
                 },
                 .Status => {
                     let label = if cfg.session_id.is_empty() { "new session (unsaved draft)" } else { cfg.session_id.clone() }
-                    cli_print("Provider: ${active_provider_id(cfg)}\nModel: ${cfg.model}\nSession: $label\nWorkspace: ${cfg.workspace}\nAuth: ${mask_secret(cfg.api_key)}\n")?
+                    cli_commit_out(mut screen, "Provider: ${active_provider_id(cfg)}\nModel: ${cfg.model}\nSession: $label\nWorkspace: ${cfg.workspace}\nAuth: ${mask_secret(cfg.api_key)}\n", live_caps, raw_ok)?
                 },
-                .Compact(focus) => cli_compact_session(cfg, focus)?,
-                .Quit => { cli_print("Goodbye.\n")?; break },
+                .Compact(focus) => {
+                    if raw_ok {
+                        let erased = erase_screen(mut screen)
+                        if !erased.is_empty() { let _ = C.term_write(erased) }
+                    }
+                    cli_compact_session(cfg, focus)?
+                },
+                .Quit => {
+                    if raw_ok {
+                        let erased = erase_screen(mut screen)
+                        if !erased.is_empty() { let _ = C.term_write(erased) }
+                        let _ = C.term_write("Goodbye.\n")
+                    } else {
+                        cli_print("Goodbye.\n")?
+                    }
+                    break
+                },
                 .Unknown(cmd) => {
                     let matched: Option<SkillInfo> = if cmd.starts_with("/") && cmd.len() > 1 {
                         let skill_name = cmd[1..].clone()
@@ -471,67 +547,71 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
                             let display = if user_req.is_empty() { "/${skill.name}" } else { "/${skill.name} $user_req" }
                             let _ = cli_ensure_session_started(mut cfg, display, draft_title, mut seq)?
                             draft_title = ""
-                            let turn_caps = TermCaps { color: caps.color, unicode: caps.unicode, width: cli_term_size()?.cols }
-                            cli_print(render_user_block(display, turn_caps))?
-                            cli_print(render_waiting_line(turn_step, turn_step, 0, turn_caps))?
+                            let ts = cli_live_size(raw_ok)?
+                            let turn_caps = TermCaps { color: caps.color, unicode: caps.unicode, width: ts.cols }
+                            cli_commit_turn_start(mut screen, render_user_block(display, turn_caps), render_waiting_line(turn_step, turn_step, 0, turn_caps), turn_caps, raw_ok)?
                             turn_step = turn_step + 1
                             try {
                                 cli_turn(injected, cfg)?
                                 let handoff = take_stream_handoff(cfg.state_dir)
                                 if !handoff.draft.is_empty() { next_draft = handoff.draft.clone() }
                                 for q in handoff.queued { queued_prompts.push(q.clone()) }
+                                if raw_ok { cli_sync_screen_composer(mut screen, next_draft, turn_caps, ts.rows) }
                                 if handoff.cancelled {
-                                    cli_print("\r\x1b[2K${tui_style(blood_theme().muted, "Cancelled.", turn_caps)}\n")?
+                                    cli_commit_out(mut screen, "${tui_style(blood_theme().muted, "Cancelled.", turn_caps)}\n", turn_caps, raw_ok)?
                                 } else {
                                     let _ = cli_sync_session_after_turn(cfg, display, has_custom_title)?
-                                    cli_print("\n")?
+                                    if !raw_ok { cli_print("\n")? }
                                 }
                             } catch {
                                 BotError { message } => {
                                     let handoff = take_stream_handoff(cfg.state_dir)
                                     if !handoff.draft.is_empty() { next_draft = handoff.draft.clone() }
                                     for q in handoff.queued { queued_prompts.push(q.clone()) }
-                                    cli_print("\r\x1b[2K")?
+                                    if raw_ok { cli_sync_screen_composer(mut screen, next_draft, turn_caps, ts.rows) }
                                     if handoff.cancelled {
-                                        cli_print("${tui_style(blood_theme().muted, "Cancelled.", turn_caps)}\n")?
+                                        cli_commit_out(mut screen, "${tui_style(blood_theme().muted, "Cancelled.", turn_caps)}\n", turn_caps, raw_ok)?
                                     } else {
+                                        if !raw_ok { cli_print("\r\x1b[2K")? }
                                         fail BotError { message }
                                     }
                                 },
                                 _ => ?,
                             }
                         },
-                        .None => cli_print("Unknown command $cmd. Try /help.\n")?,
+                        .None => cli_commit_out(mut screen, "Unknown command $cmd. Try /help.\n", live_caps, raw_ok)?,
                     }
                 },
                 .Prompt(text) => {
                     if !text.is_empty() {
                         let _ = cli_ensure_session_started(mut cfg, text, draft_title, mut seq)?
                         draft_title = ""
-                        let turn_caps = TermCaps { color: caps.color, unicode: caps.unicode, width: cli_term_size()?.cols }
-                        cli_print(render_user_block(text, turn_caps))?
-                        cli_print(render_waiting_line(turn_step, turn_step, 0, turn_caps))?
+                        let ts = cli_live_size(raw_ok)?
+                        let turn_caps = TermCaps { color: caps.color, unicode: caps.unicode, width: ts.cols }
+                        cli_commit_turn_start(mut screen, render_user_block(text, turn_caps), render_waiting_line(turn_step, turn_step, 0, turn_caps), turn_caps, raw_ok)?
                         turn_step = turn_step + 1
                         try {
                             cli_turn(text, cfg)?
                             let handoff = take_stream_handoff(cfg.state_dir)
                             if !handoff.draft.is_empty() { next_draft = handoff.draft.clone() }
                             for q in handoff.queued { queued_prompts.push(q.clone()) }
+                            if raw_ok { cli_sync_screen_composer(mut screen, next_draft, turn_caps, ts.rows) }
                             if handoff.cancelled {
-                                cli_print("\r\x1b[2K${tui_style(blood_theme().muted, "Cancelled.", turn_caps)}\n")?
+                                cli_commit_out(mut screen, "${tui_style(blood_theme().muted, "Cancelled.", turn_caps)}\n", turn_caps, raw_ok)?
                             } else {
                                 let _ = cli_sync_session_after_turn(cfg, text, has_custom_title)?
-                                cli_print("\n")?
+                                if !raw_ok { cli_print("\n")? }
                             }
                         } catch {
                             BotError { message } => {
                                 let handoff = take_stream_handoff(cfg.state_dir)
                                 if !handoff.draft.is_empty() { next_draft = handoff.draft.clone() }
                                 for q in handoff.queued { queued_prompts.push(q.clone()) }
-                                cli_print("\r\x1b[2K")?
+                                if raw_ok { cli_sync_screen_composer(mut screen, next_draft, turn_caps, ts.rows) }
                                 if handoff.cancelled {
-                                    cli_print("${tui_style(blood_theme().muted, "Cancelled.", turn_caps)}\n")?
+                                    cli_commit_out(mut screen, "${tui_style(blood_theme().muted, "Cancelled.", turn_caps)}\n", turn_caps, raw_ok)?
                                 } else {
+                                    if !raw_ok { cli_print("\r\x1b[2K")? }
                                     fail BotError { message }
                                 }
                             },
@@ -541,9 +621,9 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
                 },
             }
         } catch {
-            BotError { message } => cli_print(render_event_commit(Event.Error(message), live_caps))?,
-            std.sys.IoError { kind, .. } => cli_print("Error: ${std.sys.IoKind.message(kind)}\n")?,
-            std.Malformed { .. } => cli_print("Error: Invalid input\n")?,
+            BotError { message } => cli_commit_out(mut screen, render_event_commit(Event.Error(message), live_caps), live_caps, raw_ok)?,
+            std.sys.IoError { kind, .. } => cli_commit_out(mut screen, "Error: ${std.sys.IoKind.message(kind)}\n", live_caps, raw_ok)?,
+            std.Malformed { .. } => cli_commit_out(mut screen, "Error: Invalid input\n", live_caps, raw_ok)?,
         }
     }
 }
@@ -614,21 +694,21 @@ priv fn cli_fetch_models(cfg: Config) -> (std.Vec<str>, bool) needs { std.sys.Pr
     (ids, src == "live" || src == "cache")
 }
 
-priv fn cli_login_wizard(cfg: Config, arg: str, mut pending: std.Vec<u8>, mut eof: bool) -> Config
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process }
+priv fn cli_login_wizard(cfg: Config, arg: str, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool, raw_ok: bool) -> Config
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, C }
     fails { BotError, std.sys.IoError, std.Malformed } {
-    let caps = detect_term_caps(false, std.sys.Env.var("TERM") ?? "", cli_term_size()?.cols)
+    let caps = detect_term_caps(false, std.sys.Env.var("TERM") ?? "", cli_live_size(raw_ok)?.cols)
     let provider_items: std.Vec<PickerItem> = []
     for p in builtin_providers() { provider_items.push(PickerItem { value: p.id.clone(), label: p.id.clone(), detail: p.name.clone() }) }
     provider_items.push(PickerItem { value: "custom", label: "custom", detail: "OpenAI-compatible endpoint" })
     let id = arg.clone()
     if id.is_empty() {
-        id = match cli_prompt("Login · Choose provider", "", false, false, provider_items, "No matching providers", caps, mut pending, mut eof)? {
+        id = match cli_prompt("Login · Choose provider", "", false, false, provider_items, "No matching providers", caps, mut screen, mut pending, mut eof)? {
             .Submit(v) | .Pick(v) => v, _ => return cfg.clone(),
         }
     }
     if id == "openai-codex" {
-        cli_print(cli_login(id, cfg.state_dir)?)?
+        cli_commit_out(mut screen, cli_login(id, cfg.state_dir)?, caps, raw_ok)?
         let next = apply_provider(cfg, id, "")?
         next.api_key = ""
         next = resolve_credential(next)?
@@ -636,18 +716,18 @@ priv fn cli_login_wizard(cfg: Config, arg: str, mut pending: std.Vec<u8>, mut eo
         let source = if live { "live" } else { "catalog fallback" }
         let models: std.Vec<PickerItem> = []
         for model in ids { models.push(PickerItem { value: model.clone(), label: model.clone(), detail: "" }) }
-        let selection = match cli_prompt("Login · openai-codex · Choose model ($source)", "", false, false, models, "Type a model id and press Enter", caps, mut pending, mut eof)? {
+        let selection = match cli_prompt("Login · openai-codex · Choose model ($source)", "", false, false, models, "Type a model id and press Enter", caps, mut screen, mut pending, mut eof)? {
             .Submit(v) | .Pick(v) => v, _ => next.model.clone(),
         }
         if !selection.is_empty() { next.model = selection }
         save_provider_state(next.state_dir, SavedProviderState { provider_id: id.clone(), model: next.model.clone(), base_url: next.base_url.clone() })?
-        cli_print("Connected: openai-codex / ${next.model} (${mask_secret(next.api_key)})\n")?
+        cli_commit_out(mut screen, "Connected: openai-codex / ${next.model} (${mask_secret(next.api_key)})\n", caps, raw_ok)?
         return next
     }
     let next = cfg.clone()
     let needs_key = true
     if id == "custom" {
-        next.base_url = match cli_prompt("Login · custom · Base URL", "", false, false, [], "", caps, mut pending, mut eof)? {
+        next.base_url = match cli_prompt("Login · custom · Base URL", "", false, false, [], "", caps, mut screen, mut pending, mut eof)? {
             .Submit(v) => v, _ => return cfg.clone(),
         }
         if next.base_url.is_empty() { return cfg.clone() }
@@ -659,7 +739,7 @@ priv fn cli_login_wizard(cfg: Config, arg: str, mut pending: std.Vec<u8>, mut eo
     }
     next.api_key = ""
     if needs_key {
-        next.api_key = match cli_prompt("Login · $id · API key", "", true, false, [], "", caps, mut pending, mut eof)? {
+        next.api_key = match cli_prompt("Login · $id · API key", "", true, false, [], "", caps, mut screen, mut pending, mut eof)? {
             .Submit(v) => v, _ => return cfg.clone(),
         }
         set_api_key_credential(next.state_dir, id, next.api_key)?
@@ -668,12 +748,12 @@ priv fn cli_login_wizard(cfg: Config, arg: str, mut pending: std.Vec<u8>, mut eo
     let source = if live { "live" } else { "catalog fallback" }
     let models: std.Vec<PickerItem> = []
     for model in ids { models.push(PickerItem { value: model.clone(), label: model.clone(), detail: "" }) }
-    let selection = match cli_prompt("Login · $id · Choose model ($source)", "", false, false, models, "Type a model id and press Enter", caps, mut pending, mut eof)? {
+    let selection = match cli_prompt("Login · $id · Choose model ($source)", "", false, false, models, "Type a model id and press Enter", caps, mut screen, mut pending, mut eof)? {
         .Submit(v) | .Pick(v) => v, _ => return cfg.clone(),
     }
     if !selection.is_empty() { next.model = selection }
     else if !ids.is_empty() { next.model = ids[0].clone() }
     save_provider_state(next.state_dir, SavedProviderState { provider_id: id.clone(), model: next.model.clone(), base_url: next.base_url.clone() })?
-    cli_print("Connected: $id / ${next.model} (${mask_secret(next.api_key)})\n")?
+    cli_commit_out(mut screen, "Connected: $id / ${next.model} (${mask_secret(next.api_key)})\n", caps, raw_ok)?
     next
 }

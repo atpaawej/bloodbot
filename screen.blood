@@ -1,0 +1,228 @@
+namespace bloodbot;
+
+@derive(std.Eq)
+pub struct ScreenState { prev_rows: std.Vec<str>, prev_cols: u64, parked_up: u64, cursor_col: u64 }
+
+pub fn new_screen() -> ScreenState {
+    ScreenState { prev_rows: [], prev_cols: 0, parked_up: 0, cursor_col: 0 }
+}
+
+pub fn invalidate_screen(mut st: ScreenState) {
+    st.prev_rows = []
+    st.prev_cols = 0
+    st.parked_up = 0
+    st.cursor_col = 0
+}
+
+pub fn screen_split_rows(s: str) -> std.Vec<str> {
+    if s.is_empty() { return [] }
+    let out: std.Vec<str> = []
+    for line in s.split("\n") {
+        out.push(line.clone())
+    }
+    out
+}
+
+pub fn seed_screen(mut st: ScreenState, rows: std.Vec<str>, cols: u64, cursor_up: u64, cursor_col: u64) {
+    let (up, col) = clamp_cursor(cursor_up, cursor_col, rows.len(), cols)
+    st.prev_rows = screen_clone_rows(rows)
+    st.prev_cols = cols
+    st.parked_up = up
+    st.cursor_col = col
+}
+
+priv fn screen_sync_wrap(frame: str) -> str {
+    if frame.is_empty() { return "" }
+    "\x1b[?2026h\x1b[?25l${frame}\x1b[?25h\x1b[?2026l"
+}
+
+priv fn screen_park(cursor_up: u64, cursor_col: u64) -> str {
+    if cursor_up > 0 { "\r\x1b[${cursor_up}A\x1b[${cursor_col}G" }
+    else if cursor_col > 0 { "\r\x1b[${cursor_col}G" }
+    else { "" }
+}
+
+priv fn screen_move_row(from_row: u64, to_row: u64) -> str {
+    if to_row < from_row {
+        let up = from_row - to_row
+        "\x1b[${up}A"
+    } else if to_row > from_row {
+        let down = to_row - from_row
+        "\x1b[${down}B"
+    } else {
+        ""
+    }
+}
+
+priv fn screen_clone_rows(rows: [str]) -> std.Vec<str> {
+    let out: std.Vec<str> = std.Vec.with_capacity(rows.len())
+    for row in rows {
+        out.push(row.clone())
+    }
+    out
+}
+
+priv fn screen_rows_eq(a: [str], b: [str]) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i = i + 1
+    }
+    true
+}
+
+priv fn screen_erase_body(mut st: ScreenState) -> str {
+    let prev_len = st.prev_rows.len()
+    let out = ""
+    if st.parked_up > 0 {
+        out.push("\x1b[${st.parked_up}B")
+        st.parked_up = 0
+    }
+    if prev_len > 1 {
+        let up = prev_len - 1
+        out.push("\r\x1b[${up}A\x1b[J")
+    } else if prev_len == 1 {
+        out.push("\r\x1b[2K")
+    }
+    st.prev_rows = []
+    st.cursor_col = 0
+    out
+}
+
+pub fn erase_screen(mut st: ScreenState) -> str {
+    let out = screen_erase_body(mut st)
+    st.prev_cols = 0
+    st.parked_up = 0
+    st.cursor_col = 0
+    screen_sync_wrap(out)
+}
+
+pub fn paint_diff(
+    mut st: ScreenState,
+    commits: std.Vec<str>,
+    next_rows: std.Vec<str>,
+    cols: u64,
+    cursor_up: u64,
+    cursor_col: u64
+) -> str {
+    let next_len = next_rows.len()
+    let (up, col) = clamp_cursor(cursor_up, cursor_col, next_len, cols)
+    let has_commits = !commits.is_empty()
+    let resized = cols != st.prev_cols
+
+    // Fast path: identical frame, no commits, same width, same cursor -> 0 bytes.
+    if !has_commits && !resized && screen_rows_eq(st.prev_rows, next_rows) && st.parked_up == up && st.cursor_col == col {
+        return ""
+    }
+
+    let out = ""
+
+    if has_commits || resized {
+        // Safely unpark & erase previous live region before committing or reflowing.
+        out.push(screen_erase_body(mut st))
+        for commit in commits {
+            out.push(commit)
+            if !commit.ends_with("\n") {
+                out.push("\n")
+            }
+        }
+        let i: u64 = 0
+        while i < next_len {
+            if i > 0 { out.push("\n") }
+            out.push(next_rows[i])
+            i = i + 1
+        }
+        if next_len > 0 {
+            out.push(screen_park(up, col))
+        }
+        st.prev_rows = screen_clone_rows(next_rows)
+        st.prev_cols = cols
+        st.parked_up = up
+        st.cursor_col = col
+        return screen_sync_wrap(out)
+    }
+
+    // Same width, no commits: row-by-row diff on live region.
+    let prev_len = st.prev_rows.len()
+
+    if next_len == 0 {
+        out.push(screen_erase_body(mut st))
+        st.prev_cols = cols
+        st.parked_up = 0
+        st.cursor_col = 0
+        return screen_sync_wrap(out)
+    }
+
+    if prev_len == 0 {
+        let i: u64 = 0
+        while i < next_len {
+            if i > 0 { out.push("\n") }
+            out.push(next_rows[i])
+            i = i + 1
+        }
+        out.push(screen_park(up, col))
+        st.prev_rows = screen_clone_rows(next_rows)
+        st.prev_cols = cols
+        st.parked_up = up
+        st.cursor_col = col
+        return screen_sync_wrap(out)
+    }
+
+    // Unpark from parked_up down to bottom row of prev_rows.
+    if st.parked_up > 0 {
+        out.push("\x1b[${st.parked_up}B")
+    }
+    let cur_row: u64 = prev_len - 1
+    let max_row: u64 = prev_len - 1
+    let wrote_bottom = false
+
+    let i: u64 = 0
+    while i < next_len {
+        let changed = i >= prev_len || st.prev_rows[i] != next_rows[i]
+        if changed {
+            if i <= max_row {
+                out.push(screen_move_row(cur_row, i))
+                out.push("\r\x1b[2K${next_rows[i]}")
+                cur_row = i
+            } else {
+                out.push(screen_move_row(cur_row, max_row))
+                let step = max_row
+                while step < i {
+                    out.push("\n")
+                    step = step + 1
+                }
+                max_row = i
+                cur_row = i
+                out.push("\r\x1b[2K${next_rows[i]}")
+            }
+            if i == next_len - 1 {
+                wrote_bottom = true
+            }
+        }
+        i = i + 1
+    }
+
+    // Clear shrunk trailing rows cleanly with \x1b[J.
+    if next_len < prev_len {
+        let new_bottom = next_len - 1
+        if wrote_bottom && cur_row == new_bottom {
+            out.push("\x1b[J")
+        } else {
+            out.push(screen_move_row(cur_row, next_len))
+            out.push("\r\x1b[J\x1b[1A")
+            cur_row = new_bottom
+        }
+    }
+
+    // Move to new bottom row and park cursor.
+    let new_bottom = next_len - 1
+    out.push(screen_move_row(cur_row, new_bottom))
+    out.push(screen_park(up, col))
+
+    st.prev_rows = screen_clone_rows(next_rows)
+    st.prev_cols = cols
+    st.parked_up = up
+    st.cursor_col = col
+    screen_sync_wrap(out)
+}
