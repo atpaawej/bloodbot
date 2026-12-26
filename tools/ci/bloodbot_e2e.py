@@ -393,8 +393,8 @@ def scenario(binary, kind):
                                 ]
                             else:
                                 chunks = [
-                                    ('data: ' + json.dumps({'choices': [{'delta': {'reasoning_content': 'checking layout'}, 'finish_reason': None}]}) + '\n\n', 0.25),
-                                    ('data: ' + json.dumps({'choices': [{'delta': {'content': 'Hello **bold** — it’s `code` 🚀\n```txt\ninside\n```\n| Key | Val |\n|---|---|\n| OS | Linux |'}, 'finish_reason': 'stop'}]}) + '\n\n', 0.25),
+                                    ('data: ' + json.dumps({'choices': [{'delta': {'reasoning_content': 'checking layout'}, 'finish_reason': None}]}) + '\n\n', 0.20),
+                                    ('data: ' + json.dumps({'choices': [{'delta': {'content': 'Hello **bold** — it’s `code` 🚀\n```txt\ninside\n```\n| Key | Val |\n|---|---|\n| OS | Linux |'}, 'finish_reason': 'stop'}]}) + '\n\n', 0.65),
                                     ('data: [DONE]\n\n', 0.05),
                                 ]
                             for chunk, delay in chunks:
@@ -425,12 +425,27 @@ def scenario(binary, kind):
                         # Blinking cursor MUST stay parked on the ❯ prompt line, NOT below the bottom rule!
                         prompt_rows = [i for i, row in enumerate(screen.lines) if ''.join(row).startswith('❯')]
                         assert prompt_rows and screen.row == prompt_rows[-1] and screen.col == 2, (screen.row, screen.col, prompt_rows, screen.text())
+                        # Live typing mid-stream MUST appear inside the composer while streaming!
+                        os.write(master, b'follow up')
+                        deadline = time.monotonic() + 5
+                        while '❯ follow up' not in screen.text():
+                            assert time.monotonic() < deadline, screen.text()
+                            if select.select([master], [], [], 0.05)[0]:
+                                data = os.read(master, 65536); raw.extend(data); screen.feed(data)
+                        mid_stream_rows = [i for i, row in enumerate(screen.lines) if ''.join(row).startswith('❯ follow up')]
+                        assert mid_stream_rows and screen.row == mid_stream_rows[-1] and screen.col == 2 + len('follow up'), (screen.row, screen.col, mid_stream_rows, screen.text())
                         expect('inside')
+                        expect('\x1b[?2004h')
                         time.sleep(0.15)
                         while select.select([master], [], [], 0.05)[0]:
                             data = os.read(master, 65536); raw.extend(data); screen.feed(data)
                         stream_raw = raw.decode(errors='replace')
                         rendered = screen.text()
+                        # Draft typed mid-stream MUST survive into the post-stream composer!
+                        post_prompt_rows = [i for i, row in enumerate(screen.lines) if ''.join(row).startswith('❯ follow up')]
+                        assert post_prompt_rows, rendered
+                        assert 'python3' not in (Path(__file__).resolve().parents[2] / 'http.blood').read_text(), 'python3 still present in http.blood'
+                        assert any(g in stream_raw for g in ('·', '✢', '✳', '✶', '✻', '✽')), stream_raw
                         assert '∴ Thought for' in stream_raw, stream_raw
                         # Synchronized output & cursor hide/show wrap every live frame!
                         assert '\x1b[?2026h' in stream_raw and '\x1b[?2026l' in stream_raw, stream_raw
@@ -453,6 +468,9 @@ def scenario(binary, kind):
                         # 3. Real ticking timer advanced beyond 0.0s!
                         timers = set(re.findall(r'\((\d+\.\d+)s\)', stream_raw))
                         assert any(t != '0.0' for t in timers), timers
+                        # Clear the preserved mid-stream draft before sending the slow tool turn.
+                        os.write(master, b'\x03')
+                        time.sleep(0.05)
                         # 4. Slow synchronous tool keeps composer visible mid-execution & renders clean row!
                         raw.clear()
                         os.write(master, b'run slow tool\r')

@@ -237,9 +237,10 @@ test "prompt masking filtering title and cursor" {
     assert format_tool_summary("bash", "{\"command\":\"git status\"}") == "Bash(git status)"
     assert format_tool_summary("search", "{\"query\":\"hello\"}") == "Search(hello)"
     assert format_tool_summary("read", "bad\njson") == "Read(bad json)"
-    assert activity_verb(8) == "Thinking"
-    assert activity_verb(7) == "Refining"
-    assert pulse_glyph(6, true) == "·"
+    assert activity_verb_count() == 56
+    assert activity_verb(56) == "Thinking"
+    assert activity_verb(55) == "Deliberating"
+    assert pulse_glyph(10, true) == "·"
     assert pulse_glyph(2, false) == "*"
     assert format_thought_summary(2400) == "∴ Thought for 2.4s"
     assert format_thought_summary(100) == "∴ Thought for 0.1s"
@@ -332,12 +333,12 @@ test "tui user blocks have padded neutral bands and plain fallbacks" {
 
 test "tui waiting line uses pulse verb elapsed and palette" {
     let caps = tui_plain_caps()
-    assert render_waiting_line(2, 5, 2400, caps) == "✳ Weaving… (2.4s)"
+    assert render_waiting_line(2, 4, 2400, caps) == "✳ Weaving… (2.4s)"
     caps.color = true
-    assert render_waiting_line(2, 5, 2400, caps) == "\x1b[38;2;255;66;88m✳\x1b[0m Weaving… \x1b[2m(2.4s)\x1b[0m"
+    assert render_waiting_line(2, 4, 2400, caps) == "\x1b[38;2;255;66;88m✳\x1b[0m Weaving… \x1b[2m(2.4s)\x1b[0m"
     caps.color = false
     caps.unicode = false
-    assert render_waiting_line(2, 5, 2400, caps) == "* Weaving... (2.4s)"
+    assert render_waiting_line(2, 4, 2400, caps) == "* Weaving... (2.4s)"
 }
 
 test "tui completed thought is muted with ASCII fallback" {
@@ -454,4 +455,98 @@ test "tui palette merges and deduplicates skills with builtin commands" {
     }
     assert help_count == 1
     assert skill_found
+}
+
+test "tui pulse glyph ping-pongs cleanly across 10 unicode and 4 ascii frames" {
+    let wave = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"]
+    let i: u64 = 0
+    for glyph in wave {
+        assert pulse_glyph(i, true) == glyph
+        assert pulse_glyph(i + 10, true) == glyph
+        i = i + 1
+    }
+    let ascii = [".", "+", "*", "+"]
+    i = 0
+    for glyph in ascii {
+        assert pulse_glyph(i, false) == glyph
+        assert pulse_glyph(i + 4, false) == glyph
+        i = i + 1
+    }
+}
+
+test "tui activity verbs are 56 distinct non-empty words and pick never repeats" {
+    let count = activity_verb_count()
+    assert count == 56
+    let seen: std.Vec<str> = []
+    let i: u64 = 0
+    while i < count {
+        let v = activity_verb(i)
+        assert !v.is_empty()
+        for prev in seen { assert prev != v }
+        seen.push(v)
+        i = i + 1
+    }
+    assert activity_verb(count) == activity_verb(0)
+    let p: u64 = 0
+    while p < count {
+        let next_same = pick_activity_verb(p, p)
+        assert next_same < count
+        assert next_same != p
+        let next_offset = pick_activity_verb(p, p + 17)
+        assert next_offset < count
+        assert next_offset != p
+        p = p + 1
+    }
+}
+
+test "tui wrap_thought_lines rolls to latest lines with word and utf8 safety" {
+    assert wrap_thought_lines("", 20, 3).is_empty()
+    assert wrap_thought_lines("   \n\t\r", 20, 3).is_empty()
+    assert wrap_thought_lines("hello", 0, 3).is_empty()
+    assert wrap_thought_lines("hello", 20, 0).is_empty()
+
+    let wrapped = wrap_thought_lines("one two three four five six seven eight", 10, 3)
+    assert wrapped.len() == 3
+    assert wrapped[0] == "five six"
+    assert wrapped[1] == "seven"
+    assert wrapped[2] == "eight"
+    let wrapped2 = wrap_thought_lines("alpha\nbeta\ngamma\ndelta", 20, 3)
+    assert wrapped2 == ["beta", "gamma", "delta"]
+
+    let long_tok = wrap_thought_lines("abcdefghij", 4, 3)
+    assert long_tok == ["abcd", "efgh", "ij"]
+
+    let utf8_tok = wrap_thought_lines("世界你好", 4, 3)
+    assert utf8_tok == ["世界", "你好"]
+}
+
+test "tui render_thought_window indents 2 spaces and dims only with color" {
+    assert render_thought_window("", 3, tui_plain_caps()) == ""
+    let plain = render_thought_window("first line\nsecond line\nthird line\nfourth line", 3, tui_plain_caps())
+    assert plain == "  second line\n  third line\n  fourth line"
+    assert !plain.contains("\x1b")
+
+    let colored = render_thought_window("one\ntwo", 3, default_term_caps())
+    assert colored == "  \x1b[2mone\x1b[0m\n  \x1b[2mtwo\x1b[0m"
+}
+
+test "tui render_queued_line clips cleanly and honors no-color and ascii" {
+    let caps = tui_plain_caps()
+    assert render_queued_line("", caps) == ""
+    assert render_queued_line("   \n\t", caps) == ""
+    assert render_queued_line("follow\nup", caps) == "↳ queued: follow up"
+
+    caps.color = true
+    assert render_queued_line("next step", caps) == "\x1b[2m↳ queued: next step\x1b[0m"
+
+    caps.color = false
+    caps.unicode = false
+    assert render_queued_line("next step", caps) == "-> queued: next step"
+
+    caps.unicode = true
+    caps.width = 20
+    let clipped = render_queued_line("a very long follow-up message here", caps)
+    assert clipped.starts_with("↳ queued: ")
+    assert clipped.ends_with("…")
+    assert visible_width(clipped) < 20
 }

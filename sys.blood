@@ -1,0 +1,41 @@
+// Pure native terminal, event-loop, and async streaming HTTP FFI bindings.
+// Backed by csrc/term.c and csrc/net.c (zero Python, zero build-time -lcurl).
+
+pub const EV_STDIN: i32 = 1
+pub const EV_NET: i32 = 2
+pub const EV_RESIZE: i32 = 4
+pub const EV_QUIT: i32 = 8
+pub const EV_CONT: i32 = 16
+
+pub fn unpack_rows(packed: i32) -> i32 {
+    (packed >> 16) & 65535
+}
+
+pub fn unpack_cols(packed: i32) -> i32 {
+    packed & 65535
+}
+
+pub extern service C {
+    fn term_is_tty() -> i32 = "sys_term_is_tty";
+    fn term_size() -> i32 = "sys_term_size";
+    fn term_raw() -> i32 = "sys_term_raw";
+    fn term_cook() = "sys_term_cook";
+    fn term_read(mut buf: [u8]) -> i32 = "sys_term_read";
+    fn term_write(buf: [u8]) -> i32 = "sys_term_write";
+    fn wait(timeout_ms: i32) -> i32 = "sys_wait";
+    fn pending_events() -> i32 = "sys_pending_events";
+    fn term_cleanup() = "sys_term_cleanup";
+
+    fn net_wake_fd() -> i32 = "sys_net_wake_fd";
+    fn net_open(
+        method: [u8],
+        url: [u8],
+        headers: [u8],
+        body: [u8],
+        timeout_ms: i32,
+    ) -> i32 = "sys_net_open";
+    fn net_status(h: i32) -> i32 = "sys_net_status";
+    fn net_read(h: i32, mut buf: [u8]) -> i32 = "sys_net_read";
+    fn net_error(h: i32, mut buf: [u8]) -> i32 = "sys_net_error";
+    fn net_close(h: i32) = "sys_net_close";
+}

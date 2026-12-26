@@ -576,3 +576,66 @@ PASS: tui_reliability
 ```
 
 Not verified: live paid-provider auto-title latency/quality (local HTTP stand-in used only) and macOS/arm64 execution. No commit or push.
+
+### Phase 2: Pure native Blood + `sys.C` streaming event loop — 2026-12-26
+
+Target: `build/bloodbot` (Linux x86_64, Clang 21.1.8 + Blood 0.0.19), CLI and real PTY inside temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR` with local HTTP/OAuth stand-ins only. No `csrc/*` or `package.blood` edits were needed.
+
+Changes (owned files only: `http.blood`, `llm.blood`, `term.blood`, `app.blood`, `tools/ci/bloodbot_e2e.py`, `VERIFYING.md`):
+- **`http.blood`**: Replaced the inline `python3` worker with pure native Blood + `sys.C` (`csrc/term.c` + `csrc/net.c`) using `C.net_open`, `C.net_read`, `C.net_status`, `C.net_error`, `C.net_close`, `C.term_is_tty`, `C.term_size`, `C.term_raw`, `C.term_cook`, `C.term_read`, `C.term_write`, and `C.wait`. Zero `python3` references remain in `http.blood`.
+  - Kept `http_post_json_live(url, headers, body, timeout_ms) -> HttpResponse` compatible via `http_post_json_stream(...) -> StreamResult`.
+  - Single-threaded `C.wait` loop (100 ms TTY / 200 ms non-TTY) drains `C.net_read` into raw bytes (`body_buf`) and a UTF-8-safe newline-framed `SseBuffer` parser matching all 6 reasoning shapes (`reasoning_content`, `reasoning`, `response.reasoning_summary_text.delta`, `response.reasoning_text.delta`, `response.reasoning.delta`, `content_block_delta.thinking`), plus answer and tool-call deltas.
+  - Enforces idle timeout via `std.time.Timer`, closing cleanly with `HTTP streaming transport failed: Timed out waiting for response stream`.
+  - Live TTY composer via `KeyParser` (`Char`/`Paste`, `Newline`, UTF-8-safe `Backspace`, `Enter` queues follow-up, `CtrlC`/`Escape` cancels and calls `C.net_close` immediately, lone-Escape flush on timeout, nav/CSI keys ignored cleanly), `EV_RESIZE` redraw, 10-frame ping-pong pulse, 56 rotating verbs (`Writing…` once answer text arrives), rolling 3-line dimmed thought viewport collapsing atomically to `∴ Thought for Xs`, queued-prompt indicator, and dirty-gated `set_footer_frame_sized` output via `C.term_write`.
+  - Always restores terminal modes and cooks tty in `defer`.
+- **`llm.blood`**: Switched `curl_complete`, `codex_responses_complete`, and `anthropic_complete` to `http_post_json_stream`, persisting `StreamHandoff` (`draft`, `queued`, `cancelled`) to `<state_dir>/stream_handoff.json` (mode `0600`) via `write_auth_private` and failing `bot_err("Cancelled")` when cancelled so `agent.blood` and `Llm` stay unchanged.
+- **`term.blood`**: Added `cli_compose_with_skills_initial(...)` preserving `cli_compose` and `cli_compose_with_skills` compatibility.
+- **`app.blood`**: Wired `take_stream_handoff` after `cli_turn` (success and error paths) to preserve `draft` into the next composer, auto-dispatch `queued` follow-ups in order, and print a quiet muted `Cancelled.` line on cancel without error styling.
+- **`tools/ci/bloodbot_e2e.py`**: Extended `visual_streaming` to type `follow up` mid-stream while reasoning is active, verify `❯ follow up` renders live inside the composer with the cursor parked at column 11 (`2 + len("follow up")`), assert the draft survives post-stream into the returned composer, assert zero `python3` remains in `http.blood`, and assert pulse glyphs, `?2026h`/`?2026l`/`?25l`/`?25h` sync wrap, thought collapse, Markdown/table rendering, and persistent mid-tool composer.
+
+Exact `bash tools/ci/verify.sh` output (**exit 0**, 18s):
+
+```text
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=154 executed=11 passed=154 failed=0 skipped=0 refused=0 cached=143
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+12/12 scenarios passed
+```
+
+Exact `python3 tools/ci/stress_100_e2e.py --binary build/bloodbot --turns 100` output (**exit 0**, 13s):
+
+```text
+Owned PID: 251392
+JSONL records: 240 / 240; exact ordering and unique final markers: PASS
+Metric | Result
+Completed turns | 100/100
+Latency ms min / median / p95 / max | 85.894 / 101.281 / 230.877 / 339.698
+RSS turn 1 | 13660 kB; delta +0 kB
+RSS turn 25 | 14040 kB; delta +380 kB
+RSS turn 50 | 14272 kB; delta +612 kB
+RSS turn 75 | 14272 kB; delta +612 kB
+RSS turn 100 | 14276 kB; delta +616 kB
+No alternate screen | True
+Terminal restored | True
+Exit code | 0
+JSONL integrity | True
+```
+
+First E2E run exited 1 (11/12) because the new `visual_streaming` wait used `expect('❯ follow up')` against ANSI-colored `raw` bytes rather than rendered `screen.text()`; fixed the assertion loop in `bloodbot_e2e.py` before the passing full run above.
+
+Not verified: live paid-provider streaming, live Anthropic SSE, interactive queued-follow-up and Esc-cancel PTY sub-scenarios, and macOS/arm64 execution. No commit or push.

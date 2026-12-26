@@ -62,39 +62,375 @@ pub fn http_post_json_headers(url: str, headers: std.Vec<str>, body: str, timeou
     http_request_headers(url, headers, body, "application/json", timeout_ms)?
 }
 
-// The worker owns only a transient terminal preview; Blood parses and commits
-// the exact response once. Credentials and request payload never enter argv.
-pub fn http_post_json_live(url: str, headers: std.Vec<str>, body: str, timeout_ms: u64) -> HttpResponse
-    needs { std.sys.Process, std.sys.Fs } fails { BotError } {
+@derive(std.Json)
+pub struct StreamHandoff {
+    draft: str = "",
+    queued: std.Vec<str> = [],
+    cancelled: bool = false,
+}
+
+pub struct StreamResult {
+    response: HttpResponse,
+    draft: str,
+    queued: std.Vec<str>,
+    cancelled: bool,
+}
+
+priv struct LiveSseDelta {
+    text: str,
+    thinking: str,
+    tool_call: bool,
+}
+
+priv fn extract_live_sse_delta(data: str) -> LiveSseDelta {
+    let empty = LiveSseDelta { text: "", thinking: "", tool_call: false }
+    if data.is_empty() || data == "[DONE]" { return empty }
     try {
-        let dir = auth_temp_dir("/tmp")?
-        defer cleanup_auth_temp(dir)
-        let header_text = ""
-        for header in headers {
-            if header.contains("\r") || header.contains("\n") { fail bot_err("Invalid HTTP header") }
-            header_text.push("$header\n")
+        let bytes = std.bytes.of_str(data)
+        let root = std.json.Cursor.new(bytes)
+        let text = ""
+        let thinking = ""
+        let tool_call = false
+        let kind = root.str_or("type", "")?
+        if root.opt_field("choices")? is .Some(choices) {
+            if choices.next_elem()? is .Some(choice) {
+                if choice.opt_field("delta")? is .Some(delta) {
+                    text = delta.str_or("content", "")?
+                    thinking = delta.str_or("reasoning_content", "")?
+                    if thinking.is_empty() { thinking = delta.str_or("reasoning", "")? }
+                    if delta.opt_field("tool_calls")? is .Some(_) { tool_call = true }
+                }
+            }
         }
-        write_auth_private(std.path.join(dir, "headers"), header_text)?
-        write_auth_private(std.path.join(dir, "request"), body)?
-        write_auth_private(std.path.join(dir, "response"), "")?
-        write_auth_private(std.path.join(dir, "status"), "0")?
-        write_auth_private(std.path.join(dir, "error"), "")?
-        write_auth_private(std.path.join(dir, "meta"), "{\"url\":${std.json.encode(url)},\"timeout\":$timeout_ms}")?
-        let cmd = std.sys.command("python3")
-        std.sys.arg(mut cmd, "-c")
-        std.sys.arg(mut cmd, "import sys,os,re,json,time,threading,queue,unicodedata,urllib.request,urllib.error\nroot=sys.argv[1]\nmeta=json.load(open(root+'/meta'))\nq=queue.Queue()\ndef fetch():\n try:\n  headers=dict(line.rstrip('\\n').split(':',1) for line in open(root+'/headers') if line.strip())\n  headers={k:v.strip() for k,v in headers.items()}\n  headers['Content-Type']='application/json'\n  req=urllib.request.Request(meta['url'],data=open(root+'/request','rb').read(),headers=headers)\n  try: response=urllib.request.urlopen(req,timeout=meta['timeout']/1000)\n  except urllib.error.HTTPError as e: response=e\n  open(root+'/status','w').write(str(response.status))\n  with response,open(root+'/response','wb') as raw:\n   for line in response:\n    raw.write(line);raw.flush();q.put(line)\n except Exception as exc:\n  open(root+'/error','w').write(f'{type(exc).__name__}: {exc}')\n  q.put(None)\n finally: q.put(False)\ntry:\n out=open('/proc/'+str(os.getppid())+'/fd/1','w',buffering=1)\n live=out.isatty()\nexcept OSError:\n out=sys.stderr;live=False\nstart=time.monotonic();last_event=start;thought='';answer='';thought_start=None;collapsed=False\nthread=threading.Thread(target=fetch,daemon=True);thread.start()\ndef clean(s):\n return ''.join(c if c.isprintable() else ' ' for c in s)\nansi_re=re.compile(r'\\x1b\\[[0-?]*[ -/]*[@-~]')\ndef vwidth(s):\n p=ansi_re.sub('',s)\n return sum(0 if unicodedata.combining(c) else (2 if unicodedata.east_asian_width(c) in ('W','F') else 1) for c in p)\ndef vrows(rows,cols):\n cols=max(1,cols)\n return sum(max(1,(vwidth(r)+cols-1)//cols) for r in rows)\nheight=0;parked=0;last_key=''\nglyphs=['·','✢','✳','✶','✻','✽']\nverbs=['Thinking','Pondering','Sketching','Weaving','Crafting','Refining','Brewing','Wiring']\ndef erase_seq():\n global height,parked\n s=''\n if parked: s+='\\x1b['+str(parked)+'B';parked=0\n if height>0: s+='\\r'+('\\x1b[1A' * height)+'\\x1b[J'\n else: s+='\\r\\x1b[2K'\n height=0\n return s\ndef erase():\n if live:\n  out.write('\\x1b[?2026h\\x1b[?25l'+erase_seq()+'\\x1b[?25h\\x1b[?2026l');out.flush()\ndef draw():\n global height,parked,last_key\n if live:\n  import textwrap\n  elapsed=time.monotonic()-start\n  cols=max(12,os.get_terminal_size(out.fileno()).columns)\n  width=cols-1\n  g=glyphs[int(elapsed*8)%len(glyphs)]\n  label='Writing…' if answer else verbs[int(elapsed/2.5)%len(verbs)]+'…'\n  t_lines=textwrap.wrap(clean(thought),width=width)[-3:] if (thought and not collapsed) else []\n  key=f'{g}|{label}|{elapsed:.1f}|{width}|' + '\\n'.join(t_lines)\n  if key==last_key: return\n  last_key=key\n  rows=['\\x1b[38;2;255;66;88m'+g+'\\x1b[0m '+label+' \\x1b[2m('+format(elapsed,'.1f')+'s)\\x1b[0m']\n  rows+=['\\x1b[2m'+v+'\\x1b[0m' for v in t_lines]\n  rows+=['','\\x1b[2m'+'─'*width+'\\x1b[0m','\\x1b[38;2;220;31;58m❯\\x1b[0m ','\\x1b[2m'+'─'*width+'\\x1b[0m']\n  frame='\\x1b[?2026h\\x1b[?25l'+erase_seq()+'\\n'.join(rows)+'\\r\\x1b[1A\\x1b[3G\\x1b[?25h\\x1b[?2026l'\n  height=max(0,vrows(rows,cols)-1);parked=1;out.write(frame);out.flush()\nfailed=False\ntry:\n while True:\n  draw()\n  try: line=q.get(timeout=.1)\n  except queue.Empty:\n   if time.monotonic()-last_event>meta['timeout']/1000+1:\n    open(root+'/error','w').write('Timed out waiting for response stream')\n    failed=True;break\n   continue\n  if line is False: break\n  if line is None: failed=True;continue\n  last_event=time.monotonic()\n  if not line.startswith(b'data:'): continue\n  try: event=json.loads(line[5:].strip())\n  except (ValueError,UnicodeError): continue\n  text='';thinking='';kind=event.get('type','')\n  choices=event.get('choices') or []\n  if choices:\n   delta=choices[0].get('delta') or {};text=delta.get('content') or '';thinking=delta.get('reasoning_content') or delta.get('reasoning') or ''\n  if kind=='response.output_text.delta': text=event.get('delta','')\n  if kind in ('response.reasoning_summary_text.delta','response.reasoning_text.delta','response.reasoning.delta'): thinking=event.get('delta','')\n  if kind=='content_block_delta':\n   delta=event.get('delta',{});text=delta.get('text','');thinking=delta.get('thinking','')\n  if thinking:\n   if thought_start is None: thought_start=time.monotonic()\n   thought+=thinking\n  tool_call=(kind=='response.function_call_arguments.delta' or (kind=='response.output_item.added' and (event.get('item') or {}).get('type')=='function_call') or (kind=='content_block_start' and (event.get('content_block') or {}).get('type')=='tool_use'))\n  if text or tool_call or (choices and (choices[0].get(\"delta\") or {}).get(\"tool_calls\")):\n   if thought_start is not None and not collapsed:\n    if live: out.write('\\x1b[?2026h\\x1b[?25l'+erase_seq()+'\\x1b[2m∴ Thought for '+format(time.monotonic()-thought_start,'.1f')+'s\\x1b[0m\\n\\n\\x1b[?25h\\x1b[?2026l');out.flush()\n    collapsed=True;last_key=''\n   answer+=text\nfinally:\n if live:\n  tail=erase_seq()\n  if thought_start is not None and not collapsed: tail+='\\x1b[2m∴ Thought for '+format(time.monotonic()-thought_start,'.1f')+'s\\x1b[0m\\n\\n'\n  out.write('\\x1b[?2026h\\x1b[?25l'+tail+'\\x1b[?25h\\x1b[?2026l');out.flush()\nsys.exit(1 if failed else 0)\n")
-        std.sys.arg(mut cmd, dir.clone())
-        let result = std.sys.Process.run_status(cmd)?
-        if result.status != std.sys.Exit.Code(0) {
-            let detail = std.sys.Fs.read_text(std.path.join(dir, "error"))?.trim()
-            if detail.is_empty() { fail bot_err("HTTP streaming transport failed") }
-            fail bot_err("HTTP streaming transport failed: ${detail}")
+        if kind == "response.output_text.delta" { text = root.str_or("delta", "")? }
+        if kind == "response.reasoning_summary_text.delta" || kind == "response.reasoning_text.delta" || kind == "response.reasoning.delta" {
+            thinking = root.str_or("delta", "")?
         }
-        HttpResponse { status: std.num.parse_u64(std.sys.Fs.read_text(std.path.join(dir, "status"))?.trim())?, body: std.sys.Fs.read_text(std.path.join(dir, "response"))? }
-    } catch {
-        std.sys.IoError { .. } => fail bot_err("Cannot execute streaming transport (python3 required)"),
-        std.Malformed { .. } => fail bot_err("Invalid HTTP response"),
-        std.Overflow { .. } => fail bot_err("Invalid HTTP status"),
-        _ => ?,
+        if kind == "content_block_delta" {
+            if root.opt_field("delta")? is .Some(delta) {
+                let dt = delta.str_or("text", "")?
+                let dk = delta.str_or("thinking", "")?
+                if !dt.is_empty() { text = dt }
+                if !dk.is_empty() { thinking = dk }
+            }
+        }
+        if kind == "response.function_call_arguments.delta" { tool_call = true }
+        if kind == "response.output_item.added" {
+            if root.opt_field("item")? is .Some(item) {
+                if item.str_or("type", "")? == "function_call" { tool_call = true }
+            }
+        }
+        if kind == "content_block_start" {
+            if root.opt_field("content_block")? is .Some(block) {
+                if block.str_or("type", "")? == "tool_use" { tool_call = true }
+            }
+        }
+        LiveSseDelta { text, thinking, tool_call }
+    } catch { std.json.Bad { .. } => empty }
+}
+
+priv fn stream_write_tty(s: str) needs { C } {
+    if !s.is_empty() { let _ = C.term_write(s) }
+}
+
+priv fn stream_thought_summary(elapsed_ms: u64, caps: TermCaps) -> str {
+    let summary = format_thought_summary(elapsed_ms)
+    let text = if caps.unicode { summary } else { summary["∴ ".len()..summary.len()].clone() }
+    tui_style(blood_theme().muted, text, caps)
+}
+
+priv fn stream_queued_summary(queued: std.Vec<str>) -> str {
+    if queued.is_empty() { return "" }
+    let latest = queued[queued.len() - 1]
+    if queued.len() == 1 { latest.clone() }
+    else { "${latest} (+${queued.len() - 1} more)" }
+}
+
+priv fn stream_pop_utf8_scalar(mut bytes: std.Vec<u8>) {
+    if bytes.is_empty() { return }
+    let end = bytes.len() - 1
+    while end > 0 && bytes[end] >= 128 && bytes[end] < 192 { end = end - 1 }
+    bytes = bytes.slice(0, end)
+}
+
+priv fn stream_term_cols(packed: i32) -> u64 {
+    let c = unpack_cols(packed)
+    if c < 12 { 12 } else { c.to_u64() }
+}
+
+priv fn stream_term_rows(packed: i32) -> u64 {
+    let r = unpack_rows(packed)
+    if r < 1 { 24 } else { r.to_u64() }
+}
+
+// Pure native Blood + sys.C streaming HTTP event loop.
+// Zero Python subprocesses; credentials and payloads pass directly to libcurl.
+pub fn http_post_json_stream(url: str, headers: std.Vec<str>, body: str, timeout_ms: u64) -> StreamResult
+    needs { std.sys.Env, std.sys.Clock, C } fails { BotError } {
+    let header_text = ""
+    let has_content_type = false
+    for header in headers {
+        if header.contains("\r") || header.contains("\n") { fail bot_err("Invalid HTTP header") }
+        if header.lower().starts_with("content-type:") { has_content_type = true }
+        header_text.push("$header\n")
     }
+    if !has_content_type { header_text.push("Content-Type: application/json\n") }
+    let timeout_i32: i32 = if timeout_ms > 2147483647 { 2147483647 } else { timeout_ms.to_i32() }
+    let h = C.net_open("POST", url, header_text, body, timeout_i32)
+    if h < 0 { fail bot_err("HTTP streaming transport failed: could not open request") }
+    let closed = false
+    defer { if !closed { C.net_close(h) } }
+
+    let is_tty = C.term_is_tty() == 1
+    let no_color = std.sys.Env.var("NO_COLOR").is_some()
+    let term_env = std.sys.Env.var("TERM") ?? "dumb"
+    let dumb = term_env.is_empty() || term_env == "dumb"
+    let size_packed = C.term_size()
+    let cols = stream_term_cols(size_packed)
+    let rows = stream_term_rows(size_packed)
+    let caps = TermCaps { color: !no_color && !dumb, unicode: !dumb, width: cols }
+    let raw_ok = is_tty && C.term_raw() == 0
+
+    let renderer = new_renderer()
+    let prev_cols: u64 = 0
+    let thought_started = false
+    let thought_start_ms: u64 = 0
+    let collapsed = false
+    let cancelled = false
+    let timer = std.time.Timer.start()
+    defer {
+        if raw_ok {
+            let erased = render_erase_footer(mut renderer)
+            let tail = ""
+            if thought_started && !collapsed && !cancelled {
+                let now_ms = std.time.Timer.elapsed_ms(timer)
+                let t_ms = if now_ms > thought_start_ms { now_ms - thought_start_ms } else { 0 }
+                tail = "${stream_thought_summary(t_ms, caps)}\n\n"
+            }
+            if !erased.is_empty() || !tail.is_empty() {
+                stream_write_tty("\x1b[?2026h\x1b[?25l${erased}${tail}\x1b[?25h\x1b[?2026l")
+            }
+            stream_write_tty(render_reset_modes())
+            C.term_cook()
+        }
+    }
+
+    let last_event_ms: u64 = 0
+    let thought = ""
+    let answer = ""
+    let body_buf = std.bytes.Bytes.new()
+    let sse_pending = std.bytes.Bytes.new()
+    let sse = new_sse_buffer()
+    let key_parser = new_key_parser()
+    let escape_wait = false
+    let draft_bytes: std.Vec<u8> = []
+    let queued: std.Vec<str> = []
+    let verb_idx: u64 = 0
+    let verb_bucket_prev: u64 = 0
+    let net_buf = std.bytes.Bytes.zeroed(8192)
+    let in_buf = std.bytes.Bytes.zeroed(1024)
+    let net_done = false
+    let net_err = false
+    let wait_ms: i32 = if raw_ok { 100 } else { 200 }
+
+    while true {
+        if raw_ok {
+            let elapsed_ms = std.time.Timer.elapsed_ms(timer)
+            let frame_idx = elapsed_ms / 125
+            let verb_bucket = elapsed_ms / 2500
+            if verb_bucket != verb_bucket_prev {
+                verb_bucket_prev = verb_bucket
+                verb_idx = pick_activity_verb(verb_idx, verb_bucket + elapsed_ms)
+            }
+            caps.width = cols
+            let glyph = tui_style(blood_theme().crimson, pulse_glyph(frame_idx, caps.unicode), caps)
+            let dots = if caps.unicode { "…" } else { "..." }
+            let label = if !answer.is_empty() { "Writing${dots}" } else { "${activity_verb(verb_idx)}${dots}" }
+            let elapsed_s = tui_style(blood_theme().muted, "(${elapsed_ms / 1000}.${(elapsed_ms % 1000) / 100}s)", caps)
+            let footer = "${glyph} ${label} ${elapsed_s}"
+            if !thought.is_empty() && !collapsed {
+                let tw = render_thought_window(thought, 3, caps)
+                if !tw.is_empty() { footer.push("\n${tw}") }
+            }
+            footer.push("\n")
+            if !queued.is_empty() {
+                let ql = render_queued_line(stream_queued_summary(queued), caps)
+                if !ql.is_empty() { footer.push("\n${ql}") }
+            }
+            let draft_text = decode_display_utf8(draft_bytes)
+            let comp = render_prompt_sized(PromptSpec { title: "", input: draft_text.clone(), mask: false, items: [], selected: 0, empty_hint: "" }, caps, TermSize { cols, rows })
+            let comp_rows = visual_rows(comp, cols)
+            let cursor_up = prompt_cursor_up_sized(comp_rows, false, draft_text, caps)
+            let cursor_col = prompt_cursor_col(draft_text, caps)
+            footer.push("\n${comp}")
+            let frame = set_footer_frame_sized(mut renderer, footer, cols, prev_cols, cursor_up, cursor_col)
+            prev_cols = cols
+            stream_write_tty(frame)
+        }
+
+        let ev = C.wait(wait_ms)
+        if (ev & EV_RESIZE) != 0 {
+            let sp = C.term_size()
+            cols = stream_term_cols(sp)
+            rows = stream_term_rows(sp)
+            prev_cols = 0
+        }
+        if (ev & EV_QUIT) != 0 {
+            cancelled = true
+            C.net_close(h)
+            closed = true
+            break
+        }
+        if raw_ok {
+            let got_stdin = false
+            while true {
+                let rn = C.term_read(mut in_buf.slice_mut(0, 1024))
+                if rn <= 0 { break }
+                got_stdin = true
+                let i: u64 = 0
+                let count = rn.to_u64()
+                while i < count {
+                    let b = in_buf.view_of()[i]
+                    i = i + 1
+                    if escape_wait { escape_wait = false }
+                    let kev = push_key_byte(mut key_parser, b)
+                    if b == 27 && key_parser.in_esc && key_parser.esc_buf.is_empty() {
+                        escape_wait = true
+                    }
+                    match kev {
+                        .None => {},
+                        .Some(key) => match key {
+                            .Char(s) | .Paste(s) => {
+                                let j: u64 = 0
+                                while j < s.len() { draft_bytes.push(s.byte(j)); j = j + 1 }
+                            },
+                            .Newline => { draft_bytes.push(10) },
+                            .Backspace => { stream_pop_utf8_scalar(mut draft_bytes) },
+                            .Enter => {
+                                let q = decode_display_utf8(draft_bytes).trim()
+                                if !q.is_empty() {
+                                    queued.push(q)
+                                    draft_bytes.clear()
+                                }
+                            },
+                            .CtrlC | .Escape => {
+                                cancelled = true
+                                C.net_close(h)
+                                closed = true
+                                break
+                            },
+                            _ => {},
+                        },
+                    }
+                }
+                if cancelled { break }
+            }
+            if cancelled { break }
+            if !got_stdin && escape_wait {
+                escape_wait = false
+                if flush_lone_escape(mut key_parser).is_some() {
+                    cancelled = true
+                    C.net_close(h)
+                    closed = true
+                    break
+                }
+            }
+        }
+
+        let got_bytes = false
+        while true {
+            let n = C.net_read(h, mut net_buf.slice_mut(0, 8192))
+            if n > 0 {
+                got_bytes = true
+                let chunk_view = net_buf.view_range(0, n.to_u64())
+                body_buf.push_bytes(chunk_view)
+                sse_pending.push_bytes(chunk_view)
+                let last_nl: u64 = 0
+                let found_nl = false
+                let pv = sse_pending.view_of()
+                let k: u64 = 0
+                while k < pv.len() {
+                    if pv[k] == 10 { last_nl = k + 1; found_nl = true }
+                    k = k + 1
+                }
+                if found_nl {
+                    let complete = std.text.from_utf8_lossy(sse_pending.view_range(0, last_nl))
+                    sse_pending.consume(last_nl)
+                    for data in push_sse_chunk(mut sse, complete) {
+                        let delta = extract_live_sse_delta(data)
+                        if !delta.thinking.is_empty() {
+                            if !thought_started {
+                                thought_started = true
+                                thought_start_ms = std.time.Timer.elapsed_ms(timer)
+                            }
+                            thought.push(delta.thinking)
+                        }
+                        if !delta.text.is_empty() || delta.tool_call {
+                            if thought_started && !collapsed && raw_ok {
+                                let erased = render_erase_footer(mut renderer)
+                                let now_ms = std.time.Timer.elapsed_ms(timer)
+                                let t_ms = if now_ms > thought_start_ms { now_ms - thought_start_ms } else { 0 }
+                                stream_write_tty("\x1b[?2026h\x1b[?25l${erased}${stream_thought_summary(t_ms, caps)}\n\n\x1b[?25h\x1b[?2026l")
+                                collapsed = true
+                                prev_cols = 0
+                            }
+                            answer.push(delta.text)
+                        }
+                    }
+                }
+            } else if n == 0 {
+                break
+            } else if n == -1 {
+                net_done = true
+                break
+            } else {
+                net_done = true
+                net_err = true
+                break
+            }
+        }
+        if got_bytes { last_event_ms = std.time.Timer.elapsed_ms(timer) }
+        if net_done { break }
+        let now_ms = std.time.Timer.elapsed_ms(timer)
+        if now_ms > last_event_ms && now_ms - last_event_ms > timeout_ms {
+            C.net_close(h)
+            closed = true
+            fail bot_err("HTTP streaming transport failed: Timed out waiting for response stream")
+        }
+    }
+
+    if cancelled {
+        return StreamResult {
+            response: HttpResponse { status: 0, body: "" },
+            draft: decode_display_utf8(draft_bytes),
+            queued: move queued,
+            cancelled: true,
+        }
+    }
+    if net_err {
+        let en = C.net_error(h, mut in_buf.slice_mut(0, 1024))
+        let detail = if en > 0 { std.text.from_utf8_lossy(in_buf.view_range(0, en.to_u64())).trim() } else { "" }
+        C.net_close(h)
+        closed = true
+        if detail.is_empty() { fail bot_err("HTTP streaming transport failed") }
+        fail bot_err("HTTP streaming transport failed: ${detail}")
+    }
+    let status = C.net_status(h)
+    C.net_close(h)
+    closed = true
+    if status <= 0 { fail bot_err("Invalid HTTP status") }
+    let body_text = std.text.from_utf8_lossy(body_buf.view_of())
+    StreamResult {
+        response: HttpResponse { status: status.to_u64(), body: body_text },
+        draft: decode_display_utf8(draft_bytes),
+        queued: move queued,
+        cancelled: false,
+    }
+}
+
+pub fn http_post_json_live(url: str, headers: std.Vec<str>, body: str, timeout_ms: u64) -> HttpResponse
+    needs { std.sys.Env, std.sys.Clock, C } fails { BotError } {
+    let result = http_post_json_stream(url, headers, body, timeout_ms)?
+    if result.cancelled { fail bot_err("Cancelled") }
+    result.response
 }

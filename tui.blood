@@ -180,15 +180,38 @@ pub fn format_tool_summary(name: str, args_json: str) -> str {
     if arg.is_empty() { label } else { "${label}(${arg})" }
 }
 
+priv fn activity_verbs() -> std.Vec<str> {
+    [
+        "Thinking", "Pondering", "Percolating", "Sketching", "Weaving", "Crafting", "Refining", "Brewing",
+        "Wiring", "Crystallizing", "Simmering", "Unraveling", "Synthesizing", "Ruminating", "Marinating", "Untangling",
+        "Musing", "Tinkering", "Polishing", "Composing", "Decoding", "Sifting", "Mapping", "Distilling",
+        "Calibrating", "Drafting", "Assembling", "Connecting", "Forging", "Tracing", "Exploring", "Consulting",
+        "Reasoning", "Architecting", "Noodling", "Cogitating", "Orbiting", "Indexing", "Measuring", "Checking",
+        "Inspecting", "Analyzing", "Planning", "Sculpting", "Hashing", "Balancing", "Aligning", "Resolving",
+        "Threading", "Sparking", "Channeling", "Filtering", "Contemplating", "Formulating", "Considering", "Deliberating",
+    ]
+}
+
+pub fn activity_verb_count() -> u64 {
+    56
+}
+
 pub fn activity_verb(step: u64) -> str {
-    let verbs = ["Thinking", "Pondering", "Sketching", "Reading", "Wiring", "Weaving", "Checking", "Refining"]
-    verbs[step % 8].clone()
+    let verbs = activity_verbs()
+    verbs[step % verbs.len()].clone()
+}
+
+pub fn pick_activity_verb(prev_idx: u64, seed: u64) -> u64 {
+    let count = activity_verb_count()
+    let prev = prev_idx % count
+    let idx = seed % count
+    if idx == prev { (idx + 1) % count } else { idx }
 }
 
 pub fn pulse_glyph(frame: u64, unicode: bool) -> str {
     if unicode {
-        let glyphs = ["·", "✢", "✳", "✶", "✻", "✽"]
-        glyphs[frame % 6].clone()
+        let glyphs = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"]
+        glyphs[frame % 10].clone()
     } else {
         let glyphs = [".", "+", "*", "+"]
         glyphs[frame % 4].clone()
@@ -649,4 +672,67 @@ pub fn render_thought_done(elapsed_ms: u64, caps: TermCaps) -> str {
     let summary = format_thought_summary(elapsed_ms)
     let text = if caps.unicode { summary.clone() } else { summary["∴ ".len()..summary.len()].clone() }
     "\n${tui_muted(text, caps)}\n"
+}
+
+// Wraps reasoning text at word boundaries (char fallback for long tokens) and keeps the latest max_lines rows.
+pub fn wrap_thought_lines(thought: str, width: u64, max_lines: u64) -> std.Vec<str> {
+    if thought.is_empty() || width == 0 || max_lines == 0 { return [] }
+    let all: std.Vec<str> = []
+    for raw_line in thought.split("\n") {
+        let rest = tui_inline(raw_line).trim()
+        if rest.is_empty() { continue }
+        while visible_width(rest) > width {
+            let part = clamp_cols(rest, width)
+            if part.is_empty() { break }
+            let cut = part.len()
+            if cut < rest.len() && rest.byte(cut) != 32 {
+                let i: u64 = 0
+                let space: u64 = 0
+                while i < part.len() {
+                    if part.byte(i) == 32 { space = i }
+                    i = i + 1
+                }
+                if space > 0 { cut = space }
+            }
+            let row = rest[0..cut].trim()
+            if !row.is_empty() { all.push(row) }
+            rest = rest[cut..rest.len()].trim()
+        }
+        if !rest.is_empty() { all.push(rest) }
+    }
+    if all.is_empty() { return [] }
+    let start = if all.len() > max_lines { all.len() - max_lines } else { 0 }
+    let out: std.Vec<str> = []
+    let i = start
+    while i < all.len() {
+        out.push(all[i].clone())
+        i = i + 1
+    }
+    out
+}
+
+pub fn render_thought_window(thought: str, max_lines: u64, caps: TermCaps) -> str {
+    let budget = if caps.width > 3 { caps.width - 3 } else { 0 }
+    let lines = wrap_thought_lines(thought, budget, max_lines)
+    if lines.is_empty() { return "" }
+    let out = ""
+    let i: u64 = 0
+    while i < lines.len() {
+        if i > 0 { out.push("\n") }
+        out.push("  ")
+        out.push(tui_muted(lines[i].clone(), caps))
+        i = i + 1
+    }
+    out
+}
+
+pub fn render_queued_line(queued: str, caps: TermCaps) -> str {
+    let clean = tui_inline(queued).trim()
+    if clean.is_empty() { return "" }
+    let prefix = if caps.unicode { "↳ queued: " } else { "-> queued: " }
+    let budget = if caps.width > 0 { caps.width - 1 } else { 0 }
+    let prefix_w = visible_width(prefix)
+    if budget <= prefix_w { return tui_muted(tui_row(prefix, caps), caps) }
+    let body = truncate_ellipsis(clean, budget - prefix_w, caps.unicode)
+    tui_muted("${prefix}${body}", caps)
 }

@@ -241,12 +241,26 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
     let eof = false
     let seq: u64 = 0
     let turn_step: u64 = 0
+    let next_draft = ""
+    let queued_prompts: std.Vec<str> = []
     while true {
         let live_size = cli_term_size()?
         let live_caps = TermCaps { color: caps.color, unicode: caps.unicode, width: live_size.cols }
-        let .Some(line) = cli_compose_with_skills(live_caps, list_all_skills(cfg.workspace, cfg.state_dir), mut pending, mut eof)? else {
-            cli_print("\nGoodbye.\n")?
-            break
+        let line = ""
+        if !queued_prompts.is_empty() {
+            line = queued_prompts[0].clone()
+            let rest: std.Vec<str> = []
+            let qi: u64 = 1
+            while qi < queued_prompts.len() { rest.push(queued_prompts[qi].clone()); qi = qi + 1 }
+            queued_prompts = move rest
+        } else {
+            let initial = next_draft.clone()
+            next_draft = ""
+            let .Some(entered) = cli_compose_with_skills_initial(live_caps, list_all_skills(cfg.workspace, cfg.state_dir), initial, mut pending, mut eof)? else {
+                cli_print("\nGoodbye.\n")?
+                break
+            }
+            line = entered
         }
         try {
             match parse_slash_input(line) {
@@ -463,12 +477,26 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
                             turn_step = turn_step + 1
                             try {
                                 cli_turn(injected, cfg)?
-                                let _ = cli_sync_session_after_turn(cfg, display, has_custom_title)?
-                                cli_print("\n")?
+                                let handoff = take_stream_handoff(cfg.state_dir)
+                                if !handoff.draft.is_empty() { next_draft = handoff.draft.clone() }
+                                for q in handoff.queued { queued_prompts.push(q.clone()) }
+                                if handoff.cancelled {
+                                    cli_print("\r\x1b[2K${tui_style(blood_theme().muted, "Cancelled.", turn_caps)}\n")?
+                                } else {
+                                    let _ = cli_sync_session_after_turn(cfg, display, has_custom_title)?
+                                    cli_print("\n")?
+                                }
                             } catch {
                                 BotError { message } => {
+                                    let handoff = take_stream_handoff(cfg.state_dir)
+                                    if !handoff.draft.is_empty() { next_draft = handoff.draft.clone() }
+                                    for q in handoff.queued { queued_prompts.push(q.clone()) }
                                     cli_print("\r\x1b[2K")?
-                                    fail BotError { message }
+                                    if handoff.cancelled {
+                                        cli_print("${tui_style(blood_theme().muted, "Cancelled.", turn_caps)}\n")?
+                                    } else {
+                                        fail BotError { message }
+                                    }
                                 },
                                 _ => ?,
                             }
@@ -486,12 +514,26 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
                         turn_step = turn_step + 1
                         try {
                             cli_turn(text, cfg)?
-                            let _ = cli_sync_session_after_turn(cfg, text, has_custom_title)?
-                            cli_print("\n")?
+                            let handoff = take_stream_handoff(cfg.state_dir)
+                            if !handoff.draft.is_empty() { next_draft = handoff.draft.clone() }
+                            for q in handoff.queued { queued_prompts.push(q.clone()) }
+                            if handoff.cancelled {
+                                cli_print("\r\x1b[2K${tui_style(blood_theme().muted, "Cancelled.", turn_caps)}\n")?
+                            } else {
+                                let _ = cli_sync_session_after_turn(cfg, text, has_custom_title)?
+                                cli_print("\n")?
+                            }
                         } catch {
                             BotError { message } => {
+                                let handoff = take_stream_handoff(cfg.state_dir)
+                                if !handoff.draft.is_empty() { next_draft = handoff.draft.clone() }
+                                for q in handoff.queued { queued_prompts.push(q.clone()) }
                                 cli_print("\r\x1b[2K")?
-                                fail BotError { message }
+                                if handoff.cancelled {
+                                    cli_print("${tui_style(blood_theme().muted, "Cancelled.", turn_caps)}\n")?
+                                } else {
+                                    fail BotError { message }
+                                }
                             },
                             _ => ?,
                         }

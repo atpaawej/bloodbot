@@ -2,4 +2,15 @@ Package {
     name: "bloodbot"
     version: "0.1.0"
     entry: "bloodbot.main"
+    ffi: Ffi {
+        symbols: ["sys_*"]
+        common: Link {
+            c_sources: ["csrc/term.c", "csrc/net.c"]
+            include_dirs: ["csrc"]
+            c_flags: ["-std=c11", "-O2", "-Wall", "-Wextra", "-D_GNU_SOURCE"]
+        }
+        linux: Link {
+            libs: ["pthread", "dl"]
+        }
+    }
 }

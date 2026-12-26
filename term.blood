@@ -195,12 +195,17 @@ pub fn cli_compose(caps: TermCaps, mut pending: std.Vec<u8>, mut eof: bool) -> O
     cli_compose_with_skills(caps, [], mut pending, mut eof)?
 }
 
-pub fn cli_compose_with_skills(caps: TermCaps, skills: std.Vec<SkillInfo>, mut pending: std.Vec<u8>, mut eof: bool) -> Option<str>
+pub fn cli_compose_with_skills_initial(caps: TermCaps, skills: std.Vec<SkillInfo>, initial: str, mut pending: std.Vec<u8>, mut eof: bool) -> Option<str>
     needs { std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
-    match cli_prompt_with_skills("", "", false, true, [], skills, "", caps, mut pending, mut eof)? {
+    match cli_prompt_with_skills("", initial, false, true, [], skills, "", caps, mut pending, mut eof)? {
         .Submit(text) | .Pick(text) => .Some(text),
         _ => .None,
     }
+}
+
+pub fn cli_compose_with_skills(caps: TermCaps, skills: std.Vec<SkillInfo>, mut pending: std.Vec<u8>, mut eof: bool) -> Option<str>
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    cli_compose_with_skills_initial(caps, skills, "", mut pending, mut eof)?
 }
 
 
