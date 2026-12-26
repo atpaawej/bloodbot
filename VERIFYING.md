@@ -275,3 +275,17 @@ Outstanding: cross-provider cached inline model picker, Codex post-login model
 picker, local Responses and Anthropic E2E scenarios, and real-pass proof of
 OAuth refresh and startup restoration. Existing passing tests do not prove
 those new branches.
+
+## Streaming preview correction — 2026-12-26
+
+`bash tools/ci/verify.sh` exited 0: 10/10 CLI/PTY E2E scenarios,
+2/2 harness self tests, 111 native tests passed (104 cached).
+`python3 tools/ci/stress_100_e2e.py --binary build/bloodbot --turns 100`
+exited 0: 100/100 turns; terminal restored, no alternate screen, JSONL integrity
+passed. Used isolated workspace/state and local HTTP stand-ins.
+Visual streaming checks observed the composer during reasoning, collapsed
+thought timing, formatted table/bold/code, and full-width gray user band.
+The worker redraws a 1–3 row dim thought window and composer atomically, and
+never includes answer Markdown in its status row. A blank line precedes replies.
+Remaining limitation: the worker releases its footer when HTTP returns; persistent
+composer repaint during synchronous tool execution is not implemented or proved.

@@ -11,7 +11,7 @@ pub layer InlineTuiUi(caps: TermCaps): Ui needs { std.sys.Stdio } {
     fn emit(ev: Event) {
         // run_turn always emits Token(content) before Done(content).
         let text = match ev {
-            Event.Token(t) => "\r\x1b[2K${render_md_block(t, caps)}",
+            Event.Token(t) => "\r\x1b[2K\n${render_md_block(t, caps)}",
             Event.ToolStart(_, _) => "\r\x1b[2K${render_event_commit(ev, caps)}",
             Event.Done(_) => render_event_commit(Event.Done(""), caps),
             _ => render_event_commit(ev, caps),

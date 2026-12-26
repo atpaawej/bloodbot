@@ -213,12 +213,19 @@ def scenario(binary, kind):
                         expect('❯')
                         raw.clear()
                         os.write(master, b'show markdown\n')
+                        expect('checking layout')
+                        assert '❯' in screen.text(), screen.text()
+                        assert screen.text().count('─') >= 240, screen.text()
                         expect('inside')
                         time.sleep(0.15)
                         while select.select([master], [], [], 0.05)[0]:
                             data = os.read(master, 65536); raw.extend(data); screen.feed(data)
                         stream_raw = raw.decode(errors='replace')
                         rendered = screen.text()
+                        assert '∴ Thought for' in stream_raw, stream_raw
+                        for line in stream_raw.splitlines():
+                            if 'Thinking (' in line:
+                                assert not any(token in line for token in ('###', '|---|', '**bold**')), line
                         assert all(x in rendered for x in ('┌', '│', '└', 'OS', 'Linux')), rendered
                         assert '|---|' not in rendered, rendered
                         # 1. User band uses neutral gray (#2a2a2a) and spans >= 110 visible cols (NOT stuck at 80!)
