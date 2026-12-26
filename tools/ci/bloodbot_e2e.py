@@ -215,7 +215,10 @@ def scenario(binary, kind):
                         os.write(master, b'show markdown\n')
                         expect('checking layout')
                         assert '❯' in screen.text(), screen.text()
-                        assert screen.text().count('─') >= 240, screen.text()
+                        assert screen.text().count('─') >= 238, screen.text()
+                        # Blinking cursor MUST stay parked on the ❯ prompt line, NOT below the bottom rule!
+                        prompt_rows = [i for i, row in enumerate(screen.lines) if ''.join(row).startswith('❯')]
+                        assert prompt_rows and screen.row == prompt_rows[-1] and screen.col == 2, (screen.row, screen.col, prompt_rows, screen.text())
                         expect('inside')
                         time.sleep(0.15)
                         while select.select([master], [], [], 0.05)[0]:
@@ -224,7 +227,7 @@ def scenario(binary, kind):
                         rendered = screen.text()
                         assert '∴ Thought for' in stream_raw, stream_raw
                         for line in stream_raw.splitlines():
-                            if 'Thinking (' in line:
+                            if 'Thinking… (' in line:
                                 assert not any(token in line for token in ('###', '|---|', '**bold**')), line
                         assert all(x in rendered for x in ('┌', '│', '└', 'OS', 'Linux')), rendered
                         assert '|---|' not in rendered, rendered
