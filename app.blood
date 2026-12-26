@@ -378,9 +378,33 @@ priv fn cli_login(id: str, state_dir: str) -> str needs { std.sys.Env, std.sys.F
     "Set BLOODBOT_API_KEY or ${provider.api_key_env} before starting bloodbot.\nSaved provider keys in auth.json can also be created with set_api_key_credential; do not paste keys as prompts.\n"
 }
 
+priv layer FrozenMemoryLlm(memory_block: str): Llm needs { Llm } {
+    fn complete(messages: std.Vec<Message>, tools_json: str, cfg: Config) -> LlmResponse fails { BotError } {
+        if memory_block.is_empty() {
+            return Llm.complete(messages, tools_json, cfg)?
+        }
+        let next = messages.clone()
+        if !next.is_empty() && next[0].role == Role.System {
+            let sys = next[0].content.clone()
+            sys.push("\n\n")
+            sys.push(memory_block)
+            next[0] = msg_system(sys)
+        }
+        Llm.complete(next, tools_json, cfg)?
+    }
+}
+
+pub fn cli_turn_with_memory(text: str, cfg: Config, memory_block: str)
+    needs { std.sys.Fs, std.sys.Env, Llm, Ui, Store, Tools } fails { BotError } {
+    let skills_index = format_skills_index(list_all_skills(cfg.workspace, cfg.state_dir))
+    provide { FrozenMemoryLlm(memory_block) } {
+        let _ = run_turn(text, cfg, skills_index)?
+    }
+}
+
 pub fn cli_turn(text: str, cfg: Config)
     needs { std.sys.Fs, std.sys.Env, Llm, Ui, Store, Tools } fails { BotError } {
-    let _ = run_turn(text, cfg, format_skills_index(list_all_skills(cfg.workspace, cfg.state_dir)))?
+    cli_turn_with_memory(text, cfg, format_memory_prompt_block(cfg.state_dir))?
 }
 
 priv fn slash_args_after(line: str, cmd: str) -> str {
@@ -481,6 +505,7 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
     if !handled_launch {
         cli_print(render_header(cli_state(cfg, initial_label), caps))?
     }
+    let memory_block = format_memory_prompt_block(cfg.state_dir)
     let seq: u64 = 0
     let turn_step: u64 = 0
     let next_draft = ""
@@ -603,6 +628,7 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                     cfg.session_id = ""
                     draft_title = title.trim()
                     has_custom_title = !draft_title.is_empty()
+                    memory_block = format_memory_prompt_block(cfg.state_dir)
                     let label = if draft_title.is_empty() { "new session" } else { draft_title.clone() }
                     if raw_ok {
                         let _ = C.term_write("\x1b[2J\x1b[H${render_header(cli_state(cfg, label), live_caps)}")
@@ -615,6 +641,7 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                     cli_resume_session(mut cfg, id, opts.replay_limit, live_caps, mut screen, raw_ok)?
                     draft_title = ""
                     has_custom_title = false
+                    memory_block = format_memory_prompt_block(cfg.state_dir)
                 },
                 .Mcp => { cli_mcp_manager(cfg.state_dir, live_caps, mut screen, mut pending, mut eof, raw_ok)? },
                 .Sessions(query) => {
@@ -622,6 +649,7 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                         cli_resume_session(mut cfg, id, opts.replay_limit, live_caps, mut screen, raw_ok)?
                         draft_title = ""
                         has_custom_title = false
+                        memory_block = format_memory_prompt_block(cfg.state_dir)
                     } else if cfg.session_id.is_empty() {
                         draft_title = ""
                         has_custom_title = false
@@ -708,6 +736,7 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                         cfg.session_id = ""
                         draft_title = ""
                         has_custom_title = false
+                        memory_block = format_memory_prompt_block(cfg.state_dir)
                     }
                     cli_commit_out(mut screen, "Deleted session: $id\n", live_caps, raw_ok)?
                 },
@@ -718,8 +747,12 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                 },
                 .SkillLoad(name) => cli_commit_out(mut screen, "${load_skill_any(cfg.workspace, cfg.state_dir, name)?}\n", live_caps, raw_ok)?,
                 .Memory(query) => {
-                    let hits = Store.search_memory(query, 10)?
-                    cli_commit_out(mut screen, if hits.is_empty() { "No matching memories.\n" } else { "${std.text.join(hits, "\n")}\n" }, live_caps, raw_ok)?
+                    if query.trim().is_empty() {
+                        cli_commit_out(mut screen, "${format_memory_status(cfg.state_dir)}\n", live_caps, raw_ok)?
+                    } else {
+                        let hits = Store.search_memory(query, 10)?
+                        cli_commit_out(mut screen, if hits.is_empty() { "No matching memories.\n" } else { "${std.text.join(hits, "\n")}\n" }, live_caps, raw_ok)?
+                    }
                 },
                 .Status => {
                     let label = if cfg.session_id.is_empty() { "new session (unsaved draft)" } else { cfg.session_id.clone() }
@@ -763,7 +796,7 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                             cli_commit_turn_start(mut screen, render_user_block(display, turn_caps), render_waiting_line(turn_step, turn_step, 0, turn_caps), turn_caps, raw_ok)?
                             turn_step = turn_step + 1
                             try {
-                                cli_turn(injected, cfg)?
+                                cli_turn_with_memory(injected, cfg, memory_block)?
                                 let handoff = take_stream_handoff(cfg.state_dir)
                                 if !handoff.draft.is_empty() { next_draft = handoff.draft.clone() }
                                 if !handoff.cancelled { for q in handoff.queued { queued_prompts.push(q.clone()) } }
@@ -804,7 +837,7 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                         cli_commit_turn_start(mut screen, render_user_block(text, turn_caps), render_waiting_line(turn_step, turn_step, 0, turn_caps), turn_caps, raw_ok)?
                         turn_step = turn_step + 1
                         try {
-                            cli_turn(text, cfg)?
+                            cli_turn_with_memory(text, cfg, memory_block)?
                             let handoff = take_stream_handoff(cfg.state_dir)
                             if !handoff.draft.is_empty() { next_draft = handoff.draft.clone() }
                             if !handoff.cancelled { for q in handoff.queued { queued_prompts.push(q.clone()) } }

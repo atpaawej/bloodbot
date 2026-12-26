@@ -70,9 +70,9 @@ struct TestToolFunction { name: str, description: str, parameters: TestToolParam
 @derive(std.Json)
 struct TestToolDefinition { r#type: str, function: TestToolFunction }
 
-test "tools schema is valid JSON with all twelve function definitions" {
+test "tools schema is valid JSON with all fourteen function definitions" {
     let definitions = std.json.decode<std.Vec<TestToolDefinition>>(tools_schema_json())?
-    assert definitions.len() == 12
+    assert definitions.len() == 14
     let names: std.Vec<str> = []
     for definition in definitions {
         assert definition.r#type == "function"
@@ -80,13 +80,13 @@ test "tools schema is valid JSON with all twelve function definitions" {
         assert !definition.function.description.is_empty()
         names.push(definition.function.name.clone())
     }
-    assert names == ["web_search", "web_fetch", "read", "write", "edit", "ls", "search", "bash", "skill_list", "skill_load", "skill_save", "memory_search"]
+    assert names == ["web_search", "web_fetch", "read", "write", "edit", "ls", "search", "bash", "skill_list", "skill_load", "skill_save", "skill_patch", "memory", "memory_search"]
 }
 
 
 test "tools registry supplies schema and lookup" {
     let specs = builtin_tool_specs()
-    assert specs.len() == 12
+    assert specs.len() == 14
     for spec in specs {
         assert find_tool_spec(spec.name) == .Some(spec.clone())
         assert tools_schema_json().contains(spec.parameters_json)
@@ -256,4 +256,40 @@ test "tools bash does not double-truncate escaped JSON output" {
     let formatted = format_tool_result("bash", true, out.content)
     assert !formatted.starts_with("{")
     assert formatted.contains("line")
+}
+
+test "tools dispatch memory and skill_patch via MemFs" {
+    let cfg = Config {
+        base_url: "", api_key: "", model: "", state_dir: "/state",
+        workspace: "/work", session_id: "test", max_steps: 1,
+        shell_timeout_ms: 5000, max_output_bytes: 4096,
+    }
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs, TestHomeEnv(""), jsonl_store("/state") } {
+            let add_user = execute_tool_result("memory", r#"{"target":"user","action":"add","content":"Prefers short answers"}"#, cfg)
+            assert add_user.ok
+            assert add_user.content.contains("Updated user memory")
+            assert load_memory_text("/state", "user").trim() == "Prefers short answers"
+
+            let add_mem = execute_tool_result("memory", r#"{"target":"memory","action":"add","content":"Use blood check"}"#, cfg)
+            assert add_mem.ok
+            assert load_memory_text("/state", "memory").trim() == "Use blood check"
+
+            let rep_mem = execute_tool_result("memory", r#"{"target":"memory","action":"replace","old_text":"blood check","content":"blood test"}"#, cfg)
+            assert rep_mem.ok
+            assert load_memory_text("/state", "memory").trim() == "Use blood test"
+
+            let rem_user = execute_tool_result("memory", r#"{"target":"user","action":"remove","old_text":"Prefers short answers"}"#, cfg)
+            assert rem_user.ok
+            assert load_memory_text("/state", "user").trim() == ""
+
+            let _ = save_skill("/state", "deploy", "Deploy steps", "Step 1: old command\nStep 2: verify")?
+            let patched = execute_tool_result("skill_patch", r#"{"name":"deploy","old_text":"old command","new_text":"new command"}"#, cfg)
+            assert patched.ok
+            assert patched.content.contains("Patched skill deploy")
+            let body = load_skill("/state", "deploy")?
+            assert body.contains("Step 1: new command")
+            assert !body.contains("old command")
+        }
+    }
 }

@@ -1,0 +1,50 @@
+namespace bloodbot;
+
+test "skills patch replaces text in place and preserves frontmatter" {
+    provide { std.sys.MemFs } {
+        let state = "/state"
+        let path = save_skill(state, "notes", "Keep notes", "Line one\nTarget text\nTarget text\nLine four")?
+        let msg = patch_skill(state, "notes", "Target text", "Updated text")?
+        assert msg.contains("notes")
+        let updated = load_skill(state, "notes")?
+        assert updated == "---\nname: \"notes\"\ndescription: \"Keep notes\"\n---\nLine one\nUpdated text\nTarget text\nLine four\n"
+        assert std.sys.Fs.read_text(path)? == updated
+    }
+}
+
+test "skills patch rejects missing skill empty old_text missing old_text and invalid name" {
+    provide { std.sys.MemFs } {
+        let state = "/state"
+        let missing_skill = try { patch_skill(state, "absent", "a", "b")?; false } catch { BotError { .. } => true }
+        assert missing_skill
+
+        save_skill(state, "demo", "Demo skill", "Hello world")?
+        let empty_old = try { patch_skill(state, "demo", "", "x")?; false } catch { BotError { .. } => true }
+        assert empty_old
+
+        let missing_old = try { patch_skill(state, "demo", "not present", "x")?; false } catch { BotError { .. } => true }
+        assert missing_old
+
+        let bad_name = try { patch_skill(state, "../escape", "Hello", "Hi")?; false } catch { BotError { .. } => true }
+        assert bad_name
+
+        assert load_skill(state, "demo")? == "---\nname: \"demo\"\ndescription: \"Demo skill\"\n---\nHello world\n"
+    }
+}
+
+test "skills delete removes saved skill and returns false when missing" {
+    provide { std.sys.MemFs } {
+        let state = "/state"
+        assert !delete_skill(state, "missing")?
+
+        let path = save_skill(state, "temp", "Temporary skill", "Body")?
+        assert std.sys.Fs.exists(path)?
+        assert delete_skill(state, "temp")?
+        assert !std.sys.Fs.exists(path)?
+        assert !std.sys.Fs.exists("/state/skills/temp")?
+        assert !delete_skill(state, "temp")?
+
+        let bad_name = try { delete_skill(state, "a/b")?; false } catch { BotError { .. } => true }
+        assert bad_name
+    }
+}

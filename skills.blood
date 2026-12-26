@@ -181,3 +181,39 @@ pub fn save_skill(state_dir: str, name: str, description: str, body: str) -> str
         path
     } catch { std.sys.IoError { .. } => fail bot_err("Cannot save skill $name at $path") }
 }
+
+pub fn patch_skill(state_dir: str, name: str, old_text: str, new_text: str) -> str needs { std.sys.Fs } fails { BotError } {
+    let path = skill_path(state_dir, name)?
+    if old_text.is_empty() { fail bot_err("old_text must not be empty") }
+    let exists = try { std.sys.Fs.exists(path)? } catch {
+        std.sys.IoError { .. } => fail bot_err("Cannot load skill $name at $path"),
+    }
+    if !exists { fail bot_err("Cannot load skill $name at $path") }
+    let content = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => fail bot_err("Cannot load skill $name at $path"),
+        std.Malformed { .. } => fail bot_err("Skill $name is not UTF-8"),
+    }
+    let updated = apply_exact_edit(content, old_text, new_text)?
+    try {
+        std.sys.write_text(path, updated)?
+        "Patched skill $name at $path"
+    } catch { std.sys.IoError { .. } => fail bot_err("Cannot save skill $name at $path") }
+}
+
+pub fn delete_skill(state_dir: str, name: str) -> bool needs { std.sys.Fs } fails { BotError } {
+    let path = skill_path(state_dir, name)?
+    let exists = try { std.sys.Fs.exists(path)? } catch {
+        std.sys.IoError { .. } => fail bot_err("Cannot check skill $name at $path"),
+    }
+    if !exists { return false }
+    try {
+        std.sys.Fs.remove(path)?
+    } catch { std.sys.IoError { .. } => fail bot_err("Cannot delete skill $name at $path") }
+    let dir = resolve_path(resolve_path(state_dir, "skills"), name)
+    try {
+        if std.sys.Fs.list(dir)?.is_empty() {
+            std.sys.Fs.remove_tree(dir)?
+        }
+    } catch { std.sys.IoError { .. } => () }
+    true
+}

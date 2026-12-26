@@ -1,0 +1,175 @@
+namespace bloodbot;
+
+pub fn memory_char_limit(target: str) -> u64 {
+    if target.trim().lower() == "user" { 1375 } else { 2200 }
+}
+
+pub fn memory_file_path(state_dir: str, target: str) -> str fails { BotError } {
+    let t = target.trim().lower()
+    if t == "memory" {
+        return std.path.join(state_dir, "MEMORY.md")
+    }
+    if t == "user" {
+        return std.path.join(state_dir, "USER.md")
+    }
+    fail bot_err("Unknown memory target: $target (use memory or user)")
+}
+
+fn memory_char_count(text: str) -> u64 {
+    let count: u64 = 0
+    for _ in text.chars() {
+        count = count + 1
+    }
+    count
+}
+
+fn collapse_blank_lines(text: str) -> str {
+    let out: std.Vec<str> = []
+    let prev_blank = true
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            if !prev_blank {
+                out.push("")
+                prev_blank = true
+            }
+        } else {
+            out.push(line.clone())
+            prev_blank = false
+        }
+    }
+    let end = out.len()
+    while end > 0 && out[end - 1].is_empty() {
+        end = end - 1
+    }
+    let result = ""
+    let i: u64 = 0
+    while i < end {
+        if i > 0 { result.push("\n") }
+        result.push(out[i])
+        i = i + 1
+    }
+    result
+}
+
+pub fn load_memory_text(state_dir: str, target: str) -> str needs { std.sys.Fs } {
+    try {
+        let path = memory_file_path(state_dir, target)?
+        if !std.sys.Fs.exists(path)? { return "" }
+        std.sys.Fs.read_text(path)?
+    } catch {
+        BotError { .. } => "",
+        std.sys.IoError { .. } => "",
+        std.Malformed { .. } => "",
+    }
+}
+
+pub fn apply_memory_op(current: str, op: str, content: str, old_text: str, limit: u64) -> str fails { BotError } {
+    let action = op.trim().lower()
+    if action == "add" {
+        let clean = content.trim()
+        if clean.is_empty() {
+            fail bot_err("Memory content cannot be empty for add")
+        }
+        let base = current.trim()
+        if base == clean {
+            return base
+        }
+        for line in base.lines() {
+            if line.trim() == clean {
+                return base
+            }
+        }
+        let next = if base.is_empty() { clean } else { "$base\n$clean" }
+        let new_len = memory_char_count(next)
+        if new_len > limit {
+            fail bot_err("Memory limit exceeded ($new_len/$limit chars). Replace or remove stale entries first.")
+        }
+        return next
+    }
+    if action == "replace" {
+        let needle = old_text.trim()
+        if needle.is_empty() {
+            fail bot_err("old_text cannot be empty for replace")
+        }
+        let replacement = content.trim()
+        let idx = try { current.find(needle)? } catch {
+            std.NotFound { .. } => fail bot_err("Memory entry not found for replace: $needle"),
+        }
+        let before = current[0..idx].clone()
+        let after = current[idx + needle.len()..].clone()
+        let raw = "$before$replacement$after"
+        let next = if replacement.is_empty() { collapse_blank_lines(raw) } else { raw.trim() }
+        let new_len = memory_char_count(next)
+        if new_len > limit {
+            fail bot_err("Memory limit exceeded ($new_len/$limit chars). Replace or remove stale entries first.")
+        }
+        return next
+    }
+    if action == "remove" {
+        let needle = old_text.trim()
+        if needle.is_empty() {
+            fail bot_err("old_text cannot be empty for remove")
+        }
+        let idx = try { current.find(needle)? } catch {
+            std.NotFound { .. } => fail bot_err("Memory entry not found for remove: $needle"),
+        }
+        let before = current[0..idx].clone()
+        let after = current[idx + needle.len()..].clone()
+        return collapse_blank_lines("$before$after")
+    }
+    fail bot_err("Unknown memory action: $op (use add, replace, or remove)")
+}
+
+pub fn save_memory_op(state_dir: str, target: str, op: str, content: str, old_text: str) -> str needs { std.sys.Fs } fails { BotError } {
+    let path = memory_file_path(state_dir, target)?
+    let limit = memory_char_limit(target)
+    let current = load_memory_text(state_dir, target)
+    let updated = apply_memory_op(current, op, content, old_text, limit)?
+    let to_write = if updated.is_empty() { "" } else { "$updated\n" }
+    try {
+        std.sys.Fs.make_dir_all(state_dir)?
+        std.sys.write_text(path, to_write)?
+    } catch {
+        std.sys.IoError { .. } => fail bot_err("Cannot write memory file $path"),
+    }
+    let count = memory_char_count(updated)
+    let t = target.trim().lower()
+    "Updated $t memory ($count/$limit chars)."
+}
+
+pub fn format_memory_prompt_block(state_dir: str) -> str needs { std.sys.Fs } {
+    let user_mem = load_memory_text(state_dir, "user").trim()
+    let sys_mem = load_memory_text(state_dir, "memory").trim()
+    if user_mem.is_empty() && sys_mem.is_empty() {
+        return ""
+    }
+    let out = "# Persistent Memory (frozen session snapshot)\n"
+    out.push("You can update these files using the `memory` tool (`add`, `replace`, or `remove`).\n")
+    if !user_mem.is_empty() {
+        let count = memory_char_count(user_mem)
+        let limit = memory_char_limit("user")
+        out.push("\n## User Profile (USER.md, $count/$limit chars)\n")
+        out.push(user_mem)
+        out.push("\n")
+    }
+    if !sys_mem.is_empty() {
+        let count = memory_char_count(sys_mem)
+        let limit = memory_char_limit("memory")
+        out.push("\n## Memory (MEMORY.md, $count/$limit chars)\n")
+        out.push(sys_mem)
+        out.push("\n")
+    }
+    out.trim()
+}
+
+pub fn format_memory_status(state_dir: str) -> str needs { std.sys.Fs } {
+    let user_mem = load_memory_text(state_dir, "user").trim()
+    let sys_mem = load_memory_text(state_dir, "memory").trim()
+    let user_count = memory_char_count(user_mem)
+    let user_limit = memory_char_limit("user")
+    let sys_count = memory_char_count(sys_mem)
+    let sys_limit = memory_char_limit("memory")
+    let user_body = if user_mem.is_empty() { "(empty)" } else { user_mem }
+    let sys_body = if sys_mem.is_empty() { "(empty)" } else { sys_mem }
+    "USER.md ($user_count/$user_limit chars):\n$user_body\n\nMEMORY.md ($sys_count/$sys_limit chars):\n$sys_body"
+}

@@ -19,6 +19,8 @@ pub fn builtin_tool_specs() -> std.Vec<ToolSpec> {
         ToolSpec { name: "skill_list", description: "List available skills; load one to read its full instructions.", parameters_json: r#"{"type":"object","properties":{},"additionalProperties":false}"#, summary_key: "" },
         ToolSpec { name: "skill_load", description: "Read a saved skill.", parameters_json: r#"{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}"#, summary_key: "name" },
         ToolSpec { name: "skill_save", description: "Save a skill with name, description and Markdown body.", parameters_json: r#"{"type":"object","properties":{"name":{"type":"string"},"description":{"type":"string"},"body":{"type":"string"}},"required":["name","description","body"],"additionalProperties":false}"#, summary_key: "name" },
+        ToolSpec { name: "skill_patch", description: "Replace the first exact occurrence of old_text in a saved skill's SKILL.md.", parameters_json: r#"{"type":"object","properties":{"name":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"}},"required":["name","old_text","new_text"],"additionalProperties":false}"#, summary_key: "name" },
+        ToolSpec { name: "memory", description: "Add, replace, or remove a persistent memory entry in MEMORY.md or USER.md.", parameters_json: r#"{"type":"object","properties":{"target":{"type":"string","enum":["memory","user"]},"action":{"type":"string","enum":["add","replace","remove"]},"content":{"type":"string"},"old_text":{"type":"string"}},"required":["target","action"],"additionalProperties":false}"#, summary_key: "" },
         ToolSpec { name: "memory_search", description: "Search stored conversation memory.", parameters_json: r#"{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer","minimum":0}},"required":["query","limit"],"additionalProperties":false}"#, summary_key: "query" },
     ]
 }
@@ -84,6 +86,10 @@ struct ShellArgs { command: str }
 struct SkillNameArgs { name: str }
 @derive(std.Json)
 struct SkillSaveArgs { name: str, description: str, body: str }
+@derive(std.Json)
+struct SkillPatchArgs { name: str, old_text: str, new_text: str }
+@derive(std.Json)
+struct MemoryOpArgs { target: str, action: str, content: str = "", old_text: str = "" }
 @derive(std.Json)
 struct MemoryArgs { query: str, limit: u64 }
 @derive(std.Json)
@@ -180,6 +186,14 @@ pub fn execute_tool_result(name: str, args_json: str, cfg: Config) -> ToolOutput
             "skill_save" => {
                 let args = std.json.decode<SkillSaveArgs>(args_json)?
                 std.json.encode(save_skill(cfg.state_dir, args.name, args.description, args.body)?)
+            },
+            "skill_patch" => {
+                let args = std.json.decode<SkillPatchArgs>(args_json)?
+                std.json.encode(patch_skill(cfg.state_dir, args.name, args.old_text, args.new_text)?)
+            },
+            "memory" => {
+                let args = std.json.decode<MemoryOpArgs>(args_json)?
+                std.json.encode(save_memory_op(cfg.state_dir, args.target, args.action, args.content, args.old_text)?)
             },
             "web_search" => { let args = std.json.decode<WebSearchArgs>(args_json)?; run_web_search(cfg.state_dir, args.query, args.max_results)? },
             "web_fetch" => { let args = std.json.decode<WebFetchArgs>(args_json)?; run_web_fetch(cfg.state_dir, args.url, args.max_chars)? },

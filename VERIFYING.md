@@ -1233,3 +1233,46 @@ Final proof: `bash tools/ci/verify.sh` exited **0**:
 Intermediate failures fixed: the new `tinyfish endpoints use root path` test initially lacked a `std.sys.Env` layer (`provide { TestHomeEnv("") }`).
 
 Remaining limitations: live TinyFish API endpoints were not contacted (isolated loopback stand-in via `BLOODBOT_WEB_BASE_URL` only). No commits or pushes; `tools/ci/__pycache__` remains unstaged.
+
+## Phase 2: Memory & self-learning loop wiring (2026-12-26)
+
+Target: `build/bloodbot` (Linux x86_64, Clang 21.1.8 + Blood 0.0.19), CLI and inline TUI inside temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR` with local HTTP stand-ins only. `agent.blood` and `web.blood` were not modified (`blood check` already passed with zero errors).
+
+Changes (owned files only: `tools.blood`, `tools_tests.blood`, `app.blood`, `tools/ci/bloodbot_e2e.py`, `VERIFYING.md`):
+- **`tools.blood`**: Added `memory` (`{target, action, content?, old_text?}` -> `save_memory_op`, `summary_key: ""`) and `skill_patch` (`{name, old_text, new_text}` -> `patch_skill`, `summary_key: "name"`) to `builtin_tool_specs()` and `execute_tool_result` (12 -> 14 built-in tools).
+- **`tools_tests.blood`**: Updated schema/registry assertions from 12 to 14 tools and added `"tools dispatch memory and skill_patch via MemFs"` covering `add`/`replace`/`remove` on `user`/`memory` and in-place `skill_patch`.
+- **`app.blood`**: Added private `FrozenMemoryLlm` layer wrapping `Llm` so `format_memory_prompt_block(cfg.state_dir)` is injected once as a frozen snapshot at session start, resume (`/session`, `/sessions`), `/new`, `/clear`, or deleting the active session — leaving `system_prompt` untouched mid-conversation and appending nothing when both `USER.md` and `MEMORY.md` are empty. Upgraded `/memory` with empty query to print `format_memory_status(cfg.state_dir)` while preserving past-session search for non-empty queries.
+- **`tools/ci/bloodbot_e2e.py`**: Added `memory_loop` scenario verifying: tool registration (`memory`, `skill_patch`), Session 1 writes `<state_dir>/USER.md` and `<state_dir>/MEMORY.md` and patches `<state_dir>/skills/deploy/SKILL.md` in place while keeping Session 1's system prompt frozen (neither file present in Session 1 requests), Session 2 receives both files in its system prompt snapshot, and `/memory` with no args prints both files and their char budgets (`/1375 chars`, `/2200 chars`).
+
+Intermediate failures fixed:
+- `tools_tests.blood` initially passed `std.sys.Host` and `std.sys.MemFs` in the same `provide` block (`ambiguous_provider`); nested `provide { std.sys.MemFs, ... }` inside `provide { std.sys.Host }`.
+- `tui_tests.blood` `"tui summaries follow registry summary keys"` failed on `summary_key: "target"` because its fixture only supplies `path`/`command`/`query`/`name`; changed `memory`'s `summary_key` to `""` (matching `web_fetch`).
+
+Final proof: `bash tools/ci/verify.sh` exited **0**:
+
+```text
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=218 executed=29 passed=218 failed=0 skipped=0 refused=0 cached=189
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+PASS: mcp
+PASS: web_tools
+PASS: memory_loop
+15/15 scenarios passed
+```
+
+Remaining limitations: live paid-provider inference, macOS/arm64 execution, and interactive PTY `/memory` rendering were not separately exercised (`memory_loop` used non-TTY stdin/stdout for `/memory` and loopback HTTP stand-ins). No commits or pushes; `tools/ci/__pycache__` remains unstaged.

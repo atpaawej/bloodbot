@@ -1172,10 +1172,97 @@ for line in sys.stdin:
             finally: stop(child); os.close(master); os.close(slave)
 
 
+def memory_loop(binary):
+    hits = []
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args): pass
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            hits.append(body)
+            msgs = body.get('messages', [])
+            is_title_req = any(m.get('role') == 'system' and 'session title' in m.get('content', '').lower() for m in msgs)
+            if is_title_req:
+                msg = {'role': 'assistant', 'content': 'Memory loop'}
+            else:
+                tool_count = sum(1 for m in msgs if m.get('role') == 'tool')
+                user_text = ' '.join(m.get('content', '') for m in msgs if m.get('role') == 'user')
+                if 'session-one' in user_text:
+                    if tool_count == 0:
+                        msg = {'role': 'assistant', 'content': None, 'tool_calls': [
+                            {'id': 'm1', 'type': 'function', 'function': {'name': 'memory', 'arguments': json.dumps({'target': 'user', 'action': 'add', 'content': 'Prefers terse diffs'})}},
+                            {'id': 'm2', 'type': 'function', 'function': {'name': 'memory', 'arguments': json.dumps({'target': 'memory', 'action': 'add', 'content': 'Run blood check after edits'})}},
+                            {'id': 's1', 'type': 'function', 'function': {'name': 'skill_patch', 'arguments': json.dumps({'name': 'deploy', 'old_text': 'old step', 'new_text': 'new step'})}},
+                        ]}
+                    else:
+                        msg = {'role': 'assistant', 'content': 'MEMORY_SAVED'}
+                else:
+                    msg = {'role': 'assistant', 'content': 'SESSION_TWO_OK'}
+            payload = json.dumps({'choices': [{'message': msg, 'finish_reason': 'stop'}]}).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+    srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    thr = threading.Thread(target=srv.serve_forever, daemon=True)
+    thr.start()
+    url = f'http://127.0.0.1:{srv.server_port}/v1'
+    try:
+        with sandbox(url) as (env, workspace, state):
+            skill_dir = state / 'skills' / 'deploy'
+            skill_dir.mkdir(parents=True)
+            skill_file = skill_dir / 'SKILL.md'
+            skill_file.write_text('---\nname: "deploy"\ndescription: "Deploy guide"\n---\nRun old step now.\n')
+
+            # Session 1: invoke memory (add user + memory) and skill_patch
+            code, out = run(binary, env, '--session', 'mem-s1', 'session-one')
+            assert code == 0 and 'MEMORY_SAVED' in out, out
+            user_md = state / 'USER.md'
+            memory_md = state / 'MEMORY.md'
+            assert user_md.exists(), 'USER.md not created'
+            assert memory_md.exists(), 'MEMORY.md not created'
+            assert 'Prefers terse diffs' in user_md.read_text(), user_md.read_text()
+            assert 'Run blood check after edits' in memory_md.read_text(), memory_md.read_text()
+            patched_skill = skill_file.read_text()
+            assert 'Run new step now.' in patched_skill and 'old step' not in patched_skill, patched_skill
+
+            # Verify Session 1 registered both new tools and kept system prompt frozen (no memory block yet)
+            s1_reqs = [h for h in hits if any('session-one' in str(m.get('content', '')) for m in h.get('messages', []))]
+            assert len(s1_reqs) == 2, s1_reqs
+            tool_names = {t.get('function', {}).get('name') for t in s1_reqs[0].get('tools', [])}
+            assert 'memory' in tool_names and 'skill_patch' in tool_names, tool_names
+            for req in s1_reqs:
+                sys_prompt = next((m.get('content', '') for m in req.get('messages', []) if m.get('role') == 'system'), '')
+                assert 'USER.md' not in sys_prompt and 'MEMORY.md' not in sys_prompt, sys_prompt
+
+            # Session 2: new session receives frozen snapshot from USER.md and MEMORY.md
+            code, out = run(binary, env, '--session', 'mem-s2', 'session-two')
+            assert code == 0 and 'SESSION_TWO_OK' in out, out
+            s2_reqs = [h for h in hits if any('session-two' in str(m.get('content', '')) for m in h.get('messages', []))]
+            assert len(s2_reqs) == 1, s2_reqs
+            s2_sys = next((m.get('content', '') for m in s2_reqs[0].get('messages', []) if m.get('role') == 'system'), '')
+            assert 'USER.md' in s2_sys and 'Prefers terse diffs' in s2_sys, s2_sys
+            assert 'MEMORY.md' in s2_sys and 'Run blood check after edits' in s2_sys, s2_sys
+
+            # /memory with no args displays both files and their char budgets
+            code, out = run(binary, env, input='/memory\n/quit\n')
+            assert code == 0, out
+            assert 'USER.md (' in out and '/1375 chars)' in out, out
+            assert 'Prefers terse diffs' in out, out
+            assert 'MEMORY.md (' in out and '/2200 chars)' in out, out
+            assert 'Run blood check after edits' in out, out
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thr.join()
+
+
 def main():
     parser=argparse.ArgumentParser(); parser.add_argument('--self-test',action='store_true'); parser.add_argument('--binary',default='build/bloodbot'); args=parser.parse_args()
     tests=[('terminal screen',self_screen),('HTTP stand-in',self_http)] if args.self_test else [(name,lambda name=name:scenario(str(Path(args.binary).resolve()),name)) for name in ('help','tools','error','codex_responses','anthropic_messages','pty','sessions','login_wizard','slash_menu','codex_oauth','visual_streaming','tui_reliability','mcp')]
-    if not args.self_test: tests.append(('web_tools',lambda:web_tools(str(Path(args.binary).resolve()))))
+    if not args.self_test:
+        tests.append(('web_tools',lambda:web_tools(str(Path(args.binary).resolve()))))
+        tests.append(('memory_loop',lambda:memory_loop(str(Path(args.binary).resolve()))))
     failures=0
     for name, test in tests:
         try: test(); print('PASS:',name)

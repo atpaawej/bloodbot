@@ -1,0 +1,116 @@
+namespace bloodbot;
+
+test "memory_char_limit returns expected caps" {
+    assert memory_char_limit("memory") == 2200
+    assert memory_char_limit("MEMORY") == 2200
+    assert memory_char_limit("user") == 1375
+    assert memory_char_limit(" user ") == 1375
+}
+
+test "memory_file_path resolves valid targets and rejects unknown" {
+    assert memory_file_path("/state", "memory")? == "/state/MEMORY.md"
+    assert memory_file_path("/state", "user")? == "/state/USER.md"
+    let bad = try { memory_file_path("/state", "other")?; false }
+        catch { BotError { message } => message.contains("Unknown memory target") }
+    assert bad
+}
+
+test "apply_memory_op handles add, duplicate add, replace, and remove" {
+    let s1 = apply_memory_op("", "add", "First fact", "", 2200)?
+    assert s1 == "First fact"
+    let s2 = apply_memory_op(s1, "add", "Second fact", "", 2200)?
+    assert s2 == "First fact\nSecond fact"
+    // Duplicate add is a graceful no-op
+    let dup = apply_memory_op(s2, "add", "First fact", "", 2200)?
+    assert dup == s2
+    // Replace first occurrence
+    let s3 = apply_memory_op(s2, "replace", "Updated first", "First fact", 2200)?
+    assert s3 == "Updated first\nSecond fact"
+    // Remove trims stray blank lines
+    let s4 = apply_memory_op(s3, "remove", "", "Updated first", 2200)?
+    assert s4 == "Second fact"
+    let s5 = apply_memory_op(s4, "remove", "", "Second fact", 2200)?
+    assert s5 == ""
+}
+
+test "apply_memory_op reports errors for invalid ops, missing text, and overflow" {
+    let invalid = try { apply_memory_op("", "clear", "x", "", 100)?; false }
+        catch { BotError { message } => message.contains("Unknown memory action: clear (use add, replace, or remove)") }
+    assert invalid
+
+    let empty_add = try { apply_memory_op("", "add", "   ", "", 100)?; false }
+        catch { BotError { message } => message.contains("cannot be empty") }
+    assert empty_add
+
+    let miss_replace = try { apply_memory_op("alpha", "replace", "beta", "gamma", 100)?; false }
+        catch { BotError { message } => message.contains("not found") }
+    assert miss_replace
+
+    let miss_remove = try { apply_memory_op("alpha", "remove", "", "gamma", 100)?; false }
+        catch { BotError { message } => message.contains("not found") }
+    assert miss_remove
+
+    let overflow = try { apply_memory_op("12345", "add", "67890", "", 10)?; false }
+        catch { BotError { message } => message.contains("11/10") }
+    assert overflow
+
+    // UTF-8 multi-byte characters count by char, not bytes
+    let utf8_ok = apply_memory_op("你好", "add", "世界", "", 5)?
+    assert utf8_ok == "你好\n世界"
+}
+
+test "save_memory_op and load_memory_text round-trip with MemFs" {
+    provide { std.sys.MemFs } {
+        assert load_memory_text("/mem", "memory") == ""
+        assert load_memory_text("/mem", "user") == ""
+
+        let msg1 = save_memory_op("/mem", "memory", "add", "Run blood check after edits", "")?
+        assert msg1.contains("27/2200")
+        assert load_memory_text("/mem", "memory").trim() == "Run blood check after edits"
+
+        let msg2 = save_memory_op("/mem", "user", "add", "Prefers concise diffs", "")?
+        assert msg2.contains("21/1375")
+        assert load_memory_text("/mem", "user").trim() == "Prefers concise diffs"
+
+        let bad_target = try { save_memory_op("/mem", "notes", "add", "x", "")?; false }
+            catch { BotError { message } => message.contains("Unknown memory target") }
+        assert bad_target
+    }
+}
+
+test "format_memory_prompt_block returns empty when unset and snapshot when populated" {
+    provide { std.sys.MemFs } {
+        assert format_memory_prompt_block("/empty_mem") == ""
+
+        save_memory_op("/full_mem", "user", "add", "Uses Blood 0.0.19", "")?
+        let user_only = format_memory_prompt_block("/full_mem")
+        assert user_only.contains("USER.md")
+        assert user_only.contains("Uses Blood 0.0.19")
+        assert !user_only.contains("MEMORY.md")
+        assert user_only.contains("memory")
+
+        save_memory_op("/full_mem", "memory", "add", "Build via blood build", "")?
+        let both = format_memory_prompt_block("/full_mem")
+        assert both.contains("USER.md")
+        assert both.contains("MEMORY.md")
+        assert both.contains("Build via blood build")
+        assert both.contains("add")
+        assert both.contains("replace")
+        assert both.contains("remove")
+    }
+}
+
+test "format_memory_status shows counts and empty placeholders" {
+    provide { std.sys.MemFs } {
+        let empty = format_memory_status("/status_empty")
+        assert empty.contains("USER.md (0/1375 chars)")
+        assert empty.contains("MEMORY.md (0/2200 chars)")
+        assert empty.contains("(empty)")
+
+        save_memory_op("/status_full", "user", "add", "Concise", "")?
+        let populated = format_memory_status("/status_full")
+        assert populated.contains("USER.md (7/1375 chars)")
+        assert populated.contains("Concise")
+        assert populated.contains("MEMORY.md (0/2200 chars)")
+    }
+}
