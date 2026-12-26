@@ -28,11 +28,11 @@ test "tui clamp is UTF8 safe with a conservative cell budget" {
     assert clamp_cols("hello", 3) == "hel"
     assert clamp_cols("hello", 5) == "hello"
     assert clamp_cols("hello", 50) == "hello"
-    assert clamp_cols("a世界", 3) == "a"
+    assert clamp_cols("a世界", 3) == "a世"
     assert clamp_cols("a世界", 4) == "a世"
-    assert clamp_cols("😀x", 3) == ""
-    assert clamp_cols("😀x", 4) == "😀"
-    assert clamp_cols("é", 2) == "e"
+    assert clamp_cols("😀x", 3) == "😀x"
+    assert clamp_cols("😀x", 4) == "😀x"
+    assert clamp_cols("é", 2) == "é"
 }
 
 test "tui spinner wraps all unicode and ASCII frames" {
@@ -63,7 +63,7 @@ test "tui two line header has restrained metadata and optional color" {
     let state = tui_test_state()
     let caps = tui_plain_caps()
     let plain = render_header(state, caps)
-    assert plain == "bloodbot  ~/bloodbot\nopenrouter · test-model · test-session\n"
+    assert plain == "bloodbot  bloodbot\nopenrouter · test-model · test-session\n"
     assert !plain.contains("\x1b")
     caps.color = true
     let colored = render_header(state, caps)
@@ -74,7 +74,7 @@ test "tui two line header has restrained metadata and optional color" {
     caps.unicode = false
     assert render_header(state, caps).contains("openrouter / test-model / test-session")
     caps.width = 4
-    assert render_header(state, caps) == "blo\nope\n"
+    assert render_header(state, caps) == "blo\ntes\n"
     caps.width = 0
     assert render_header(state, caps) == "\n\n"
 }
@@ -244,4 +244,33 @@ test "prompt masking filtering title and cursor" {
     assert format_thought_summary(2400) == "∴ Thought for 2.4s"
     assert format_thought_summary(100) == "∴ Thought for 0.1s"
     assert render_event_commit(Event.ToolDone("read_file", true, "a\nb"), tui_plain_caps()) == "  ⎿ ok read_file: a b\n"
+}
+
+
+test "tui responsive sizes and visual cells" {
+    assert layout_tier(40) == .Narrow
+    assert layout_tier(80) == .Medium
+    assert layout_tier(120) == .Wide
+    assert dropdown_max_rows(6) == 2
+    assert dropdown_max_rows(12) == 4
+    assert dropdown_max_rows(24) == 8
+    assert dropdown_max_rows(60) == 8
+    assert visible_width("abc") == 3
+    assert visible_width("\x1b[31m世界😀é\x1b[0m") == 7
+    assert visual_rows("abc", 40) == 1
+    assert visual_rows("abcdef", 2) == 3
+    assert visual_rows("abc\nx\n", 2) == 4
+    for cols in [40u64, 80, 140] {
+        let items: std.Vec<PickerItem> = []
+        for _ in [0u64, 1, 2, 3, 4, 5, 6, 7, 8, 9] {
+            items.push(PickerItem { value: "x", label: "世界", detail: "DETAIL" })
+        }
+        let rows = if cols == 40 { 12 } else if cols == 80 { 24 } else { 40 }
+        let output = render_prompt_sized(PromptSpec { title: "", input: "😀", mask: false, items, selected: 0, empty_hint: "" }, tui_plain_caps(), TermSize { cols, rows })
+        assert output.contains("DETAIL") == (cols >= 60)
+        assert count_lines(output) == 4 + dropdown_max_rows(rows)
+        for line in output.split("\n") { assert visible_width(line) < cols }
+        assert !output.contains("\x1b[?1049")
+        assert !output.contains("\x1b[?47")
+    }
 }

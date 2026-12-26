@@ -125,3 +125,19 @@ test "auth upsert find and remove preserve unrelated credentials and remove dupl
     assert remove_auth_entry([first.clone(), other.clone()], "absent") == [first.clone(), other.clone()]
     assert remove_auth_entry([], "codex").is_empty()
 }
+
+test "OAuth callback accepts encoded code and matching state" {
+    assert parse_oauth_callback_query("code=a%2Bb&state=s", "s")? == "a+b"
+}
+
+test "OAuth callback rejects mismatched state" {
+    assert (try { parse_oauth_callback_query("code=a&state=x", "s")?; false } catch { BotError { .. } => true })
+}
+
+test "OAuth callback rejects missing code" {
+    assert (try { parse_oauth_callback_query("state=s", "s")?; false } catch { BotError { .. } => true })
+}
+
+test "OAuth callback rejects provider error" {
+    assert (try { parse_oauth_callback_query("error=denied&state=s", "s")?; false } catch { BotError { .. } => true })
+}

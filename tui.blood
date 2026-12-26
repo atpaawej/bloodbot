@@ -35,12 +35,63 @@ pub fn count_lines(s: str) -> u64 {
     count
 }
 
-// Conservative column budget: UTF-8 bytes upper-bound terminal cells for
-// printable text, including wide CJK/emoji. This is not a wcwidth/grapheme
-// implementation. Clamp plain text BEFORE applying ANSI styling.
+@derive(Copy, std.Eq)
+pub struct TermSize { cols: u64, rows: u64 }
+
+@derive(Copy, std.Eq)
+pub enum LayoutTier { Narrow, Medium, Wide }
+
+pub fn layout_tier(cols: u64) -> LayoutTier {
+    if cols < 60 { .Narrow } else if cols < 100 { .Medium } else { .Wide }
+}
+
+pub fn dropdown_max_rows(rows: u64) -> u64 {
+    std.num.min(8, std.num.max(2, rows / 3))
+}
+
+priv fn cell_width(c: u32) -> u64 {
+    if c < 32 || (c >= 127 && c < 160) || (c >= 768 && c <= 879) || (c >= 6832 && c <= 6911) || (c >= 7616 && c <= 7679) || (c >= 8203 && c <= 8207) || (c >= 8400 && c <= 8447) || (c >= 65024 && c <= 65039) || (c >= 65056 && c <= 65071) || (c >= 917760 && c <= 917999) { return 0 }
+    if (c >= 4352 && c <= 4447) || c == 9001 || c == 9002 || (c >= 11904 && c <= 42191) || (c >= 44032 && c <= 55203) || (c >= 63744 && c <= 64255) || (c >= 65040 && c <= 65049) || (c >= 65072 && c <= 65131) || (c >= 65281 && c <= 65376) || (c >= 65504 && c <= 65510) || (c >= 127744 && c <= 129791) || (c >= 131072 && c <= 262141) { return 2 }
+    1
+}
+
+pub fn visible_width(s: str) -> u64 {
+    let width: u64 = 0
+    let escape: u64 = 0
+    for c in s.chars() {
+        if escape == 1 {
+            escape = if c == 91 { 2 } else { 0 }
+        } else if escape == 2 {
+            if c >= 64 && c <= 126 { escape = 0 }
+        } else if c == 27 { escape = 1 }
+        else { width = width + cell_width(c) }
+    }
+    width
+}
+
+pub fn visual_rows(s: str, cols: u64) -> u64 {
+    let rows: u64 = 0
+    let width = std.num.max(1, cols)
+    for line in s.split("\n") {
+        rows = rows + std.num.max(1, (visible_width(line) + width - 1) / width)
+    }
+    rows
+}
+
 pub fn clamp_cols(s: str, max_cols: u64) -> str {
-    if s.len() <= max_cols { return s.clone() }
-    s[0..s.floor_char_boundary(max_cols)].clone()
+    let offset: u64 = 0
+    let width: u64 = 0
+    let escape: u64 = 0
+    for c in s.chars() {
+        let cells = if escape > 0 || c == 27 { 0 } else { cell_width(c) }
+        if width + cells > max_cols { break }
+        width = width + cells
+        if escape == 1 { escape = if c == 91 { 2 } else { 0 } }
+        else if escape == 2 { if c >= 64 && c <= 126 { escape = 0 } }
+        else if c == 27 { escape = 1 }
+        offset = offset + if c < 128 { 1 } else if c < 2048 { 2 } else if c < 65536 { 3 } else { 4 }
+    }
+    s[0..offset].clone()
 }
 
 pub fn spinner_glyph(frame: u64, unicode: bool) -> str {
@@ -130,6 +181,12 @@ priv fn tui_row(text: str, caps: TermCaps) -> str {
 pub fn render_header(state: TuiState, caps: TermCaps) -> str {
     let title = tui_row("bloodbot", caps)
     let workspace = tui_inline(state.workspace_name)
+    if layout_tier(caps.width) == .Medium {
+        for part in workspace.split("/") { if !part.is_empty() { workspace = part.clone() } }
+    }
+    if layout_tier(caps.width) == .Narrow {
+        return "${tui_muted(title, caps)}\n${tui_muted(tui_row(state.model, caps), caps)}\n"
+    }
     let first = tui_row("bloodbot  ${workspace}", caps)
     let suffix = first[title.len()..first.len()].clone()
     let sep = if caps.unicode { " · " } else { " / " }
@@ -245,6 +302,12 @@ pub fn render_composer(input: str, menu: SlashMenuState, caps: TermCaps) -> str 
 }
 
 pub fn render_prompt(spec: PromptSpec, caps: TermCaps) -> str {
+    render_prompt_sized(spec, caps, TermSize { cols: caps.width, rows: 24 })
+}
+
+pub fn render_prompt_sized(spec: PromptSpec, caps: TermCaps, size: TermSize) -> str {
+    let caps = TermCaps { color: caps.color, unicode: caps.unicode, width: size.cols }
+    let max_rows = dropdown_max_rows(size.rows)
     let input = prompt_displayed(spec.input, spec.mask, caps)
     let rule = ""
     let n: u64 = 0
@@ -258,21 +321,23 @@ pub fn render_prompt(spec: PromptSpec, caps: TermCaps) -> str {
     let out = "${heading}${tui_muted(rule.clone(), caps)}\n${line}\n${tui_muted(rule, caps)}"
     if !spec.items.is_empty() {
         let width: u64 = 0
-        for item in spec.items { if item.label.len() > width { width = item.label.len() } }
-        let start = if spec.selected >= 8 { spec.selected - 7 } else { 0 }
+        for item in spec.items { if visible_width(item.label) > width { width = visible_width(item.label) } }
+        let start = if spec.selected >= max_rows { spec.selected - max_rows + 1 } else { 0 }
         let i = start
-        while i < spec.items.len() && i < start + 8 {
+        while i < spec.items.len() && i < start + max_rows {
             let item = spec.items[i]
-            let label = item.label.clone()
-            while label.len() < width + 2 { label.push(" ") }
+            let label = tui_inline(item.label)
+            while visible_width(label) < width + 2 { label.push(" ") }
             let mark = if i == spec.selected { "›" } else { " " }
-            let row = tui_row("${mark} ${label}${item.detail}", caps)
+            let row = if layout_tier(size.cols) == .Narrow {
+                tui_row("${mark} ${item.label}", caps)
+            } else { tui_row("${mark} ${label}${item.detail}", caps) }
             out.push("\n")
             if i == spec.selected && caps.color { out.push("\x1b[1;36m${row}\x1b[0m") }
             else { out.push(tui_muted(row, caps)) }
             i = i + 1
         }
-        if spec.items.len() > i { out.push("\n↓ ${spec.items.len() - i} more") }
+        if spec.items.len() > i { out.push("\n"); out.push(tui_row("↓ ${spec.items.len() - i} more", caps)) }
     }
     if spec.items.is_empty() && !spec.empty_hint.is_empty() { out.push("\n${tui_muted(tui_row(spec.empty_hint, caps), caps)}") }
     out
@@ -289,8 +354,7 @@ pub fn render_composer_cursor(active_lines: u64, input: str, caps: TermCaps) -> 
     let budget = if caps.width > 0 { caps.width - 1 } else { 0 }
     let prompt = if caps.unicode { "❯ " } else { "> " }
     let shown = clamp_cols(tui_inline("${prompt}${input}"), budget)
-    let col: u64 = 1
-    for _ in shown.chars() { col = col + 1 }
+    let col = 1 + visible_width(shown)
     if col > caps.width && caps.width > 0 { col = caps.width }
     "\r\x1b[${up}A\x1b[${col}G"
 }

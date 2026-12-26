@@ -126,6 +126,64 @@ def scenario(binary, kind):
                         data=os.read(master,65536); raw.extend(data); screen.feed(data)
             try:
                 expect('bloodbot')
+                if kind=='codex_oauth':
+                    import re, socket, urllib.parse
+                    with socket.socket() as sock:
+                        sock.bind(('127.0.0.1', 0)); cb_port = sock.getsockname()[1]
+                    token_hits = []
+                    class TokenHandler(http.server.BaseHTTPRequestHandler):
+                        def log_message(self, *args): pass
+                        def do_POST(self):
+                            body = self.rfile.read(int(self.headers.get('Content-Length', '0'))).decode()
+                            token_hits.append((self.path, body))
+                            payload = json.dumps({'access_token': 'fake-codex-access', 'refresh_token': 'fake-codex-refresh', 'expires_in': 3600}).encode()
+                            self.send_response(200); self.send_header('Content-Type', 'application/json')
+                            self.send_header('Content-Length', str(len(payload))); self.end_headers(); self.wfile.write(payload)
+                    tok_srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), TokenHandler)
+                    tok_thr = threading.Thread(target=tok_srv.serve_forever, daemon=True); tok_thr.start()
+                    try:
+                        stop(child); os.close(master); os.close(slave)
+                        oenv = dict(env, BLOODBOT_CODEX_AUTH_URL='http://127.0.0.1:9/authorize',
+                                    BLOODBOT_CODEX_TOKEN_URL=f'http://127.0.0.1:{tok_srv.server_port}/oauth/token',
+                                    BLOODBOT_CODEX_PORT=str(cb_port), BLOODBOT_NO_BROWSER='1')
+                        master, slave = pty.openpty()
+                        original_attrs = termios.tcgetattr(slave)
+                        child = subprocess.Popen([binary, '--no-color'], env=oenv, stdin=slave, stdout=slave, stderr=slave)
+                        screen = Screen(); raw = bytearray()
+                        expect('❯')
+                        os.write(master, b'/login openai-codex\n')
+                        expect('Waiting for browser callback')
+                        text = raw.decode(errors='replace')
+                        assert 'YOUR_' not in text, text
+                        m = re.search(r'(http://127\.0\.0\.1:9/authorize\?\S+)', text)
+                        assert m, text
+                        auth_url = m.group(1)
+                        q = urllib.parse.parse_qs(urllib.parse.urlsplit(auth_url).query)
+                        assert q.get('code_challenge') and q.get('state'), q
+                        state_val = q['state'][0]
+                        cb_url = f'http://127.0.0.1:{cb_port}/auth/callback?code=fake-code&state={urllib.parse.quote(state_val, safe="")}'
+                        deadline = time.monotonic() + 5
+                        while True:
+                            try:
+                                resp = urllib.request.urlopen(cb_url, timeout=3)
+                                html = resp.read().decode()
+                                assert resp.status == 200 and 'Signed in to bloodbot' in html, html
+                                break
+                            except OSError:
+                                assert time.monotonic() < deadline, 'callback listener never became ready'
+                                time.sleep(0.05)
+                        expect('Connected:')
+                        assert stat.S_IMODE((state/'auth.json').stat().st_mode) == 0o600
+                        entries = json.loads((state/'auth.json').read_text())
+                        assert any(e['provider_id'] == 'openai-codex' and e['kind'] == 'oauth' and e['access_token'] == 'fake-codex-access' for e in entries), entries
+                        assert token_hits and 'code=fake-code' in token_hits[0][1] and 'code_verifier=' in token_hits[0][1], token_hits
+                        os.write(master, b'/quit\n'); expect('Goodbye.')
+                        assert child.wait(timeout=5) == 0
+                        assert termios.tcgetattr(slave) == original_attrs
+                        assert not screen.saw_alt_screen
+                        return
+                    finally:
+                        tok_srv.shutdown(); tok_srv.server_close(); tok_thr.join()
                 if kind=='slash_menu':
                     def visible(needle, absent=None):
                         deadline=time.monotonic()+5
@@ -188,7 +246,7 @@ def scenario(binary, kind):
                     assert not screen.saw_alt_screen
                     return
                 # Prompt against the isolated endpoint before switching to curated Ollama.
-                for command, expected in [('hello','E2E_FINAL_REPLY'),('/help','show commands'),('/providers','OpenRouter'),('/provider ollama','Provider: ollama'),('/models','Ollama models'),('/model local-proof','Model: local-proof'),('/status','Auth:'),('/login openai-codex','Codex OAuth (experimental)'),('/new','Session: session-1')]:
+                for command, expected in [('hello','E2E_FINAL_REPLY'),('/help','show commands'),('/providers','OpenRouter'),('/provider ollama','Provider: ollama'),('/models','Ollama models'),('/model local-proof','Model: local-proof'),('/status','Auth:'),('/new','Session: session-1')]:
                     raw.clear(); os.write(master,(command+'\n').encode()); expect(expected)
                     if command.startswith('/login'): expect('https://auth.openai.com/')
                 raw.clear(); os.write(master,b'/clear\n'); expect('bloodbot')
@@ -199,7 +257,7 @@ def scenario(binary, kind):
 
 def main():
     parser=argparse.ArgumentParser(); parser.add_argument('--self-test',action='store_true'); parser.add_argument('--binary',default='build/bloodbot'); args=parser.parse_args()
-    tests=[('terminal screen',self_screen),('HTTP stand-in',self_http)] if args.self_test else [(name,lambda name=name:scenario(str(Path(args.binary).resolve()),name)) for name in ('help','tools','error','transport','pty','login_wizard','slash_menu')]
+    tests=[('terminal screen',self_screen),('HTTP stand-in',self_http)] if args.self_test else [(name,lambda name=name:scenario(str(Path(args.binary).resolve()),name)) for name in ('help','tools','error','transport','pty','login_wizard','slash_menu','codex_oauth')]
     failures=0
     for name, test in tests:
         try: test(); print('PASS:',name)

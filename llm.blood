@@ -94,71 +94,11 @@ pub fn parse_chat_response_json(body: str) -> LlmResponse fails { BotError } {
     }
 }
 
-fn llm_temp_dir() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    let (pid, nonce) = std.sys.Fs.temp_seed("bloodbot-llm")
-    let attempt: u64 = 0
-    while attempt < 32 {
-        let path = "/tmp/bloodbot-llm-$pid-$nonce-$attempt"
-        let created = try {
-            std.sys.Fs.create_dir_mode(path, 448)?
-            true
-        } catch {
-            std.sys.IoError { kind: .Exists, .. } => false,
-            _ => ?,
-        }
-        if created { return path }
-        attempt = attempt + 1
-    }
-    fail std.sys.io(.Exists, "/tmp/bloodbot-llm")
-}
-
-// The directory was created exclusively; never clean up user-selected paths.
-fn cleanup_llm_temp(path: str) needs { std.sys.Fs } {
-    try { std.sys.Fs.remove_tree(path)? } catch {
-        // Best effort on every exit path.
-        std.sys.IoError { .. } => {},
-    }
-}
-
 pub fn curl_complete(messages: std.Vec<Message>, tools_json: str, cfg: Config) -> LlmResponse
     needs { std.sys.Process, std.sys.Fs } fails { BotError } {
-    try {
-        let dir = llm_temp_dir()?
-        defer cleanup_llm_temp(dir)
-        let path = std.path.join(dir, "request.json")
-        std.sys.write_text(path, build_chat_request_json(messages, tools_json, cfg.model))?
-        let cmd = std.sys.command("curl")
-        std.sys.arg(mut cmd, "-sS")
-        std.sys.arg(mut cmd, "-X")
-        std.sys.arg(mut cmd, "POST")
-        std.sys.arg(mut cmd, "--fail-with-body")
-        std.sys.arg(mut cmd, "-H")
-        std.sys.arg(mut cmd, "Content-Type: application/json")
-        if !cfg.api_key.is_empty() {
-            std.sys.arg(mut cmd, "-H")
-            std.sys.arg(mut cmd, "Authorization: Bearer ${cfg.api_key}")
-        }
-        std.sys.arg(mut cmd, "--data-binary")
-        std.sys.arg(mut cmd, "@$path")
-        std.sys.arg(mut cmd, "--url")
-        std.sys.arg(mut cmd, chat_endpoint(cfg.base_url))
-        let output = std.sys.Process.run_status(cmd)?
-        if output.status != std.sys.Exit.Code(0) {
-            // Preserve the provider's useful error message on HTTP failures.
-            if !output.stdout.trim().is_empty() {
-                let detail = try {
-                    parse_chat_response_json(output.stdout)?
-                    "HTTP request failed"
-                } catch { BotError { message } => message }
-                fail bot_err("LLM request failed: $detail; ${output.stderr}")
-            }
-            fail bot_err("curl failed: ${output.stderr}")
-        }
-        parse_chat_response_json(output.stdout)?
-    } catch {
-        std.sys.IoError { .. } => fail bot_err("Cannot execute curl or access LLM request file"),
-        _ => ?,
-    }
+    let response = http_post_json(chat_endpoint(cfg.base_url), cfg.api_key, build_chat_request_json(messages, tools_json, cfg.model), 120000)?
+    if response.status < 200 || response.status >= 300 { fail bot_err("LLM HTTP ${response.status}: ${response.body}") }
+    parse_chat_response_json(response.body)?
 }
 
 pub layer OpenAiCurlLlm: Llm needs { std.sys.Process, std.sys.Fs } {
@@ -176,29 +116,7 @@ pub fn models_endpoint(base_url: str) -> str {
 
 pub fn fetch_models_curl(base_url: str, api_key: str, timeout_ms: u64) -> std.Vec<str>
     needs { std.sys.Process, std.sys.Fs } fails { BotError } {
-    try {
-        let dir = llm_temp_dir()?
-        defer cleanup_llm_temp(dir)
-        let path = std.path.join(dir, "headers")
-        if api_key.contains("\n") || api_key.contains("\r") { fail bot_err("Invalid API key") }
-        std.sys.write_text(path, "Authorization: Bearer $api_key\n")?
-        let cmd = std.sys.command("curl")
-        let seconds = timeout_ms / 1000 + 1
-        for arg in ["-sS", "-w", "\n%{http_code}", "--max-time", "$seconds"] { std.sys.arg(mut cmd, arg) }
-        if !api_key.is_empty() {
-            std.sys.arg(mut cmd, "-H")
-            std.sys.arg(mut cmd, "@$path")
-        }
-        std.sys.arg(mut cmd, "--url")
-        std.sys.arg(mut cmd, models_endpoint(base_url))
-        let output = std.sys.Process.run_status(cmd)?
-        let text = output.stdout.trim()
-        if output.status != std.sys.Exit.Code(0) || text.len() < 4 { fail bot_err("Models request failed") }
-        let status = text[text.len() - 3..]
-        if !status.starts_with("2") { fail bot_err("Models HTTP $status") }
-        parse_models_response_json(text[0..text.len() - 4])?
-    } catch {
-        std.sys.IoError { .. } => fail bot_err("Cannot fetch models"),
-        _ => ?,
-    }
+    let response = http_get(models_endpoint(base_url), api_key, timeout_ms)?
+    if response.status < 200 || response.status >= 300 { fail bot_err("Models HTTP ${response.status}") }
+    parse_models_response_json(response.body)?
 }

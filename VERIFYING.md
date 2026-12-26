@@ -120,8 +120,23 @@ workspace/state directories and the local HTTP stand-in only.
   final markers. Latency min/median/p95/max: 20.123/21.996/39.340/56.605 ms.
   RSS at turns 1/25/50/75/100: 2716/2756/2792/2832/2880 kB (+164 kB).
   JSONL integrity, no alternate screen, and terminal restoration all passed.
-- External paid providers and OAuth exchange were not exercised; OAuth remains
-  an instruction/authorize-URL flow. No affected local surface remains blocked.
+- ### Clean split, responsive TUI, and real Codex OAuth — 2026-12-26
+
+Target: `build/bloodbot` (Linux x86_64, Clang 21.1.8 + Blood 0.0.19) inside temporary workspace/state directories with local HTTP + OAuth token stand-ins.
+
+- Module split: `main.blood` (135 lines), `term.blood` (179), `app.blood` (230), `http.blood` (46), `llm.blood` (122), `agent.blood` (69).
+- `bash tools/ci/verify.sh` → **exit `0`**:
+  - `blood check`: passed
+  - Harness self-tests: **2/2 passed**
+  - Native tests: **80/80 passed** (including responsive `tui.blood` width/row tests and OAuth callback validation tests)
+  - Real CLI/PTY E2E: **8/8 passed** (`help`, `tools`, `error`, `transport`, `pty`, `login_wizard`, `slash_menu`, `codex_oauth`)
+- `codex_oauth` proof: real random `state` + `S256` `code_challenge` (zero `YOUR_*` placeholders), real `127.0.0.1:<port>/auth/callback` listener returning HTTP 200 `"Signed in to bloodbot"`, real `code` + `code_verifier` exchange against local `/oauth/token` stand-in, mode-`0600` `auth.json` with `kind: "oauth"`, no alt-screen, and exact terminal restoration.
+- `python3 tools/ci/stress_100_e2e.py --binary build/bloodbot --turns 100` → **exit `0`**:
+  - **100/100** turns · **240/240** JSONL records (exact order & markers)
+  - Latency min/median/p95/max: **75.5 / 100.2 / 317.0 / 468.3 ms**
+  - RSS turns 1/25/50/75/100: **2752 / 2792 / 2836 / 2868 / 2920 kB** (+168 kB)
+  - No alternate screen · terminal restored cleanly.
+- Not verified: live OpenAI browser approval/subscription entitlement, native Codex Responses/Anthropic transports, macOS/arm64 execution.
 
 ## Readability and activity formatting verification
 
@@ -164,3 +179,11 @@ JSONL integrity | True
 ```
 
 CLI and inline TUI exercised. Manual live-terminal resize inspection was not performed; width is re-read on each TTY prompt.
+
+Partial architecture/OAuth integration verification (2026-12-26):
+- `blood check`: `ok: check`.
+- VM tests: `ok listed=0 picked=80 executed=5 passed=80 failed=0 skipped=0 refused=0 cached=75`.
+- Updated existing binary scenarios: `7/7 scenarios passed` (help, tools, error, transport, pty, login_wizard, slash_menu).
+- Stress output observed: `Completed turns | 100/100`, `Exit code | 0`, `No alternate screen | True`, `Terminal restored | True`, `JSONL integrity | True`. This stress log predates completion of the current verification build, so it is not proof of the final binary.
+- Line counts: main.blood 135, term.blood 179, app.blood 230, http.blood 46.
+- UNVERIFIED: dedicated Codex OAuth fixture scenario is not implemented; 8/8 requirement not met. OAuth listener URL visibility while `run_status` waits needs correction/verification in auth.blood (outside assigned ownership). Full verify invocation with the former placeholder-based PTY expectation is still pending its OAuth timeout. No completion claim.

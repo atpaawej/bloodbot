@@ -1,0 +1,230 @@
+namespace bloodbot;
+
+pub fn active_provider_id(cfg: Config) -> str {
+    let base = cfg.base_url.clone()
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    for provider in builtin_providers() {
+        if provider.base_url == base { return provider.id.clone() }
+    }
+    "custom"
+}
+
+pub fn resolve_credential(cfg: Config) -> Config
+    needs { std.sys.Fs, std.sys.Env } fails { BotError } {
+    let next = cfg.clone()
+    if !next.api_key.is_empty() { return next }
+    let id = active_provider_id(cfg)
+    if find_auth_entry(load_auth_entries(cfg.state_dir)?, id) is .Some(entry) {
+        next.api_key = entry.access_token.clone()
+    }
+    if next.api_key.is_empty() {
+        if find_provider(id) is .Some(provider) {
+            if !provider.api_key_env.is_empty() {
+                next.api_key = std.sys.Env.var(provider.api_key_env) ?? ""
+            }
+        }
+    }
+    next
+}
+
+pub fn cli_print(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(text)?
+}
+
+priv fn cli_state(cfg: Config) -> TuiState {
+    TuiState { provider_id: active_provider_id(cfg), model: cfg.model.clone(),
+        session_id: cfg.session_id.clone(), workspace_name: cfg.workspace.clone(),
+        status: "", busy: false, spinner_frame: 0 }
+}
+
+// read_in may return many lines at once. Preserve the unconsumed suffix and
+// accept a final unterminated line at EOF rather than losing it.
+pub fn cli_session_valid(id: str) -> bool {
+    !id.is_empty() && id != "." && id != ".." && !id.contains("/") &&
+        !id.contains("\\") && !id.contains("\u{0}")
+}
+
+priv fn cli_sessions(cfg: Config) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.join(cfg.state_dir, "sessions")
+    if !std.sys.Fs.exists(dir)? { return "No saved sessions.\n" }
+    let names: std.Vec<str> = []
+    for entry in std.sys.Fs.list(dir)? {
+        if entry.kind == std.sys.FileKind.File && entry.name.ends_with(".jsonl") {
+            names.push(entry.name[0..entry.name.len() - 6].clone())
+        }
+    }
+    names.sort()
+    if names.is_empty() { "No saved sessions.\n" } else { "${std.text.join(names, "\n")}\n" }
+}
+
+priv fn cli_login(id: str, state_dir: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BotError } {
+    let .Some(provider) = find_provider(id) else { fail bot_err("Unknown provider: $id") }
+    if provider.id == "openai-codex" {
+        let auth_override = std.sys.Env.var("BLOODBOT_CODEX_AUTH_URL") ?? ""
+        let token_override = std.sys.Env.var("BLOODBOT_CODEX_TOKEN_URL") ?? ""
+        let port = std.num.parse_u64(std.sys.Env.var("BLOODBOT_CODEX_PORT") ?? "1455") ?? 1455
+        let open_browser = (std.sys.Env.var("BLOODBOT_NO_BROWSER") ?? "") != "1"
+        let clock = std.sys.command("date")
+        std.sys.arg(mut clock, "+%s")
+        let now_ms = (std.num.parse_u64((try { std.sys.Process.run_status(clock)?.stdout.trim() } catch { std.sys.IoError { .. } => "0" })) ?? 0) * 1000
+        let entry = run_codex_oauth_login(state_dir, now_ms, auth_override, token_override, port, open_browser, 120)?
+        return "Connected: openai-codex (${mask_secret(entry.access_token)}). Codex Responses transport not implemented.\n"
+    }
+    if provider.api_key_env.is_empty() { return "${provider.name} does not require an API key.\n" }
+    "Set BLOODBOT_API_KEY or ${provider.api_key_env} before starting bloodbot.\nSaved provider keys in auth.json can also be created with set_api_key_credential; do not paste keys as prompts.\n"
+}
+
+pub fn cli_turn(text: str, cfg: Config)
+    needs { std.sys.Fs, Llm, Ui, Store, Tools } fails { BotError } {
+    if find_provider(active_provider_id(cfg)) is .Some(provider) {
+        if provider.wire != WireKind.OpenAiChat {
+            fail bot_err("Provider ${provider.id} requires a transport not implemented by this CLI; choose an OpenAI-compatible provider")
+        }
+    }
+    let _ = run_turn(text, cfg, format_skills_index(list_skills(cfg.state_dir)))?
+}
+
+pub fn cli_repl(mut cfg: Config, caps: TermCaps)
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, Llm, Ui, Store, Tools }
+    fails { std.sys.IoError, std.Malformed } {
+    cli_print(render_header(cli_state(cfg), caps))?
+    let pending: std.Vec<u8> = []
+    let eof = false
+    let counter: u64 = 0
+    while true {
+        let .Some(line) = cli_compose(caps, mut pending, mut eof)? else {
+            cli_print("\nGoodbye.\n")?
+            break
+        }
+        try {
+            match parse_slash_input(line) {
+                .Help => cli_print(format_slash_help())?,
+                .Providers => cli_print(format_providers_list(cfg.base_url))?,
+                .SetProvider(arg) => {
+                    let parts: std.Vec<str> = []
+                    for part in arg.replace("\t", " ").split(" ") {
+                        if !part.is_empty() { parts.push(part.clone()) }
+                    }
+                    if parts.is_empty() || parts.len() > 2 { fail bot_err("Usage: /provider <id> [model]") }
+                    let model = if parts.len() == 2 { parts[1].clone() } else { "" }
+                    let next = apply_provider(cfg, parts[0], model)?
+                    // Never leak the previous provider's resolved key to a new host.
+                    next.api_key = std.sys.Env.var("BLOODBOT_API_KEY") ?? ""
+                    cfg = resolve_credential(next)?
+                    cli_print("Provider: ${active_provider_id(cfg)} / ${cfg.model}\n")?
+                },
+                .Models(query) => {
+                    let (ids, live) = cli_fetch_models(cfg)
+                    let source = if live { "live" } else { "catalog fallback" }
+                    let name = if find_provider(active_provider_id(cfg)) is .Some(p) { p.name } else { "Custom" }
+                    cli_print("$name models ($source)\n")?
+                    for id in ids { if query.is_empty() || id.contains(query) { cli_print("  $id\n")? } }
+                },
+                .SetModel(model) => {
+                    if model.is_empty() { fail bot_err("Usage: /model <id>") }
+                    cfg.model = model.clone()
+                    cli_print("Model: ${cfg.model}\n")?
+                },
+                .Login(id) => { cfg = cli_login_wizard(cfg, id, mut pending, mut eof)? },
+                .Logout(id) => {
+                    if id.is_empty() { fail bot_err("Usage: /logout <provider>") }
+                    remove_credential(cfg.state_dir, id)?
+                    if id == active_provider_id(cfg) { cfg.api_key = "" }
+                    cli_print("Removed saved credential for $id. Environment variables are unchanged.\n")?
+                },
+                .NewSession => {
+                    let found = false
+                    while !found {
+                        counter = counter + 1
+                        let id = "session-$counter"
+                        let path = std.path.join(std.path.join(cfg.state_dir, "sessions"), "$id.jsonl")
+                        if !std.sys.Fs.exists(path)? && id != cfg.session_id {
+                            cfg.session_id = id
+                            found = true
+                        }
+                    }
+                    cli_print("Session: ${cfg.session_id}\n")?
+                },
+                .Session(id) => {
+                    if !cli_session_valid(id) { fail bot_err("Invalid session identifier") }
+                    cfg.session_id = id.clone()
+                    cli_print("Session: $id\n")?
+                },
+                .Sessions => cli_print(cli_sessions(cfg)?)?,
+                .Skills => cli_print("${format_skills_index(list_skills(cfg.state_dir))}\n")?,
+                .SkillLoad(name) => cli_print("${load_skill(cfg.state_dir, name)?}\n")?,
+                .Memory(query) => {
+                    let hits = Store.search_memory(query, 10)?
+                    cli_print(if hits.is_empty() { "No matching memories.\n" } else { "${std.text.join(hits, "\n")}\n" })?
+                },
+                .Status => cli_print("Provider: ${active_provider_id(cfg)}\nModel: ${cfg.model}\nSession: ${cfg.session_id}\nWorkspace: ${cfg.workspace}\nAuth: ${mask_secret(cfg.api_key)}\n")?,
+                .Compact => cli_print("Context is compacted automatically to 200 messages per turn; saved history is unchanged.\n")?,
+                .Clear => cli_print("\x1b[2J\x1b[H${render_header(cli_state(cfg), caps)}")?,
+                .Quit => { cli_print("Goodbye.\n")?; break },
+                .Unknown(cmd) => cli_print("Unknown command $cmd. Try /help.\n")?,
+                .Prompt(text) => {
+                    if !text.is_empty() { cli_turn(text, cfg)? }
+                },
+            }
+        } catch {
+            BotError { message } => cli_print(render_event_commit(Event.Error(message), caps))?,
+            std.sys.IoError { kind, .. } => cli_print("Error: ${std.sys.IoKind.message(kind)}\n")?,
+            std.Malformed { .. } => cli_print("Error: Invalid input\n")?,
+        }
+    }
+}
+
+priv fn cli_fetch_models(cfg: Config) -> (std.Vec<str>, bool) needs { std.sys.Process, std.sys.Fs } {
+    let ids = try { fetch_models_curl(cfg.base_url, cfg.api_key, 10000)? } catch { BotError { .. } => [] }
+    if !ids.is_empty() { return (ids, true) }
+    let fallback: std.Vec<str> = []
+    if find_provider(active_provider_id(cfg)) is .Some(p) { for model in p.models { fallback.push(model.id.clone()) } }
+    (fallback, false)
+}
+
+priv fn cli_login_wizard(cfg: Config, arg: str, mut pending: std.Vec<u8>, mut eof: bool) -> Config
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process }
+    fails { BotError, std.sys.IoError, std.Malformed } {
+    let caps = detect_term_caps(false, std.sys.Env.var("TERM") ?? "", 120)
+    let provider_items: std.Vec<PickerItem> = []
+    for p in builtin_providers() { provider_items.push(PickerItem { value: p.id.clone(), label: p.id.clone(), detail: p.name.clone() }) }
+    provider_items.push(PickerItem { value: "custom", label: "custom", detail: "OpenAI-compatible endpoint" })
+    let id = arg.clone()
+    if id.is_empty() {
+        id = match cli_prompt("Login · Choose provider", "", false, false, provider_items, "No matching providers", caps, mut pending, mut eof)? {
+            .Submit(v) | .Pick(v) => v, _ => return cfg.clone(),
+        }
+    }
+    if id == "openai-codex" { cli_print(cli_login(id, cfg.state_dir)?)?; return cfg.clone() }
+    let next = cfg.clone()
+    let needs_key = true
+    if id == "custom" {
+        next.base_url = match cli_prompt("Login · custom · Base URL", "", false, false, [], "", caps, mut pending, mut eof)? {
+            .Submit(v) => v, _ => return cfg.clone(),
+        }
+        if next.base_url.is_empty() { return cfg.clone() }
+    } else {
+        let .Some(p) = find_provider(id) else { fail bot_err("Unknown provider: $id") }
+        next.base_url = p.base_url.clone()
+        next.model = p.default_model.clone()
+        needs_key = p.auth_kind == .ApiKey
+    }
+    next.api_key = ""
+    if needs_key {
+        next.api_key = match cli_prompt("Login · $id · API key", "", true, false, [], "", caps, mut pending, mut eof)? {
+            .Submit(v) => v, _ => return cfg.clone(),
+        }
+        set_api_key_credential(next.state_dir, id, next.api_key)?
+    }
+    let (ids, live) = cli_fetch_models(next)
+    let source = if live { "live" } else { "catalog fallback" }
+    let models: std.Vec<PickerItem> = []
+    for model in ids { models.push(PickerItem { value: model.clone(), label: model.clone(), detail: "" }) }
+    let selection = match cli_prompt("Login · $id · Choose model ($source)", "", false, false, models, "Type a model id and press Enter", caps, mut pending, mut eof)? {
+        .Submit(v) | .Pick(v) => v, _ => return cfg.clone(),
+    }
+    if !selection.is_empty() { next.model = selection }
+    else if !ids.is_empty() { next.model = ids[0].clone() }
+    cli_print("Connected: $id / ${next.model} (${mask_secret(next.api_key)})\n")?
+    next
+}

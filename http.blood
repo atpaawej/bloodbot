@@ -1,0 +1,46 @@
+namespace bloodbot;
+
+pub struct HttpResponse { status: u64, body: str }
+
+priv fn http_request(url: str, token: str, body: str, content_type: str, timeout_ms: u64) -> HttpResponse
+    needs { std.sys.Process, std.sys.Fs } fails { BotError } {
+    if token.contains("\r") || token.contains("\n") { fail bot_err("Invalid bearer token") }
+    try {
+        let dir = auth_temp_dir("/tmp")?
+        defer cleanup_auth_temp(dir)
+        let headers = std.path.join(dir, "headers")
+        let request = std.path.join(dir, "request")
+        let response = std.path.join(dir, "response")
+        write_auth_private(headers, "Authorization: Bearer $token\n")?
+        write_auth_private(request, body)?
+        write_auth_private(response, "")?
+        let cmd = std.sys.command("curl")
+        let seconds = timeout_ms / 1000 + 1
+        for arg in ["--silent", "--show-error", "--max-time", "$seconds", "--output", response.clone(), "--write-out", "%{http_code}", "--url", url.clone()] { std.sys.arg(mut cmd, arg) }
+        if !token.is_empty() { for arg in ["--header", "@$headers"] { std.sys.arg(mut cmd, arg) } }
+        if !content_type.is_empty() {
+            for arg in ["--header", "Content-Type: $content_type", "--data-binary", "@$request"] { std.sys.arg(mut cmd, arg) }
+        }
+        let output = std.sys.Process.run_status(cmd)?
+        if output.status != std.sys.Exit.Code(0) { fail bot_err("HTTP transport failed") }
+        HttpResponse { status: std.num.parse_u64(output.stdout.trim())?, body: std.sys.Fs.read_text(response)? }
+    } catch {
+        std.sys.IoError { .. } => fail bot_err("Cannot execute HTTP transport"),
+        std.Malformed { .. } => fail bot_err("Invalid HTTP response"),
+        std.Overflow { .. } => fail bot_err("Invalid HTTP status"),
+        _ => ?,
+    }
+}
+
+pub fn http_get(url: str, bearer_token: str, timeout_ms: u64) -> HttpResponse
+    needs { std.sys.Process, std.sys.Fs } fails { BotError } {
+    http_request(url, bearer_token, "", "", timeout_ms)?
+}
+pub fn http_post_json(url: str, bearer_token: str, body: str, timeout_ms: u64) -> HttpResponse
+    needs { std.sys.Process, std.sys.Fs } fails { BotError } {
+    http_request(url, bearer_token, body, "application/json", timeout_ms)?
+}
+pub fn http_post_form(url: str, body: str, timeout_ms: u64) -> HttpResponse
+    needs { std.sys.Process, std.sys.Fs } fails { BotError } {
+    http_request(url, "", body, "application/x-www-form-urlencoded", timeout_ms)?
+}
