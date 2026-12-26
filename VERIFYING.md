@@ -66,3 +66,26 @@ PASS: pty
 PASS: login_wizard
 6/6 scenarios passed
 ```
+
+## Inline slash composer — 2026-12-26
+
+Target: `build/bloodbot`, CLI and real PTY in temporary workspace/state directories with the local HTTP stand-in. `bash tools/ci/verify.sh` exited 0. Exact output:
+
+```text
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=72 executed=5 passed=72 failed=0 skipped=0 refused=0 cached=67
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: transport
+PASS: pty
+PASS: login_wizard
+PASS: slash_menu
+7/7 scenarios passed
+```
+
+The slash_menu pass exercises live opening without Enter, filtering, Down selection, Tab completion, Esc dismissal, Ctrl-C clearing, quit, original terminal attribute restoration, and no alternate screen. Existing six scenarios also passed. Earlier runs exposed and corrected TTY detection and a trailing-space assertion. Linux TTY detection uses `/proc` to inspect the parent stdin; other operating systems remain unverified.

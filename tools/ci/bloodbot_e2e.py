@@ -116,7 +116,8 @@ def scenario(binary, kind):
                 fcntl.ioctl(0, termios.TIOCSCTTY, 0)
             child=subprocess.Popen([binary,'--no-color'],env=env,stdin=slave,stdout=slave,stderr=slave,preexec_fn=terminal_session)
             pid=child.pid
-            os.close(slave); screen=Screen(); raw=bytearray()
+            original_attrs=termios.tcgetattr(slave)
+            screen=Screen(); raw=bytearray()
             def expect(needle):
                 deadline=time.monotonic()+15
                 while needle not in raw.decode(errors='replace'):
@@ -125,6 +126,33 @@ def scenario(binary, kind):
                         data=os.read(master,65536); raw.extend(data); screen.feed(data)
             try:
                 expect('bloodbot')
+                if kind=='slash_menu':
+                    def visible(needle, absent=None):
+                        deadline=time.monotonic()+5
+                        while True:
+                            if select.select([master],[],[],.05)[0]:
+                                data=os.read(master,65536); raw.extend(data); screen.feed(data)
+                            text=screen.text()
+                            if needle in text and (absent is None or absent not in text): return text
+                            assert time.monotonic()<deadline, text
+                    os.write(master,b'/')
+                    visible('/help'); visible('/login'); visible('/model')
+                    os.write(master,b'mo')
+                    visible('/models', '/login')
+                    os.write(master,b'\x1b[B')
+                    visible('› /model ')
+                    os.write(master,b'\t')
+                    visible('❯ /model', '/models')
+                    os.write(master,b'\x03/')
+                    visible('/help')
+                    os.write(master,b'\x1b')
+                    visible('❯ /', '/help')
+                    os.write(master,b'\x03/quit\n')
+                    expect('Goodbye.')
+                    assert child.wait(timeout=5)==0
+                    assert termios.tcgetattr(slave)==original_attrs
+                    assert not screen.saw_alt_screen
+                    return
                 if kind=='login_wizard':
                     for command, expected in [('/login','11. custom'),('11','Base URL:'),(url,'API key:'),('wiz-secret-999','server-dynamic-model-1'),('1','Connected:'),('hello wizard','E2E_FINAL_REPLY')]:
                         raw.clear(); os.write(master,(command+'\n').encode()); expect(expected)
@@ -144,12 +172,12 @@ def scenario(binary, kind):
                 raw.clear(); os.write(master,b'/clear\n'); expect('bloodbot')
                 os.write(master,b'/quit\n'); expect('Goodbye.'); assert child.wait(timeout=5)==0
                 assert not screen.saw_alt_screen
-            finally: stop(child); os.close(master)
+            finally: stop(child); os.close(master); os.close(slave)
 
 
 def main():
     parser=argparse.ArgumentParser(); parser.add_argument('--self-test',action='store_true'); parser.add_argument('--binary',default='build/bloodbot'); args=parser.parse_args()
-    tests=[('terminal screen',self_screen),('HTTP stand-in',self_http)] if args.self_test else [(name,lambda name=name:scenario(str(Path(args.binary).resolve()),name)) for name in ('help','tools','error','transport','pty','login_wizard')]
+    tests=[('terminal screen',self_screen),('HTTP stand-in',self_http)] if args.self_test else [(name,lambda name=name:scenario(str(Path(args.binary).resolve()),name)) for name in ('help','tools','error','transport','pty','login_wizard','slash_menu')]
     failures=0
     for name, test in tests:
         try: test(); print('PASS:',name)

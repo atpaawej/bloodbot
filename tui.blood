@@ -178,3 +178,36 @@ pub fn next_active_frame(mut gate: TuiFrameGate, rendered: str) -> str {
     gate.active_lines = count_lines(rendered)
     delta
 }
+
+pub struct SlashMenuState { open: bool, selected: u64, dismissed: bool, items: std.Vec<CommandSpec> }
+
+pub fn render_composer(input: str, menu: SlashMenuState, caps: TermCaps) -> str {
+    let rule = ""
+    let n: u64 = 0
+    while n + 1 < caps.width && n < 160 {
+        rule.push(if caps.unicode { "─" } else { "-" })
+        n = n + 1
+    }
+    let prompt = if caps.unicode { "❯" } else { ">" }
+    let line = tui_row("${prompt} ${input}", caps)
+    let out = "${tui_muted(rule.clone(), caps)}\n${line}\n${tui_muted(rule, caps)}"
+    if menu.open {
+        let width: u64 = 0
+        for item in menu.items { if item.name.len() > width { width = item.name.len() } }
+        let start = if menu.selected >= 8 { menu.selected - 7 } else { 0 }
+        let i = start
+        while i < menu.items.len() && i < start + 8 {
+            let item = menu.items[i]
+            let label = item.name.clone()
+            while label.len() < width + 2 { label.push(" ") }
+            let mark = if i == menu.selected { "›" } else { " " }
+            let row = tui_row("${mark} ${label}${item.summary}", caps)
+            out.push("\n")
+            if i == menu.selected && caps.color { out.push("\x1b[1;36m${row}\x1b[0m") }
+            else { out.push(tui_muted(row, caps)) }
+            i = i + 1
+        }
+        if menu.items.len() > i { out.push("\n↓ ${menu.items.len() - i} more") }
+    }
+    out
+}

@@ -194,3 +194,18 @@ test "tui all renderer paths stay in normal scrollback" {
         }
     }
 }
+
+test "live composer hairlines menu truncation and dirty gate" {
+    let caps = TermCaps { color: false, unicode: true, width: 80 }
+    let menu = SlashMenuState { open: true, selected: 0, dismissed: false, items: complete_slash_commands("/") }
+    let frame = render_composer("/", menu, caps)
+    assert frame.starts_with("──")
+    assert frame.contains("❯ /")
+    assert frame.contains("› /help")
+    assert frame.contains("↓ 9 more")
+    assert !frame.contains("/quit")
+    assert !frame.contains("\x1b[?1049")
+    let gate = new_frame_gate()
+    assert !next_active_frame(mut gate, frame).is_empty()
+    assert next_active_frame(mut gate, frame) == ""
+}
