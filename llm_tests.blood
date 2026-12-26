@@ -104,3 +104,9 @@ test "LLM response rejects malformed JSON and invalid response shapes" {
         assert failed
     }
 }
+
+test "models endpoint normalization" {
+    assert models_endpoint("https://example.com/v1///") == "https://example.com/v1/models"
+    assert models_endpoint("https://example.com/v1/models/") == "https://example.com/v1/models"
+    assert models_endpoint("https://example.com/v1/chat/completions/") == "https://example.com/v1/models"
+}

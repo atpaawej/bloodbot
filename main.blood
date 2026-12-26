@@ -171,7 +171,7 @@ fn cli_turn(text: str, cfg: Config)
 }
 
 fn cli_repl(mut cfg: Config, caps: TermCaps)
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, Llm, Ui, Store, Tools }
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, Llm, Ui, Store, Tools }
     fails { std.sys.IoError, std.Malformed } {
     cli_print(render_header(cli_state(cfg), caps))?
     let pending: std.Vec<u8> = []
@@ -201,24 +201,18 @@ fn cli_repl(mut cfg: Config, caps: TermCaps)
                     cli_print("Provider: ${active_provider_id(cfg)} / ${cfg.model}\n")?
                 },
                 .Models(query) => {
-                    let .Some(provider) = find_provider(active_provider_id(cfg)) else {
-                        fail bot_err("No curated model catalog for custom endpoint")
-                    }
-                    if !query.is_empty() {
-                        let filtered: std.Vec<ModelSpec> = []
-                        for model in provider.models {
-                            if model.id.contains(query) || model.label.contains(query) { filtered.push(model.clone()) }
-                        }
-                        provider.models = filtered
-                    }
-                    cli_print(format_models_list(provider, cfg.model))?
+                    let (ids, live) = cli_fetch_models(cfg)
+                    let source = if live { "live" } else { "catalog fallback" }
+                    let name = if find_provider(active_provider_id(cfg)) is .Some(p) { p.name } else { "Custom" }
+                    cli_print("$name models ($source)\n")?
+                    for id in ids { if query.is_empty() || id.contains(query) { cli_print("  $id\n")? } }
                 },
                 .SetModel(model) => {
                     if model.is_empty() { fail bot_err("Usage: /model <id>") }
                     cfg.model = model.clone()
                     cli_print("Model: ${cfg.model}\n")?
                 },
-                .Login(id) => cli_print(cli_login(id, cfg.state_dir)?)?,
+                .Login(id) => { cfg = cli_login_wizard(cfg, id, mut pending, mut eof)? },
                 .Logout(id) => {
                     if id.is_empty() { fail bot_err("Usage: /logout <provider>") }
                     remove_credential(cfg.state_dir, id)?
@@ -262,6 +256,7 @@ fn cli_repl(mut cfg: Config, caps: TermCaps)
         } catch {
             BotError { message } => cli_print(render_event_commit(Event.Error(message), caps))?,
             std.sys.IoError { kind, .. } => cli_print("Error: ${std.sys.IoKind.message(kind)}\n")?,
+            std.Malformed { .. } => cli_print("Error: Invalid input\n")?,
         }
     }
 }
@@ -333,4 +328,77 @@ test "session identifiers cannot escape the state directory" {
     assert !cli_session_valid("../other")
     assert !cli_session_valid("")
     assert !cli_session_valid("..")
+}
+
+fn cli_fetch_models(cfg: Config) -> (std.Vec<str>, bool) needs { std.sys.Process, std.sys.Fs } {
+    let ids = try { fetch_models_curl(cfg.base_url, cfg.api_key, 10000)? } catch { BotError { .. } => [] }
+    if !ids.is_empty() { return (ids, true) }
+    let fallback: std.Vec<str> = []
+    if find_provider(active_provider_id(cfg)) is .Some(p) { for model in p.models { fallback.push(model.id.clone()) } }
+    (fallback, false)
+}
+
+fn cli_login_wizard(cfg: Config, arg: str, mut pending: std.Vec<u8>, mut eof: bool) -> Config
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process }
+    fails { BotError, std.sys.IoError, std.Malformed } {
+    let id = arg.clone()
+    if id.is_empty() {
+        let n: u64 = 1
+        for p in builtin_providers() { cli_print("$n. ${p.id}\n")?; n = n + 1 }
+        cli_print("11. custom (OpenAI-compatible endpoint)\nProvider: ")?
+        id = cli_read_line(mut pending, mut eof)? ?? ""
+    }
+    if id.is_empty() || id == "q" || id == "cancel" { cli_print("Login cancelled.\n")?; return cfg.clone() }
+    let n: u64 = 1
+    for p in builtin_providers() { if id == "$n" { id = p.id.clone() }; n = n + 1 }
+    if id == "11" { id = "custom" }
+    if id == "openai-codex" { cli_print(cli_login(id, cfg.state_dir)?)?; return cfg.clone() }
+    let next = cfg.clone()
+    let needs_key = true
+    if id == "custom" {
+        cli_print("Base URL: ")?
+        next.base_url = cli_read_line(mut pending, mut eof)? ?? ""
+        if next.base_url.is_empty() { return cfg.clone() }
+    } else {
+        let .Some(p) = find_provider(id) else { fail bot_err("Unknown provider: $id") }
+        id = p.id.clone()
+        next.base_url = p.base_url.clone()
+        next.model = p.default_model.clone()
+        needs_key = p.auth_kind == .ApiKey
+    }
+    next.api_key = ""
+    if needs_key {
+        let cmd = std.sys.command("sh")
+        for a in ["-c", "stty -echo </dev/tty 2>/dev/null"] { std.sys.arg(mut cmd, a) }
+        let hidden = try { std.sys.Process.run_status(cmd)?.status == std.sys.Exit.Code(0) } catch { std.sys.IoError { .. } => false }
+        defer {
+            if hidden {
+                let restore = std.sys.command("sh")
+                for a in ["-c", "stty echo </dev/tty 2>/dev/null"] { std.sys.arg(mut restore, a) }
+                try { let _ = std.sys.Process.run_status(restore)? } catch { std.sys.IoError { .. } => {} }
+            }
+        }
+        cli_print("API key: ")?
+        next.api_key = cli_read_line(mut pending, mut eof)? ?? ""
+        cli_print("\n")?
+        set_api_key_credential(next.state_dir, id, next.api_key)?
+    }
+    let (ids, live) = cli_fetch_models(next)
+    let source = if live { "live" } else { "catalog fallback" }
+    cli_print("Models ($source) — source: $source\n")?
+    let index: u64 = 0
+    for model in ids {
+        index = index + 1
+        if index <= 25 { cli_print("$index. $model\n")? }
+    }
+    cli_print("Model (number, any model id, or Enter for default): ")?
+    let selection = cli_read_line(mut pending, mut eof)? ?? ""
+    if selection.is_empty() { if !ids.is_empty() { next.model = ids[0].clone() } }
+    else {
+        next.model = selection.clone()
+        let i: u64 = 0
+        for model in ids { i = i + 1; if selection == "$i" { next.model = model.clone() } }
+    }
+    cli_print("Connected: $id / ${next.model} (${mask_secret(next.api_key)})\n")?
+    next
 }

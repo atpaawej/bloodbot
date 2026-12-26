@@ -8,6 +8,9 @@ import os
 from pathlib import Path
 import pty
 import select
+import stat
+import fcntl
+import termios
 import subprocess
 import tempfile
 import threading
@@ -21,8 +24,13 @@ def server(error=False, tools=False):
     requests = []
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *args): pass
+        def do_GET(self):
+            requests.append((self.path, {'authorization': self.headers.get('Authorization')}))
+            payload=json.dumps({'data':[{'id':'server-dynamic-model-1'},{'id':'server-dynamic-model-2'}]}).encode()
+            self.send_response(200); self.send_header('Content-Length',str(len(payload))); self.end_headers(); self.wfile.write(payload)
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            body['authorization']=self.headers.get('Authorization')
             requests.append((self.path, body))
             index = len(requests)-1
             msg = {'role': 'assistant', 'content': 'E2E_FINAL_REPLY'}
@@ -101,8 +109,12 @@ def scenario(binary, kind):
                 code,out=run(binary,env,'--provider',provider,'hello'); assert 'transport not implemented' in out, out
             assert not requests
         else:
+            if kind=='login_wizard': env.pop('BLOODBOT_API_KEY',None)
             master,slave=pty.openpty()
-            child=subprocess.Popen([binary,'--no-color'],env=env,stdin=slave,stdout=slave,stderr=slave)
+            def terminal_session():
+                os.setsid()
+                fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+            child=subprocess.Popen([binary,'--no-color'],env=env,stdin=slave,stdout=slave,stderr=slave,preexec_fn=terminal_session)
             pid=child.pid
             os.close(slave); screen=Screen(); raw=bytearray()
             def expect(needle):
@@ -113,6 +125,18 @@ def scenario(binary, kind):
                         data=os.read(master,65536); raw.extend(data); screen.feed(data)
             try:
                 expect('bloodbot')
+                if kind=='login_wizard':
+                    for command, expected in [('/login','11. custom'),('11','Base URL:'),(url,'API key:'),('wiz-secret-999','server-dynamic-model-1'),('1','Connected:'),('hello wizard','E2E_FINAL_REPLY')]:
+                        raw.clear(); os.write(master,(command+'\n').encode()); expect(expected)
+                        if command=='wiz-secret-999':
+                            expect('(live)'); assert 'wiz-secret-999' not in raw.decode(errors='replace')
+                    assert stat.S_IMODE((state/'auth.json').stat().st_mode)==0o600
+                    assert 'wiz-secret-999' in (state/'auth.json').read_text()
+                    assert any(path=='/v1/models' and body['authorization']=='Bearer wiz-secret-999' for path,body in requests)
+                    assert any(path=='/v1/chat/completions' and body['authorization']=='Bearer wiz-secret-999' and body['model']=='server-dynamic-model-1' for path,body in requests)
+                    os.write(master,b'/quit\n'); expect('Goodbye.'); assert child.wait(timeout=5)==0
+                    assert not screen.saw_alt_screen
+                    return
                 # Prompt against the isolated endpoint before switching to curated Ollama.
                 for command, expected in [('hello','E2E_FINAL_REPLY'),('/help','show commands'),('/providers','OpenRouter'),('/provider ollama','Provider: ollama'),('/models','Ollama models'),('/model local-proof','Model: local-proof'),('/status','Auth:'),('/login openai-codex','Codex OAuth authorize URL:'),('/new','Session: session-1')]:
                     raw.clear(); os.write(master,(command+'\n').encode()); expect(expected)
@@ -125,7 +149,7 @@ def scenario(binary, kind):
 
 def main():
     parser=argparse.ArgumentParser(); parser.add_argument('--self-test',action='store_true'); parser.add_argument('--binary',default='build/bloodbot'); args=parser.parse_args()
-    tests=[('terminal screen',self_screen),('HTTP stand-in',self_http)] if args.self_test else [(name,lambda name=name:scenario(str(Path(args.binary).resolve()),name)) for name in ('help','tools','error','transport','pty')]
+    tests=[('terminal screen',self_screen),('HTTP stand-in',self_http)] if args.self_test else [(name,lambda name=name:scenario(str(Path(args.binary).resolve()),name)) for name in ('help','tools','error','transport','pty','login_wizard')]
     failures=0
     for name, test in tests:
         try: test(); print('PASS:',name)

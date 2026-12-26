@@ -44,3 +44,25 @@ EXIT_CODE=0
 - **Live paid-provider inference & live ChatGPT/Codex OAuth browser approval:** local HTTP stand-in and synthetic credentials only.
 - **Native Anthropic / OpenAI Responses (Codex) transports:** currently explicitly rejected with a clear error rather than sending incompatible requests.
 - **macOS / Linux arm64 execution:** Linux x86_64 only.
+
+## Live models and login wizard — 2026-12-26
+
+Real CLI and inline TUI pass against the isolated local HTTP stand-in. `bash tools/ci/verify.sh` exited 0. Wizard verified hidden key input, live model discovery, 0600 auth.json persistence, authenticated chat using the selected model, and no alternate screen. Initial wizard failures exposed terminal echo and controlling-terminal setup; corrected before the passing run. No affected surface remains unverified.
+
+Exact final output:
+
+```text
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=71 executed=5 passed=71 failed=0 skipped=0 refused=0 cached=66
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: transport
+PASS: pty
+PASS: login_wizard
+6/6 scenarios passed
+```

@@ -166,3 +166,39 @@ pub layer OpenAiCurlLlm: Llm needs { std.sys.Process, std.sys.Fs } {
         curl_complete(messages, tools_json, cfg)?
     }
 }
+
+pub fn models_endpoint(base_url: str) -> str {
+    let base = base_url.clone()
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    if base.ends_with("/chat/completions") { base = base[0..base.len() - 17].clone() }
+    if base.ends_with("/models") { base } else { "$base/models" }
+}
+
+pub fn fetch_models_curl(base_url: str, api_key: str, timeout_ms: u64) -> std.Vec<str>
+    needs { std.sys.Process, std.sys.Fs } fails { BotError } {
+    try {
+        let dir = llm_temp_dir()?
+        defer cleanup_llm_temp(dir)
+        let path = std.path.join(dir, "headers")
+        if api_key.contains("\n") || api_key.contains("\r") { fail bot_err("Invalid API key") }
+        std.sys.write_text(path, "Authorization: Bearer $api_key\n")?
+        let cmd = std.sys.command("curl")
+        let seconds = timeout_ms / 1000 + 1
+        for arg in ["-sS", "-w", "\n%{http_code}", "--max-time", "$seconds"] { std.sys.arg(mut cmd, arg) }
+        if !api_key.is_empty() {
+            std.sys.arg(mut cmd, "-H")
+            std.sys.arg(mut cmd, "@$path")
+        }
+        std.sys.arg(mut cmd, "--url")
+        std.sys.arg(mut cmd, models_endpoint(base_url))
+        let output = std.sys.Process.run_status(cmd)?
+        let text = output.stdout.trim()
+        if output.status != std.sys.Exit.Code(0) || text.len() < 4 { fail bot_err("Models request failed") }
+        let status = text[text.len() - 3..]
+        if !status.starts_with("2") { fail bot_err("Models HTTP $status") }
+        parse_models_response_json(text[0..text.len() - 4])?
+    } catch {
+        std.sys.IoError { .. } => fail bot_err("Cannot fetch models"),
+        _ => ?,
+    }
+}
