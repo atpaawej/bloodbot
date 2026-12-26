@@ -196,7 +196,7 @@ for line in sys.stdin:
             # Exercise manager on the real terminal, sharing the existing controller.
             master,slave=pty.openpty(); attrs=termios.tcgetattr(slave)
             fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',40,160,0,0))
-            child=subprocess.Popen([binary,'--no-color'],env=env,stdin=slave,stdout=slave,stderr=slave)
+            child=subprocess.Popen([binary,'--no-color'],env=dict(env,BLOODBOT_MCP_PORT=str(callback_port),BLOODBOT_NO_BROWSER='1'),stdin=slave,stdout=slave,stderr=slave)
             screen=Screen(40,120); raw=bytearray()
             def expect(text):
                 deadline=time.monotonic()+10
@@ -222,7 +222,7 @@ for line in sys.stdin:
                 assert 'demo: Needs auth' not in raw.decode(errors='replace')
                 raw.clear(); os.write(master,b'\x1b'); expect('Enter manage'); expect('Needs auth')
                 raw.clear(); os.write(master,b'\r'); expect('MCP · demo · Needs auth'); expect('Authenticate')
-                raw.clear(); os.write(master,b'auth\r'); expect('Bearer token')
+                raw.clear(); os.write(master,b'token\r'); expect('Bearer token')
                 raw.clear(); os.write(master,b'mcp-test-secret\r'); expect('Already authenticated'); expect('Connected (1 tools)')
                 assert 'mcp-test-secret' not in raw.decode(errors='replace')
                 raw.clear(); os.write(master,b'\x1b'); expect('Enter manage')
@@ -232,7 +232,9 @@ for line in sys.stdin:
                 raw.clear(); os.write(master,b'\x1b[B\r'); expect('MCP · Name')
                 raw.clear(); os.write(master,b'extra\r'); expect('MCP · URL')
                 raw.clear(); os.write(master,(endpoint+'\r').encode()); expect('Bearer token')
+                oauth_count = sum(path == '/oauth/token' for path, _ in requests)
                 raw.clear(); os.write(master,b'mcp-test-secret\r'); expect('Connected (1 tools)'); expect('Enter manage')
+                assert sum(path == '/oauth/token' for path, _ in requests) == oauth_count
                 assert 'mcp-test-secret' not in raw.decode(errors='replace')
                 assert any(e['provider_id']=='mcp:extra' for e in json.loads((state/'auth.json').read_text()))
                 raw.clear(); os.write(master,b'extra'); expect('extra')
@@ -245,11 +247,36 @@ for line in sys.stdin:
                         data=os.read(master,65536); raw.extend(data); screen.feed(data)
                 expect('+ Add MCP server')
                 assert not any(e['provider_id']=='mcp:extra' for e in json.loads((state/'auth.json').read_text()))
+                # Empty token discovers OAuth after the initial unauthenticated 401.
+                raw.clear(); os.write(master,b'\x1b[B\r'); expect('MCP · Name')
+                raw.clear(); os.write(master,b'oauth-extra\r'); expect('MCP · URL')
+                raw.clear(); os.write(master,(endpoint+'\r').encode()); expect('Bearer token')
+                request_start = len(requests)
+                raw.clear(); os.write(master,b'\r'); expect('Waiting for browser callback')
+                match=re.search(rb'http://127[^\s]+/authorize\?[^\s\x1b]+',raw)
+                assert match,raw.decode(errors='replace')
+                query=urllib.parse.parse_qs(urllib.parse.urlsplit(match[0].decode()).query)
+                callback=f"http://127.0.0.1:{callback_port}/auth/callback?code=proof-code&state={query['state'][0]}"
+                deadline=time.monotonic()+10
+                while True:
+                    try:
+                        urllib.request.urlopen(callback,timeout=2).read(); break
+                    except OSError:
+                        assert time.monotonic()<deadline
+                        time.sleep(.05)
+                expect('Connected (1 tools)'); expect('Enter manage')
+                flow=requests[request_start:]
+                assert any(path=='/mcp' and not body.get('authorization') for path,body in flow)
+                assert any(path=='/.well-known/oauth-authorization-server' for path,_ in flow)
+                assert sum(path=='/oauth/token' for path,_ in flow)==1
+                assert any(path=='/mcp' and body.get('authorization')=='Bearer mcp-test-secret' for path,body in flow)
+                assert any(e['provider_id']=='mcp:oauth-extra' and e['kind']=='oauth' for e in json.loads((state/'auth.json').read_text()))
                 raw.clear(); os.write(master,b'\x1b'); expect('\x1b[?2004h'); expect('❯')
                 raw.clear(); os.write(master,b'/quit\r'); expect('Goodbye.'); assert child.wait(timeout=5)==0
                 assert termios.tcgetattr(slave)==attrs
                 assert not screen.saw_alt_screen
             finally: stop(child); os.close(master); os.close(slave)
+            code,out=run(binary,env,'mcp','remove','oauth-extra'); assert code==0,out
             code,out=run(binary,env,'mcp','remove','demo'); assert code==0,out
             assert json.loads((state/'mcp.json').read_text())==[]
             assert json.loads((state/'mcp-cache.json').read_text())==[]
@@ -989,6 +1016,8 @@ for line in sys.stdin:
                 expect('\x1b[?2004h'); expect('❯')
                 for command, expected in [('hello','E2E_FINAL_REPLY'),('/help','show commands'),('/providers','OpenRouter'),('/models\r','Model:'),('/status','Auth:'),('/new','new session')]:
                     raw.clear(); os.write(master,(command+'\r').encode()); expect(expected)
+                    if command == '/providers':
+                        raw.clear(); os.write(master, b'\x1b'); expect('\x1b[?2004h')
                     if command == 'hello':
                         assert '❯ hello' in screen.text() or '> hello' in screen.text(), screen.text()
                     if command.startswith('/login'): expect('https://auth.openai.com/')

@@ -1082,3 +1082,37 @@ No E2E header assertions needed adjustment. No paid APIs or real user files
 were used. Live providers and other operating systems remain unverified.
 No commit or push. Only tui.blood, tui_tests.blood, and VERIFYING.md were edited;
 the existing modified Python bytecode cache was left alone.
+
+## MCP OAuth by default, Option A — 2026-12-27
+
+`bash tools/ci/verify.sh` exited **0** against native `build/bloodbot`:
+`blood check` passed; harness self-tests **2/2**; native tests
+**198 picked, 198 executed, 198 passed, 0 failed, 0 skipped, 0 refused**;
+binary build passed; CLI/PTY scenarios **13/13** passed (help, tools, error,
+codex_responses, anthropic_messages, pty, sessions, login_wizard, slash_menu,
+codex_oauth, visual_streaming, tui_reliability, mcp).
+
+The real MCP manager PTY pass adds an HTTP server with an empty bearer token,
+observes the unauthenticated request, local OAuth discovery and token exchange,
+completes the callback with the matching state, checks persisted OAuth auth,
+and observes authenticated MCP requests and `Connected (1 tools)`. Adding an
+explicit masked bearer token connects with zero additional OAuth exchanges.
+The separate `Set bearer token` action is exercised after clearing auth.
+OAuth output passes through the same screen state, temporarily held in a mutex;
+no composer or terminal owner is created, and no raw-mode transition is added.
+The PTY pass checks original terminal attributes are restored and no alternate
+screen is used.
+
+All workspace/state files are temporary and all HTTP/OAuth endpoints are local;
+`BLOODBOT_NO_BROWSER=1` prevents browser launches and the callback uses a dynamic
+free port. Cleanup targets only processes spawned by the harness. Live external
+OAuth providers, browser launch, OAuth denial/timeout, and the Authenticate
+menu action itself were not separately exercised in this pass.
+
+The initial full run reported a superseded compiler check during concurrent
+workspace work and **12/13** CLI/PTY scenarios: MCP passed, while the concurrent
+provider-picker change exposed a PTY readiness race. The harness now waits for
+the composer after closing that picker. The complete rerun above passed.
+Existing concurrent provider-picker edits were preserved. The pre-existing
+modified `tools/ci/__pycache__/bloodbot_e2e.cpython-314.pyc` was left untouched by
+this implementation. No commit or push.
