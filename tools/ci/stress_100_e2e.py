@@ -139,8 +139,22 @@ def main():
                 assert len(records) == len(expected), (len(records), len(expected))
                 for record, (role, content) in zip(records, expected):
                     assert record['role'] == role, record
+                    text = ''
+                    for part in record['parts']:
+                        # std.Json derives externally tagged variants; tuple
+                        # fields use numeric keys, while Tool has named fields.
+                        assert len(part) == 1, part
+                        if 'Text' in part:
+                            value = part['Text']['0']
+                        else:
+                            assert 'Tool' in part, part
+                            value = part['Tool']['output']
+                        assert isinstance(value, str), part
+                        if text and value:
+                            text += '\n'
+                        text += value
                     if content is not None:
-                        assert record['content'] == content, record
+                        assert text == content, record
                 integrity = True
                 print(f'JSONL records: {len(records)} / {len(expected)}; exact ordering and unique final markers: PASS')
             except Exception as exc:

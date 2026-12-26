@@ -7,6 +7,29 @@ pub fn new_renderer() -> RendererState {
     RendererState { footer_text: "", footer_rows: 0, parked_up: 0, cursor_col: 0 }
 }
 
+pub fn render_reset_modes() -> str {
+    "\x1b[?2026l\x1b[?25h\x1b[?2004l\x1b[?7h"
+}
+
+pub fn render_bracketed_paste_on() -> str { "\x1b[?2004h" }
+pub fn render_bracketed_paste_off() -> str { "\x1b[?2004l" }
+
+pub fn invalidate_renderer(mut st: RendererState) {
+    st.footer_text = ""
+    st.footer_rows = 0
+    st.parked_up = 0
+    st.cursor_col = 0
+}
+
+// Column zero retains the caller's existing no-horizontal-motion sentinel.
+pub fn clamp_cursor(cursor_up: u64, cursor_col: u64, footer_rows: u64, cols: u64) -> (u64, u64) {
+    if footer_rows == 0 { return (0, 0) }
+    let up = if cursor_up >= footer_rows { footer_rows - 1 } else { cursor_up }
+    let width = if cols == 0 { 1 } else { cols }
+    let col = if cursor_col > width { width } else { cursor_col }
+    (up, col)
+}
+
 pub fn render_unpark(mut st: RendererState) -> str {
     let up = st.parked_up
     st.parked_up = 0
@@ -37,26 +60,34 @@ priv fn renderer_sync_wrap(frame: str) -> str {
 }
 
 pub fn set_footer_frame(mut st: RendererState, footer: str, cols: u64, cursor_up: u64, cursor_col: u64) -> str {
-    if footer == st.footer_text && st.parked_up == cursor_up && st.cursor_col == cursor_col { return "" }
+    set_footer_frame_sized(mut st, footer, cols, cols, cursor_up, cursor_col)
+}
+
+pub fn set_footer_frame_sized(mut st: RendererState, footer: str, cols: u64, prev_cols: u64, cursor_up: u64, cursor_col: u64) -> str {
+    let rows = visual_rows(footer, cols)
+    let (up, col) = clamp_cursor(cursor_up, cursor_col, rows, cols)
+    if cols == prev_cols && footer == st.footer_text && st.parked_up == up && st.cursor_col == col { return "" }
     let out = render_erase_footer(mut st)
     out.push(footer)
-    out.push(renderer_park(cursor_up, cursor_col))
-    st.footer_rows = visual_rows(footer, cols)
+    out.push(renderer_park(up, col))
+    st.footer_rows = rows
     st.footer_text = footer.clone()
-    st.parked_up = cursor_up
-    st.cursor_col = cursor_col
+    st.parked_up = up
+    st.cursor_col = col
     renderer_sync_wrap(out)
 }
 
 pub fn commit_above_footer(mut st: RendererState, block: str, footer: str, cols: u64, cursor_up: u64, cursor_col: u64) -> str {
+    let rows = visual_rows(footer, cols)
+    let (up, col) = clamp_cursor(cursor_up, cursor_col, rows, cols)
     let out = render_erase_footer(mut st)
     out.push(block)
     if !block.ends_with("\n") { out.push("\n") }
     out.push(footer)
-    out.push(renderer_park(cursor_up, cursor_col))
-    st.footer_rows = visual_rows(footer, cols)
+    out.push(renderer_park(up, col))
+    st.footer_rows = rows
     st.footer_text = footer.clone()
-    st.parked_up = cursor_up
-    st.cursor_col = cursor_col
+    st.parked_up = up
+    st.cursor_col = col
     renderer_sync_wrap(out)
 }

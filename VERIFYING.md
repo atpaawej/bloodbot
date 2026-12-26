@@ -396,3 +396,67 @@ full run above passed. The older `/new` PTY expectation was also updated to
 Remaining limitations: paid-provider and macOS/arm64 execution were not exercised;
 this pass used local stand-ins. The 100-turn stress run was not repeated for this
 session UX change. No commit or push performed.
+
+### Key parser and resize reliability integration — 2026-12-26
+
+Target: native `build/bloodbot`, Linux CLI and inline scrollback TUI. All runs
+used temporary workspace/state and local HTTP stand-ins; only owned child PIDs
+were stopped. No commit or push.
+
+Changed `term.blood` to use KeyParser events, valid-prefix UTF-8 display,
+normalized single-line bracketed paste, width-aware renderer invalidation,
+lone-Escape timeout, and deferred footer erase/mode reset/termios restoration.
+Disabled ICRNL while prompting so pasted CRLF reaches the parser intact.
+`main.blood` adds best-effort deferred TTY mode reset without changing tool rows.
+
+Final `bash tools/ci/verify.sh`: **exit 0**; `blood check` passed;
+**135/135 native tests** (executed=7, cached=128, failed=0, skipped=0,
+refused=0); **2/2 harness self-tests**; **12/12 CLI/PTY scenarios**.
+The new `tui_reliability` scenario proves unsupported CSI and navigation bytes
+never leak, byte-at-a-time 世界🚀 preserves the existing prompt and submits exact
+UTF-8, bracketed CRLF paste submits `hello world` only after Enter, resize from
+120×36 to 80×24 redraws unchanged text with 79-column rules after an ignored key,
+/quit exits 0, termios restores identically, exit emits cursor-show/paste-off/
+sync-off, and the entire captured output contains no alternate-screen sequences.
+The existing visual_streaming scenario also passed its persistent mid-tool
+composer assertions.
+
+Earlier full run: 11/12 E2E passed; a trailing-space mismatch in the new screen
+assertion failed. The next focused run caught ICRNL converting pasted CRLF into
+two spaces; the prompt setting was corrected before the final passing full run.
+
+Limitations: resize redraw waits for input; paid-provider and macOS/arm64
+execution were not exercised.
+
+Typed-session stress assertion repair — 2026-12-26:
+`tools/ci/stress_100_e2e.py` now extracts text from derived `Text` tuple fields
+and `Tool.output` in `SessionMessage.parts`. Record count and exact role/text
+ordering, including each unique final marker, remain strict. This resolves the
+earlier legacy `record['content']` assertion failure.
+
+`bash tools/ci/verify.sh` rerun: **exit 0**; `blood check` passed;
+**135/135 native tests** (executed=7, cached=128, failed=0, skipped=0,
+refused=0); **2/2 harness self-tests**; **12/12 CLI/PTY scenarios**.
+
+Final-binary stress command (temporary workspace/state and local HTTP stand-in):
+`python3 tools/ci/stress_100_e2e.py --binary build/bloodbot --turns 100`
+exited **0**. Exact observed output:
+
+```text
+Owned PID: 190251
+JSONL records: 240 / 240; exact ordering and unique final markers: PASS
+Metric | Result
+Completed turns | 100/100
+Latency ms min / median / p95 / max | 163.694 / 180.812 / 362.506 / 432.113
+RSS turn 1 | 3100 kB; delta +0 kB
+RSS turn 25 | 3172 kB; delta +72 kB
+RSS turn 50 | 3236 kB; delta +136 kB
+RSS turn 75 | 3304 kB; delta +204 kB
+RSS turn 100 | 3392 kB; delta +292 kB
+No alternate screen | True
+Terminal restored | True
+Exit code | 0
+JSONL integrity | True
+```
+
+Only owned processes were stopped. No commit or push.

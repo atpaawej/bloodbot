@@ -96,6 +96,78 @@ def scenario(binary, kind):
         if kind=='help':
             for args, inp in [(('--help',),''),(('--no-color',),'/help\n/quit\n')]:
                 code,out=run(binary,env,*args,input=inp); assert code==0 and '/providers' in out and '/quit' in out, out
+        elif kind=='tui_reliability':
+            master, slave = pty.openpty()
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 36, 120, 0, 0))
+            original = termios.tcgetattr(slave)
+            def ctty():
+                os.setsid()
+                fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+            renv = {k: v for k, v in env.items() if k != 'COLUMNS'}
+            child = subprocess.Popen([binary, '--no-color'], env=renv, stdin=slave, stdout=slave, stderr=slave, preexec_fn=ctty)
+            raw = bytearray(); all_raw = bytearray(); screen = Screen(36, 120)
+            def drain(delay=.08):
+                deadline = time.monotonic() + delay
+                while time.monotonic() < deadline:
+                    if select.select([master], [], [], .01)[0]:
+                        data = os.read(master, 65536)
+                        raw.extend(data); all_raw.extend(data); screen.feed(data)
+            def prompt():
+                deadline = time.monotonic() + 15
+                while '❯' not in screen.text():
+                    assert time.monotonic() < deadline, screen.text()
+                    drain()
+            def composer():
+                return [''.join(row).rstrip() for row in screen.lines if ''.join(row).startswith('❯')][-1]
+            def submit(expected):
+                count = len(requests)
+                os.write(master, b'\r')
+                deadline = time.monotonic() + 15
+                while len(requests) == count or 'E2E_FINAL_REPLY' not in raw.decode(errors='replace'):
+                    assert time.monotonic() < deadline, raw.decode(errors='replace')
+                    drain()
+                drain(.3)
+                body = requests[-1][1]
+                users = [m for m in body['messages'] if m['role'] == 'user']
+                assert users[-1]['content'] == expected, users
+                raw.clear()
+            try:
+                prompt(); drain(.2)
+                os.write(master, b'\x1b[C\x1b[D\x1b[H\x1b[F\x1b[3~\x1b[1;5Ahi')
+                drain(.3)
+                assert composer() == '❯ hi', composer()
+                submit('hi')
+                expected = 'prefix '
+                os.write(master, expected.encode()); drain(.2)
+                for scalar in '世界🚀':
+                    for byte in scalar.encode():
+                        os.write(master, bytes([byte])); drain(.06)
+                        assert composer().startswith(('❯ ' + expected).rstrip()), composer()
+                    expected += scalar
+                    assert composer() == '❯ ' + expected, composer()
+                submit(expected)
+                os.write(master, b'\x1b[200~hello\r\nworld\x1b[201~'); drain(.3)
+                assert composer() == '❯ hello world', composer()
+                assert len(requests) == 2, requests
+                submit('hello world')
+                # Force a same-text repaint after resizing with an ignored key.
+                raw.clear()
+                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
+                screen = Screen(24, 80)
+                os.write(master, b'\x1b[C'); drain(.3)
+                assert composer() == '❯', screen.text()
+                rules = [line for line in raw.decode().splitlines() if '─' in line]
+                assert rules and all(line.count('─') == 79 for line in rules), rules
+                os.write(master, b'/quit\r'); drain(.5)
+                assert child.wait(timeout=5) == 0
+                drain(.1)
+                assert termios.tcgetattr(slave) == original
+                assert not screen.saw_alt_screen
+                for seq in (b'\x1b[?25h', b'\x1b[?2004l', b'\x1b[?2026l'):
+                    assert seq in raw, seq
+                assert not any(seq in all_raw for seq in (b'\x1b[?1049', b'\x1b[?1047', b'\x1b[?47'))
+            finally:
+                stop(child); os.close(master); os.close(slave)
         elif kind=='tools':
             code,out=run(binary,env,'--session','proof','perform proof')
             assert code==0 and out.count('E2E_FINAL_REPLY')==1, out
@@ -490,7 +562,7 @@ def scenario(binary, kind):
 
 def main():
     parser=argparse.ArgumentParser(); parser.add_argument('--self-test',action='store_true'); parser.add_argument('--binary',default='build/bloodbot'); args=parser.parse_args()
-    tests=[('terminal screen',self_screen),('HTTP stand-in',self_http)] if args.self_test else [(name,lambda name=name:scenario(str(Path(args.binary).resolve()),name)) for name in ('help','tools','error','codex_responses','anthropic_messages','pty','sessions','login_wizard','slash_menu','codex_oauth','visual_streaming')]
+    tests=[('terminal screen',self_screen),('HTTP stand-in',self_http)] if args.self_test else [(name,lambda name=name:scenario(str(Path(args.binary).resolve()),name)) for name in ('help','tools','error','codex_responses','anthropic_messages','pty','sessions','login_wizard','slash_menu','codex_oauth','visual_streaming','tui_reliability')]
     failures=0
     for name, test in tests:
         try: test(); print('PASS:',name)

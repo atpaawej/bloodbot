@@ -1,0 +1,127 @@
+namespace bloodbot;
+
+@derive(std.Eq)
+pub enum KeyEvent { Char(str), Paste(str), Enter, Backspace, Tab, Up, Down, Left, Right, Home, End, Delete, Escape, CtrlC, CtrlD, CtrlN, CtrlP, Ignore }
+
+pub struct KeyParser { esc_buf: std.Vec<u8>, utf8_buf: std.Vec<u8>, paste_buf: std.Vec<u8>, in_esc: bool, in_paste: bool }
+
+pub fn new_key_parser() -> KeyParser {
+    KeyParser { esc_buf: [], utf8_buf: [], paste_buf: [], in_esc: false, in_paste: false }
+}
+
+priv fn key_scalar_length(b: u8) -> u64 {
+    if b < 128 { 1 } else if b >= 194 && b <= 223 { 2 } else if b >= 224 && b <= 239 { 3 } else if b >= 240 && b <= 244 { 4 } else { 0 }
+}
+
+// Validate scalars individually, preserving all text before a malformed tail.
+priv fn key_valid_prefix(bytes: std.Vec<u8>) -> u64 {
+    let i: u64 = 0
+    while i < bytes.len() {
+        let n = key_scalar_length(bytes[i])
+        if n == 0 || i + n > bytes.len() { return i }
+        if n > 1 {
+            let piece = bytes.slice(i, i + n)
+            let valid = try { std.text.from_utf8(piece)?; true } catch { std.Malformed { .. } => false }
+            if !valid { return i }
+        }
+        i = i + n
+    }
+    i
+}
+
+pub fn decode_display_utf8(bytes: std.Vec<u8>) -> str {
+    let prefix = bytes.slice(0, key_valid_prefix(bytes))
+    try { std.text.from_utf8(prefix)? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn flush_lone_escape(mut p: KeyParser) -> Option<KeyEvent> {
+    if p.in_esc && p.esc_buf.is_empty() {
+        p.in_esc = false
+        return .Some(.Escape)
+    }
+    .None
+}
+
+priv fn key_escape_event(s: str) -> KeyEvent {
+    match s {
+        "[A" | "OA" => .Up,
+        "[B" | "OB" => .Down,
+        "[C" | "OC" => .Right,
+        "[D" | "OD" => .Left,
+        "[H" | "[1~" | "OH" => .Home,
+        "[F" | "[4~" | "OF" => .End,
+        "[3~" => .Delete,
+        _ => .Ignore,
+    }
+}
+
+pub fn push_key_byte(mut p: KeyParser, b: u8) -> Option<KeyEvent> {
+    if p.in_paste {
+        p.paste_buf.push(b)
+        let n = p.paste_buf.len()
+        if n >= 6 && decode_display_utf8(p.paste_buf.slice(n - 6, n)) == "\x1b[201~" {
+            let text = decode_display_utf8(p.paste_buf.slice(0, n - 6)).replace("\r\n", "\n").replace("\r", "\n")
+            p.paste_buf.clear()
+            p.in_paste = false
+            return .Some(.Paste(text))
+        }
+        if n == 65536 {
+            // Keep delimiter lookbehind, split scalars, and a possible CRLF together.
+            let cut = key_valid_prefix(p.paste_buf.slice(0, n - 6))
+            if cut == 0 { cut = n - 6 }
+            if cut > 0 && p.paste_buf[cut - 1] == 13 { cut = cut - 1 }
+            let text = decode_display_utf8(p.paste_buf.slice(0, cut)).replace("\r\n", "\n").replace("\r", "\n")
+            p.paste_buf = p.paste_buf.slice(cut, n)
+            return .Some(.Paste(text))
+        }
+        return .None
+    }
+    if p.in_esc {
+        if p.esc_buf.is_empty() {
+            if b == 91 || b == 79 { p.esc_buf.push(b); return .None }
+            p.in_esc = false
+            if b == 27 { p.in_esc = true }
+            return .Some(.Ignore)
+        }
+        // A zero sentinel drains an oversized sequence through its final byte.
+        if p.esc_buf[0] == 0 {
+            if b >= 64 && b <= 126 { p.in_esc = false; p.esc_buf.clear(); return .Some(.Ignore) }
+            return .None
+        }
+        p.esc_buf.push(b)
+        if b >= 64 && b <= 126 {
+            let s = decode_display_utf8(p.esc_buf)
+            p.esc_buf.clear()
+            p.in_esc = false
+            if s == "[200~" { p.in_paste = true; return .None }
+            return .Some(key_escape_event(s))
+        }
+        if p.esc_buf.len() == 64 { p.esc_buf.clear(); p.esc_buf.push(0) }
+        return .None
+    }
+    if !p.utf8_buf.is_empty() {
+        if b >= 128 && b <= 191 {
+            p.utf8_buf.push(b)
+            if p.utf8_buf.len() == key_scalar_length(p.utf8_buf[0]) {
+                let s = decode_display_utf8(p.utf8_buf)
+                p.utf8_buf.clear()
+                if s.is_empty() { return .Some(.Ignore) }
+                return .Some(.Char(s))
+            }
+            return .None
+        }
+        p.utf8_buf.clear()
+        // Process the new leading byte normally; do not discard valid following text.
+    }
+    match b {
+        3 => .Some(.CtrlC), 4 => .Some(.CtrlD), 9 => .Some(.Tab),
+        10 | 13 => .Some(.Enter), 14 => .Some(.CtrlN), 16 => .Some(.CtrlP),
+        8 | 127 => .Some(.Backspace),
+        27 => { p.in_esc = true; .None },
+        _ => {
+            if b >= 32 && b <= 126 { return .Some(.Char(decode_display_utf8([b]))) }
+            if key_scalar_length(b) > 1 { p.utf8_buf.push(b); return .None }
+            .Some(.Ignore)
+        },
+    }
+}

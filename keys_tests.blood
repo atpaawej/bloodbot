@@ -1,0 +1,146 @@
+namespace bloodbot;
+
+priv fn keys_feed(mut p: KeyParser, s: str) -> Option<KeyEvent> {
+    let result: Option<KeyEvent> = .None
+    for b in std.bytes.of_str(s) { result = push_key_byte(mut p, b) }
+    result
+}
+
+test "keys ASCII and controls" {
+    let p = new_key_parser()
+    assert keys_feed(mut p, "a") == .Some(.Char("a"))
+    assert keys_feed(mut p, " ") == .Some(.Char(" "))
+    assert push_key_byte(mut p, 3) == .Some(.CtrlC)
+    assert push_key_byte(mut p, 4) == .Some(.CtrlD)
+    assert push_key_byte(mut p, 9) == .Some(.Tab)
+    assert push_key_byte(mut p, 10) == .Some(.Enter)
+    assert push_key_byte(mut p, 13) == .Some(.Enter)
+    assert push_key_byte(mut p, 14) == .Some(.CtrlN)
+    assert push_key_byte(mut p, 16) == .Some(.CtrlP)
+    assert push_key_byte(mut p, 8) == .Some(.Backspace)
+    assert push_key_byte(mut p, 127) == .Some(.Backspace)
+    assert push_key_byte(mut p, 0) == .Some(.Ignore)
+    assert push_key_byte(mut p, 27) == .None
+    assert flush_lone_escape(mut p) == .Some(.Escape)
+    assert flush_lone_escape(mut p) == .None
+}
+
+test "keys split UTF8 and timeout independence" {
+    for s in ["é", "世", "🚀"] {
+        let p = new_key_parser()
+        let bytes = std.bytes.of_str(s)
+        let i: u64 = 0
+        for b in bytes {
+            let event = push_key_byte(mut p, b)
+            i = i + 1
+            if i < bytes.len() {
+                assert event == .None
+                assert flush_lone_escape(mut p) == .None
+                assert p.utf8_buf.len() == i
+            } else { assert event == .Some(.Char(s.clone())) }
+        }
+        assert p.utf8_buf.is_empty()
+    }
+    let p = new_key_parser()
+    p.utf8_buf.push(195)
+    p.in_esc = true
+    assert flush_lone_escape(mut p) == .Some(.Escape)
+    assert push_key_byte(mut p, 169) == .Some(.Char("é"))
+}
+
+test "keys malformed UTF8 recovers following text" {
+    let p = new_key_parser()
+    assert push_key_byte(mut p, 195) == .None
+    assert push_key_byte(mut p, 120) == .Some(.Char("x"))
+    assert push_key_byte(mut p, 128) == .Some(.Ignore)
+    assert push_key_byte(mut p, 237) == .None
+    assert push_key_byte(mut p, 160) == .None
+    assert push_key_byte(mut p, 128) == .Some(.Ignore)
+    assert push_key_byte(mut p, 244) == .None
+    assert push_key_byte(mut p, 144) == .None
+    assert push_key_byte(mut p, 128) == .None
+    assert push_key_byte(mut p, 128) == .Some(.Ignore)
+    assert keys_feed(mut p, "z") == .Some(.Char("z"))
+}
+
+test "keys CSI and SS3 navigation" {
+    let p = new_key_parser()
+    for prefix in ["\x1b[", "\x1bO"] {
+        assert keys_feed(mut p, "${prefix}A") == .Some(.Up)
+        assert keys_feed(mut p, "${prefix}B") == .Some(.Down)
+        assert keys_feed(mut p, "${prefix}C") == .Some(.Right)
+        assert keys_feed(mut p, "${prefix}D") == .Some(.Left)
+        assert keys_feed(mut p, "${prefix}H") == .Some(.Home)
+        assert keys_feed(mut p, "${prefix}F") == .Some(.End)
+    }
+    assert keys_feed(mut p, "\x1b[1~") == .Some(.Home)
+    assert keys_feed(mut p, "\x1b[4~") == .Some(.End)
+    assert keys_feed(mut p, "\x1b[3~") == .Some(.Delete)
+}
+
+test "keys unknown CSI mouse and overflow never leak" {
+    for s in ["\x1b[1;5C", "\x1b[<0;12;8M", "\x1b[?25h", "\x1bOP"] {
+        let p = new_key_parser()
+        let count: u64 = 0
+        for b in std.bytes.of_str(s) {
+            let event = push_key_byte(mut p, b)
+            if event.is_some() { assert event == .Some(.Ignore); count = count + 1 }
+            if p.esc_buf.len() > 0 { assert flush_lone_escape(mut p) == .None }
+        }
+        assert count == 1
+        assert keys_feed(mut p, "x") == .Some(.Char("x"))
+    }
+    let p = new_key_parser()
+    assert keys_feed(mut p, "\x1b[") == .None
+    let i: u64 = 0
+    while i < 1000 {
+        assert push_key_byte(mut p, 49) == .None
+        assert p.esc_buf.len() <= 64
+        i = i + 1
+    }
+    assert push_key_byte(mut p, 67) == .Some(.Ignore)
+    assert keys_feed(mut p, "x") == .Some(.Char("x"))
+}
+
+test "keys bracketed paste normalization and split delimiter" {
+    let p = new_key_parser()
+    assert keys_feed(mut p, "\x1b[200~") == .None
+    assert keys_feed(mut p, "a\r\nb\rc\n世🚀") == .None
+    assert keys_feed(mut p, "\x1b[201~") == .Some(.Paste("a\nb\nc\n世🚀"))
+    assert !p.in_paste
+    assert p.paste_buf.is_empty()
+    assert keys_feed(mut p, "x") == .Some(.Char("x"))
+}
+
+test "keys paste cap retains text UTF8 CRLF and delimiter" {
+    let p = new_key_parser()
+    assert keys_feed(mut p, "\x1b[200~") == .None
+    let seed = "a"
+    let i: u64 = 0
+    while i < 16 { let copy = seed.clone(); seed.push(copy); i = i + 1 }
+    p.paste_buf = std.bytes.of_str(seed[0..65535])
+    let event = push_key_byte(mut p, 97)
+    let output = ""
+    if event is .Some(.Paste(s)) { output.push(s) }
+    assert output.len() == 65530
+    assert p.paste_buf.len() == 6
+    let tail = keys_feed(mut p, "\x1b[201~")
+    if tail is .Some(.Paste(s)) { output.push(s) }
+    assert output == seed
+    assert !p.in_paste
+    // Overflow with malformed input must also stay bounded.
+    assert keys_feed(mut p, "\x1b[200~") == .None
+    p.paste_buf = std.bytes.of_str(seed[0..65535])
+    p.paste_buf[0] = 255
+    assert push_key_byte(mut p, 97).is_some()
+    assert p.paste_buf.len() < 65536
+}
+
+test "keys display UTF8 preserves prefix" {
+    assert decode_display_utf8([]) == ""
+    assert decode_display_utf8(std.bytes.of_str("abc世🚀")) == "abc世🚀"
+    assert decode_display_utf8([97, 195]) == "a"
+    assert decode_display_utf8([97, 228, 184]) == "a"
+    assert decode_display_utf8([97, 240, 159, 154]) == "a"
+    assert decode_display_utf8([97, 255]) == "a"
+}

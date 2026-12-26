@@ -52,13 +52,15 @@ pub fn cli_prompt(title: str, initial: str, mask: bool, live_commands: bool, ite
         try { let _ = cli_terminal("stty '${saved}' </dev/tty 2>/dev/null")? }
         catch { std.sys.IoError { .. } => {} }
     }
-    let _ = cli_terminal("stty -icanon -echo -isig min 1 time 0 </dev/tty")?
+    let _ = cli_terminal("stty -icanon -echo -isig -icrnl min 1 time 0 </dev/tty")?
     let input: std.Vec<u8> = []
     let j: u64 = 0
     while j < initial.len() { input.push(initial.byte(j)); j = j + 1 }
     let selected: u64 = 0
     let dismissed = false
-    let escape: u64 = 0
+    let parser = new_key_parser()
+    let escape_wait = false
+    let prev_cols: u64 = 0
     let renderer = new_renderer()
     defer {
         try {
@@ -66,9 +68,11 @@ pub fn cli_prompt(title: str, initial: str, mask: bool, live_commands: bool, ite
             if !erased.is_empty() { cli_print("\x1b[?2026h\x1b[?25l${erased}\x1b[?25h\x1b[?2026l")? }
         }
         catch { std.sys.IoError { .. } => {} }
+        try { cli_print(render_reset_modes())? } catch { std.sys.IoError { .. } => {} }
     }
+    cli_print(render_bracketed_paste_on())?
     while true {
-        let text = try { std.text.from_utf8(input)? } catch { std.Malformed { .. } => "" }
+        let text = decode_display_utf8(input)
         let choices = if live_commands { command_picker_items(text) } else { filter_picker_items(items, text) }
         let open = !dismissed && !choices.is_empty() && (!live_commands || (text.starts_with("/") && !text.contains(" ")))
         if selected >= choices.len() { selected = 0 }
@@ -83,37 +87,52 @@ pub fn cli_prompt(title: str, initial: str, mask: bool, live_commands: bool, ite
         let shown = clamp_cols(tui_inline("${prompt}${displayed}"), budget)
         let cursor_col = 1 + visible_width(shown)
         if cursor_col > caps.width && caps.width > 0 { cursor_col = caps.width }
-        let frame = set_footer_frame(mut renderer, rendered, size.cols, cursor_up, cursor_col)
+        let frame = set_footer_frame_sized(mut renderer, rendered, size.cols, prev_cols, cursor_up, cursor_col)
+        prev_cols = size.cols
         if !frame.is_empty() { cli_print(frame)? }
         if pending.is_empty() {
             let bytes = std.bytes.Bytes.new()
             let size = std.sys.Stdio.read_in(mut bytes)?
             if size == 0 {
-                if escape == 1 {
-                    if !live_commands { return .Cancel }
-                    dismissed = true; escape = 0
+                if escape_wait {
+                    escape_wait = false
                     let _ = cli_terminal("stty min 1 time 0 </dev/tty")?
+                    if flush_lone_escape(mut parser).is_some() {
+                        if !live_commands { return .Cancel }
+                        dismissed = true
+                    }
                     continue
                 }
                 return .Eof
             }
             for byte in bytes.view_of() { pending.push(byte) }
         }
-        let byte = pending[0]
+        let raw_byte = pending[0]
         pending = pending.slice(1, pending.len())
-        if escape == 1 { let _ = cli_terminal("stty min 1 time 0 </dev/tty")? }
-        if escape == 1 && byte == 91 { escape = 2; continue }
-        if escape == 2 {
-            if open && byte == 65 { selected = (selected + choices.len() - 1) % choices.len() }
-            if open && byte == 66 { selected = (selected + 1) % choices.len() }
-            escape = 0
-            continue
+        if escape_wait {
+            escape_wait = false
+            let _ = cli_terminal("stty min 1 time 0 </dev/tty")?
         }
-        if escape == 1 { dismissed = true; escape = 0 }
-        if byte == 27 {
-            escape = 1
+        let event = push_key_byte(mut parser, raw_byte)
+        if raw_byte == 27 && parser.in_esc && parser.esc_buf.is_empty() {
+            escape_wait = true
             let _ = cli_terminal("stty min 0 time 1 </dev/tty")?
-            continue
+        }
+        let byte: u8 = match event {
+            .None => { continue },
+            .Some(key) => match key {
+                .Char(value) | .Paste(value) => {
+                    let value = value.replace("\n", " ").replace("\r", " ")
+                    let j: u64 = 0
+                    while j < value.len() { input.push(value.byte(j)); j = j + 1 }
+                    dismissed = false; selected = 0
+                    continue
+                },
+                .Up | .CtrlP => { if open { selected = (selected + choices.len() - 1) % choices.len() }; continue },
+                .Down | .CtrlN => { if open { selected = (selected + 1) % choices.len() }; continue },
+                .Enter => 13, .Backspace => 127, .Tab => 9, .CtrlC => 3, .CtrlD => 4,
+                _ => { continue },
+            },
         }
         if byte == 3 {
             if input.is_empty() { return if live_commands { .Eof } else { .Cancel } }

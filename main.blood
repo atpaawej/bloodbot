@@ -115,6 +115,11 @@ pub fn main() {
             let real_cols = cli_term_size()?.cols
             let is_tty = try { cli_is_tty()? } catch { std.sys.IoError { .. } => false }
             let caps = detect_term_caps(args.no_color || std.sys.Env.var("NO_COLOR").is_some(), term, real_cols)
+            defer {
+                if is_tty {
+                    try { cli_print(render_reset_modes())? } catch { std.sys.IoError { .. } => {} }
+                }
+            }
             let state_dir = cfg.state_dir.clone()
             provide { jsonl_store(state_dir), OpenAiCurlLlm, DirectTools, InlineTuiUi(caps, is_tty) } {
                 if args.prompt.is_empty() { cli_repl(mut cfg, caps)? }
