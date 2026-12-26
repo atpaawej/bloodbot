@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/bloodbot.svg" alt="bloodbot" width="380" />
+  <img src="assets/bloodbot-logo.png" alt="bloodbot" width="420" />
 </p>
 
 <p align="center">
