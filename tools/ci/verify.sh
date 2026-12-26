@@ -6,15 +6,18 @@ vm_only=false
 case "${1:-}" in --vm-only) vm_only=true;; '') ;; *) echo 'Usage: verify.sh [--vm-only]' >&2; exit 1;; esac
 failed=0
 blood check || failed=1
-blood test --engine vm || failed=1
 python3 tools/ci/bloodbot_e2e.py --self-test || failed=1
 compiler=${BLOOD_CC:-clang}
 if ! command -v "$compiler" >/dev/null 2>&1; then
+    blood test --engine vm || failed=1
     echo 'BLOCKED: Clang 16+ missing; native suite (including 5 Fs tests), binary build, and CLI/PTY real pass unverified.'
     if ! $vm_only; then exit 2; fi
     exit "$failed"
 fi
-if $vm_only; then exit "$failed"; fi
+if $vm_only; then
+    blood test --engine vm || failed=1
+    exit "$failed"
+fi
 blood test || exit 1
 blood build bloodbot.main -o build/bloodbot || exit 1
 python3 tools/ci/bloodbot_e2e.py --binary build/bloodbot || exit 1

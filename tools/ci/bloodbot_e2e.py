@@ -92,7 +92,7 @@ def scenario(binary, kind):
             assert (workspace/'proof.txt').read_text()=='verified\n'
             assert (workspace/'shell-proof.txt').read_text()=='verified\n'
             messages=[json.loads(line) for line in (state/'sessions/proof.jsonl').read_text().splitlines()]
-            assert [m['role'] for m in messages]==['user','assistant','tool','assistant','tool','assistant','tool','assistant'], messages
+            assert [m['role'] for m in messages]==['User','Assistant','Tool','Assistant','Tool','Assistant','Tool','Assistant'], messages
             assert messages[-1]['content']=='E2E_FINAL_REPLY' and len(requests)==4
         elif kind=='error':
             code,out=run(binary,env,'hello'); assert (code!=0 or 'Error:' in out) and '401' in out, out

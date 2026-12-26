@@ -269,8 +269,8 @@ fn cli_repl(mut cfg: Config, caps: TermCaps)
 pub fn main() {
     provide { std.sys.Host } {
         try {
-            let argv = std.os.args()
-            let args = parse_cli_args(if argv.is_empty() { [] } else { argv.slice(1, argv.len()) })
+            // std.os.args() excludes argv[0] in Blood.
+            let args = parse_cli_args(std.os.args())
             if args.help {
                 cli_print("Usage: bloodbot [--provider ID] [--model ID] [--session ID] [--no-color] [--] [PROMPT...]\nAliases: -p, -m, -s, -h / --help\nNo prompt starts the inline scrollback REPL.\n\n${format_slash_help()}")?
                 return

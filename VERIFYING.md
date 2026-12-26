@@ -10,20 +10,37 @@ bash tools/ci/verify.sh
 
 `tools/ci/verify.sh` adds `$HOME/.blood/bin` to `PATH`, runs:
 1. `blood check`
-2. `blood test --engine vm`
-3. `python3 tools/ci/bloodbot_e2e.py --self-test`
-4. When `clang` (or `BLOOD_CC`) is available: `blood test`, `blood build bloodbot.main -o build/bloodbot`, and `python3 tools/ci/bloodbot_e2e.py --binary build/bloodbot`
-5. When `clang` is missing: prints `BLOCKED:` and exits **2** so unproved native changes never silently pass.
+2. `python3 tools/ci/bloodbot_e2e.py --self-test`
+3. `blood test` (all 70 native tests, including the 5 `Fs` tests)
+4. `blood build bloodbot.main -o build/bloodbot`
+5. `python3 tools/ci/bloodbot_e2e.py --binary build/bloodbot`
 
-## Verified locally (Linux x86_64)
+When `clang` (or `BLOOD_CC`) is missing, it runs the VM suite, prints `BLOCKED:`, and exits **2** so unproved native changes never silently pass.
 
-- `blood check`: `ok: check`
-- `blood test --engine vm`: `picked=70 executed=65 passed=65 failed=0 skipped=0 refused=5`
-- `python3 tools/ci/bloodbot_e2e.py --self-test`: **2/2 scenarios passed** (`PASS: terminal screen`, `PASS: HTTP stand-in`)
-- `bash tools/ci/verify.sh`: exited **2** with `BLOCKED: Clang 16+ missing; native suite (including 5 Fs tests), binary build, and CLI/PTY real pass unverified.`
+## Verified locally (Linux x86_64, Clang 21.1.8 + Blood 0.0.19)
 
-## Blocked / Not verified
+```text
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=70 executed=5 passed=70 failed=0 skipped=0 refused=0 cached=65
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: transport
+PASS: pty
+5/5 scenarios passed
+EXIT_CODE=0
+```
 
-- **Native suite (5 `Fs` tests in `core_tests.blood`):** requires Clang 16+ (`host effects require native execution` on VM engine).
-- **Real binary CLI & PTY inline-scrollback pass (`tools/ci/bloodbot_e2e.py --binary build/bloodbot`):** requires Clang 16+ to link `build/bloodbot`.
-- **Live provider inference & live ChatGPT/Codex OAuth approval:** not exercised (synthetic credentials + local HTTP stand-in only).
+- **Real bug caught by E2E:** `std.os.args()` already excludes `argv[0]` in Blood, so `main.blood` was dropping the first CLI argument (`--help`, `--provider`, positional prompt) until caught by `tools/ci/bloodbot_e2e.py` — even though all 70 unit tests passed.
+- **PTY inline scrollback TUI proof:** exercised real `/help`, `/providers`, `/provider ollama`, `/models`, `/model local-proof`, `/status`, `/login openai-codex`, `/new`, `/clear`, one real prompt turn against the local HTTP stand-in, and `/quit` (exit 0) with `saw_alt_screen == False`.
+- **Tool-loop proof:** `write_file` → `read_file` → `run_shell` → single non-duplicated reply `E2E_FINAL_REPLY`, real files written to temp workspace (`proof.txt`, `shell-proof.txt`), and all 8 JSONL messages persisted in order (`User`, `Assistant`, `Tool`, `Assistant`, `Tool`, `Assistant`, `Tool`, `Assistant`).
+
+## Not verified
+
+- **Live paid-provider inference & live ChatGPT/Codex OAuth browser approval:** local HTTP stand-in and synthetic credentials only.
+- **Native Anthropic / OpenAI Responses (Codex) transports:** currently explicitly rejected with a clear error rather than sending incompatible requests.
+- **macOS / Linux arm64 execution:** Linux x86_64 only.
