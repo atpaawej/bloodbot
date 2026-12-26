@@ -1,0 +1,24 @@
+name: Test macOS install (throwaway)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  macos-install-check:
+    runs-on: macos-latest
+    steps:
+      - name: Run install.sh via curl on macOS
+        run: |
+          echo "Host: $(uname -s) $(uname -m)"
+          set +e
+          output="$(curl -fsSL https://raw.githubusercontent.com/atpaawej/bloodbot/main/install.sh | sh 2>&1)"
+          code=$?
+          set -e
+          echo "Exit code: $code"
+          echo "Output:"
+          echo "$output"
+          echo "--- Checking sh -n on downloaded install.sh ---"
+          curl -fsSL https://raw.githubusercontent.com/atpaawej/bloodbot/main/install.sh -o /tmp/install.sh
+          sh -n /tmp/install.sh
+          echo "sh -n: OK"
+          rm -f /tmp/install.sh
