@@ -1,0 +1,55 @@
+namespace bloodbot;
+
+test "renderer dirty gate and cursor changes" {
+    let st = new_renderer()
+    assert st == RendererState { footer_text: "", footer_rows: 0, parked_up: 0, cursor_col: 0 }
+    assert set_footer_frame(mut st, "", 80, 0, 0) == ""
+    assert set_footer_frame(mut st, "footer", 80, 0, 3) == "footer\r\x1b[3G"
+    assert set_footer_frame(mut st, "footer", 80, 0, 3) == ""
+    assert set_footer_frame(mut st, "footer", 80, 1, 3) == "\r\x1b[2Kfooter\r\x1b[1A\x1b[3G"
+    assert set_footer_frame(mut st, "footer", 80, 1, 4) == "\x1b[1B\r\x1b[2Kfooter\r\x1b[1A\x1b[4G"
+    assert set_footer_frame(mut st, "changed", 80, 1, 4) != ""
+}
+
+test "renderer wrapped footer rows reuse visual rows" {
+    let st = new_renderer()
+    assert set_footer_frame(mut st, "abcdefghij\nx", 4, 0, 0) == "abcdefghij\nx"
+    assert st.footer_rows == 4
+    assert st.footer_rows == visual_rows(st.footer_text, 4)
+    assert render_erase_footer(mut st) == "\r\x1b[3A\x1b[J"
+    let out = set_footer_frame(mut st, "\x1b[31m世界😀\x1b[0m", 2, 0, 0)
+    assert st.footer_rows == 3
+    assert !out.is_empty()
+}
+
+test "renderer commit atomically erases writes repaints and parks" {
+    let st = new_renderer()
+    let initial = set_footer_frame(mut st, "old\nfooter", 80, 1, 5)
+    assert !initial.is_empty()
+    assert commit_above_footer(mut st, "tool result", "new\nfooter", 80, 1, 7) == "\x1b[1B\r\x1b[1A\x1b[Jtool result\nnew\nfooter\r\x1b[1A\x1b[7G"
+    assert st == RendererState { footer_text: "new\nfooter", footer_rows: 2, parked_up: 1, cursor_col: 7 }
+    assert set_footer_frame(mut st, "new\nfooter", 80, 1, 7) == ""
+    assert commit_above_footer(mut st, "done\n", "ready", 80, 0, 0) == "\x1b[1B\r\x1b[1A\x1b[Jdone\nready"
+    assert commit_above_footer(mut st, "", "ready", 80, 0, 0) == "\r\x1b[2K\nready"
+}
+
+test "renderer erase unparks first and resets state" {
+    let st = RendererState { footer_text: "a\nb\nc", footer_rows: 3, parked_up: 2, cursor_col: 8 }
+    assert render_erase_footer(mut st) == "\x1b[2B\r\x1b[2A\x1b[J"
+    assert st == new_renderer()
+    assert render_erase_footer(mut st) == ""
+    st.parked_up = 3
+    assert render_unpark(mut st) == "\x1b[3B"
+    assert st.parked_up == 0
+    assert render_unpark(mut st) == ""
+}
+
+test "renderer stays in normal scrollback" {
+    let st = new_renderer()
+    let outputs = [set_footer_frame(mut st, "a\nb", 80, 1, 2), set_footer_frame(mut st, "a\nb", 80, 1, 2), commit_above_footer(mut st, "tool\n", "ready", 80, 0, 1), render_unpark(mut st), render_erase_footer(mut st)]
+    for output in outputs {
+        assert !output.contains("\x1b[?1049")
+        assert !output.contains("\x1b[?1047")
+        assert !output.contains("\x1b[?47")
+    }
+}

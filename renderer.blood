@@ -1,0 +1,57 @@
+namespace bloodbot;
+
+@derive(std.Eq)
+pub struct RendererState { footer_text: str, footer_rows: u64, parked_up: u64, cursor_col: u64 }
+
+pub fn new_renderer() -> RendererState {
+    RendererState { footer_text: "", footer_rows: 0, parked_up: 0, cursor_col: 0 }
+}
+
+pub fn render_unpark(mut st: RendererState) -> str {
+    let up = st.parked_up
+    st.parked_up = 0
+    if up > 0 { "\x1b[${up}B" } else { "" }
+}
+
+pub fn render_erase_footer(mut st: RendererState) -> str {
+    let out = render_unpark(mut st)
+    if st.footer_rows > 1 {
+        let up = st.footer_rows - 1
+        out.push("\r\x1b[${up}A\x1b[J")
+    } else if st.footer_rows == 1 { out.push("\r\x1b[2K") }
+    st.footer_rows = 0
+    st.footer_text = ""
+    st.cursor_col = 0
+    out
+}
+
+priv fn renderer_park(cursor_up: u64, cursor_col: u64) -> str {
+    if cursor_up > 0 { "\r\x1b[${cursor_up}A\x1b[${cursor_col}G" }
+    else if cursor_col > 0 { "\r\x1b[${cursor_col}G" }
+    else { "" }
+}
+
+pub fn set_footer_frame(mut st: RendererState, footer: str, cols: u64, cursor_up: u64, cursor_col: u64) -> str {
+    if footer == st.footer_text && st.parked_up == cursor_up && st.cursor_col == cursor_col { return "" }
+    let out = render_erase_footer(mut st)
+    out.push(footer)
+    out.push(renderer_park(cursor_up, cursor_col))
+    st.footer_rows = visual_rows(footer, cols)
+    st.footer_text = footer.clone()
+    st.parked_up = cursor_up
+    st.cursor_col = cursor_col
+    out
+}
+
+pub fn commit_above_footer(mut st: RendererState, block: str, footer: str, cols: u64, cursor_up: u64, cursor_col: u64) -> str {
+    let out = render_erase_footer(mut st)
+    out.push(block)
+    if !block.ends_with("\n") { out.push("\n") }
+    out.push(footer)
+    out.push(renderer_park(cursor_up, cursor_col))
+    st.footer_rows = visual_rows(footer, cols)
+    st.footer_text = footer.clone()
+    st.parked_up = cursor_up
+    st.cursor_col = cursor_col
+    out
+}

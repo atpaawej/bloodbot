@@ -71,3 +71,22 @@ test "markdown wraps long prose at word boundaries without breaking words" {
     let out = render_md_block("the environment where this machine lives", caps)
     assert out == "the environment where\nthis machine lives"
 }
+
+
+test "md italic strike links and combined UTF-8 styles" {
+    let caps = TermCaps { color: true, unicode: true, width: 200 }
+    let italic = render_md_block("*Long-Term Support*", caps)
+    assert italic.contains("\x1b[3mLong-Term Support\x1b[0m")
+    assert !italic.contains("*")
+    assert render_md_block("~~old~~", caps).contains("\x1b[9mold\x1b[0m")
+    assert render_md_block("[bloodbot](https://github.com/atpaawej/bloodbot)", caps) == "\x1b[4mbloodbot\x1b[0m"
+    assert render_md_block("**bold *italic* bold**", caps).contains("\x1b[0m\x1b[1m bold")
+    let source = "**bold** *italic* `code *literal* ~~old~~ [x](url)` I’m — 🚀"
+    let combined = render_md_block(source, caps)
+    assert combined.contains("I’m — 🚀")
+    assert combined.contains("code *literal* ~~old~~ [x](url)")
+    caps.color = false
+    let plain = render_md_block("**bold** *italic* `code` ~~old~~ [bloodbot](url) I’m — 🚀", caps)
+    assert plain == "bold italic code old bloodbot I’m — 🚀"
+    assert !plain.contains("\x1b[")
+}

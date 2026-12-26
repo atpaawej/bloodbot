@@ -205,6 +205,16 @@ Target: `build/bloodbot` (Linux x86_64, Clang 21.1.8 + Blood 0.0.19) with tempor
   - Harness self-tests: **2/2 passed**
   - Native tests: **111/111 passed**
   - Real CLI/PTY E2E: **10/10 passed** (including `visual_streaming` with live rendered Unicode table, NO `|---|`, full-width gray band, ticking timer, thought collapse, Markdown, and multi-byte UTF-8)
+### Inline Markdown completion and single-writer renderer engine — 2026-12-26
+
+- **`md.blood`**: Added `*italic*`, `~~strikethrough~~`, underlined `[label](url)` links, nested style restoration, 100% byte-indexed scanning (UTF-8 safe).
+- **`renderer.blood`**: Added pure single-writer terminal frame engine (`RendererState`, `new_renderer`, `render_unpark`, `render_erase_footer`, `set_footer_frame`, `commit_above_footer`) with `visual_rows` accounting, dirty-gating, atomic erase→block→footer→park strings, and zero alt-screen sequences.
+- `bash tools/ci/verify.sh` → **exit `0`**:
+  - `blood check`: passed
+  - Harness self-tests: **2/2 passed**
+  - Native tests: **117/117 passed** (includes `renderer_tests.blood` 6/6 and `md_tests.blood` 4/4)
+  - Real CLI/PTY E2E: **10/10 passed**
+- Not yet wired: routing `http.blood` / `term.blood` / `app.blood` stdout exclusively through `renderer.blood` (pure engine is built & proved, ready to adopt in one clean pass).
 - Not verified: live slow-stream visual inspection against paid providers, Anthropic SSE (still JSON response), macOS/arm64 execution.
 
 ## Readability and activity formatting verification

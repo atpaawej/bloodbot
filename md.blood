@@ -12,23 +12,54 @@ priv fn md_inline(line: str, caps: TermCaps) -> str {
     let start: u64 = 0
     let bold = false
     let code = false
+    let italic = false
+    let strike = false
+    let link_end: u64 = 0
+    let link_close: u64 = 0
     while i < line.len() {
         let tick = line.byte(i) == 96
         let stars = !code && i + 1 < line.len() && line.byte(i) == 42 && line.byte(i + 1) == 42
-        if tick || stars {
+        let single = !code && !stars && line.byte(i) == 42
+        let tildes = !code && i + 1 < line.len() && line.byte(i) == 126 && line.byte(i + 1) == 126
+        if !code && line.byte(i) == 91 && link_end == 0 {
+            let j = i + 1
+            while j < line.len() && line.byte(j) != 93 { j = j + 1 }
+            if j + 1 < line.len() && line.byte(j + 1) == 40 {
+                let k = j + 2
+                while k < line.len() && line.byte(k) != 41 { k = k + 1 }
+                if k < line.len() {
+                    out.push(line[start..i])
+                    link_end = j
+                    link_close = k
+                    if caps.color { out.push("\x1b[4m") }
+                    i = i + 1
+                    start = i
+                    continue
+                }
+            }
+        }
+        let close_link = link_end > 0 && i == link_end
+        if tick || stars || single || tildes || close_link {
             out.push(line[start..i])
-            if tick { code = !code } else { bold = !bold }
+            if tick { code = !code }
+            else if stars { bold = !bold }
+            else if single { italic = !italic }
+            else if tildes { strike = !strike }
+            else { link_end = 0 }
             if caps.color {
                 out.push("\x1b[0m")
                 if bold { out.push("\x1b[1m") }
+                if italic { out.push("\x1b[3m") }
+                if strike { out.push("\x1b[9m") }
+                if link_end > 0 { out.push("\x1b[4m") }
                 if code { out.push("\x1b[2;38;2;255;147;174m") }
             }
-            i = i + if tick { 1 } else { 2 }
+            i = if close_link { link_close + 1 } else { i + if tick || single { 1 } else { 2 } }
             start = i
         } else { i = i + 1 }
     }
     out.push(line[start..line.len()])
-    if caps.color && (bold || code) { out.push("\x1b[0m") }
+    if caps.color && (bold || code || italic || strike || link_end > 0) { out.push("\x1b[0m") }
     out
 }
 
