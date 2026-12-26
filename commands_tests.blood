@@ -124,3 +124,39 @@ test "commands help is a complete aligned two column table" {
         index = index + 1
     }
 }
+
+test "commands skill_picker_items produces slash items filtered by prefix" {
+    let skills: std.Vec<SkillInfo> = [
+        SkillInfo { name: "verify", description: "Run verification", path: "/work/.agents/skills/verify/SKILL.md" },
+        SkillInfo { name: "verdict", description: "Check\nverdict", path: "/home/dev/.agents/skills/verdict/SKILL.md" },
+        SkillInfo { name: "tdd", description: "", path: "/state/skills/tdd/SKILL.md" },
+    ]
+    let all = skill_picker_items(skills, "/")
+    assert all.len() == 3
+    assert all[0].value == "/verify"
+    assert all[0].label == "/verify"
+    assert all[0].detail == "Run verification (/work/.agents/skills/verify/SKILL.md)"
+    assert all[1].value == "/verdict"
+    assert all[1].detail == "Check verdict (/home/dev/.agents/skills/verdict/SKILL.md)"
+    assert all[2].value == "/tdd"
+    assert all[2].detail == "/state/skills/tdd/SKILL.md"
+
+    let empty_prefix = skill_picker_items(skills, "")
+    assert empty_prefix.len() == 3
+
+    let filtered = skill_picker_items(skills, "/ver")
+    assert filtered.len() == 2
+    assert filtered[0].value == "/verify"
+    assert filtered[1].value == "/verdict"
+
+    let exact = skill_picker_items(skills, "/tdd")
+    assert exact.len() == 1
+    assert exact[0].value == "/tdd"
+
+    let bare_prefix = skill_picker_items(skills, "verif")
+    assert bare_prefix.len() == 1
+    assert bare_prefix[0].value == "/verify"
+
+    assert skill_picker_items(skills, "/missing").is_empty()
+    assert skill_picker_items([], "/").is_empty()
+}

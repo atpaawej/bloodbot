@@ -100,14 +100,17 @@ def main():
                 child = subprocess.Popen([str(Path(args.binary).resolve()), '--no-color', '--session', 'stress100'],
                                          env=env, stdin=slave, stdout=slave, stderr=slave, preexec_fn=session)
                 print(f'Owned PID: {child.pid}', flush=True)
+                expect('\x1b[?2004h')
                 expect('❯')
                 for turn in range(1, args.turns + 1):
                     start = time.monotonic()
                     offset = len(raw)
-                    os.write(master, f'stress turn {turn}\n'.encode())
+                    os.write(master, f'stress turn {turn}\r'.encode())
                     try:
                         expect(f'TURN_{turn:03d}_OK', offset, start + 15)
-                        expect('❯', offset + raw[offset:].find(f'TURN_{turn:03d}_OK'.encode()), start + 15)
+                        after = offset + raw[offset:].find(f'TURN_{turn:03d}_OK'.encode())
+                        expect('\x1b[?2004h', after, start + 15)
+                        expect('❯', after, start + 15)
                         if turn % 10 == 0:
                             assert (workspace / f'proof-{turn}.txt').read_text() == f'TURN_{turn:03d}_OK\n'
                             assert stages[turn] == 3, stages
@@ -121,11 +124,12 @@ def main():
                     if turn % 25 == 0:
                         command, response = ('/status', 'Auth:')
                         offset = len(raw)
-                        os.write(master, (command + '\n').encode())
+                        os.write(master, (command + '\r').encode())
                         expect(response, offset)
+                        expect('\x1b[?2004h', offset + raw[offset:].find(response.encode()))
                         expect('❯', offset)
                 offset = len(raw)
-                os.write(master, b'/quit\n')
+                os.write(master, b'/quit\r')
                 expect('Goodbye.', offset)
                 code = child.wait(timeout=5)
                 restored = termios.tcgetattr(slave) == original

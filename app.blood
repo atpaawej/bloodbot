@@ -184,8 +184,20 @@ priv fn cli_login(id: str, state_dir: str) -> str needs { std.sys.Env, std.sys.F
 }
 
 pub fn cli_turn(text: str, cfg: Config)
-    needs { std.sys.Fs, Llm, Ui, Store, Tools } fails { BotError } {
-    let _ = run_turn(text, cfg, format_skills_index(list_skills(cfg.state_dir)))?
+    needs { std.sys.Fs, std.sys.Env, Llm, Ui, Store, Tools } fails { BotError } {
+    let _ = run_turn(text, cfg, format_skills_index(list_all_skills(cfg.workspace, cfg.state_dir)))?
+}
+
+priv fn slash_args_after(line: str, cmd: str) -> str {
+    let trimmed = line.trim()
+    if trimmed.starts_with(cmd) { trimmed[cmd.len()..].trim() } else { "" }
+}
+
+priv fn find_skill_by_name(skills: std.Vec<SkillInfo>, name: str) -> Option<SkillInfo> {
+    for skill in skills {
+        if skill.name == name { return .Some(skill.clone()) }
+    }
+    .None
 }
 
 pub fn cli_repl(mut cfg: Config, caps: TermCaps)
@@ -206,7 +218,7 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
     while true {
         let live_size = cli_term_size()?
         let live_caps = TermCaps { color: caps.color, unicode: caps.unicode, width: live_size.cols }
-        let .Some(line) = cli_compose(live_caps, mut pending, mut eof)? else {
+        let .Some(line) = cli_compose_with_skills(live_caps, list_all_skills(cfg.workspace, cfg.state_dir), mut pending, mut eof)? else {
             cli_print("\nGoodbye.\n")?
             break
         }
@@ -381,8 +393,12 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
                     }
                     cli_print("Deleted session: $id\n")?
                 },
-                .Skills => cli_print("${format_skills_index(list_skills(cfg.state_dir))}\n")?,
-                .SkillLoad(name) => cli_print("${load_skill(cfg.state_dir, name)?}\n")?,
+                .Skills => {
+                    let all = list_all_skills(cfg.workspace, cfg.state_dir)
+                    if all.is_empty() { cli_print("No skills found.\n")? }
+                    else { cli_print("${format_skills_index(all)}\n")? }
+                },
+                .SkillLoad(name) => cli_print("${load_skill_any(cfg.workspace, cfg.state_dir, name)?}\n")?,
                 .Memory(query) => {
                     let hits = Store.search_memory(query, 10)?
                     cli_print(if hits.is_empty() { "No matching memories.\n" } else { "${std.text.join(hits, "\n")}\n" })?
@@ -393,7 +409,41 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
                 },
                 .Compact(focus) => cli_compact_session(cfg, focus)?,
                 .Quit => { cli_print("Goodbye.\n")?; break },
-                .Unknown(cmd) => cli_print("Unknown command $cmd. Try /help.\n")?,
+                .Unknown(cmd) => {
+                    let matched: Option<SkillInfo> = if cmd.starts_with("/") && cmd.len() > 1 {
+                        let skill_name = cmd[1..].clone()
+                        find_skill_by_name(list_all_skills(cfg.workspace, cfg.state_dir), skill_name)
+                    } else { .None }
+                    match matched {
+                        .Some(skill) => {
+                            let skill_body = load_skill_any(cfg.workspace, cfg.state_dir, skill.name)?
+                            let user_req = slash_args_after(line, cmd)
+                            let injected = "Use and follow the /${skill.name} skill instructions below:\n\n$skill_body"
+                            if !user_req.is_empty() {
+                                injected.push("\n\nUser request:\n$user_req")
+                            }
+                            let display = if user_req.is_empty() { "/${skill.name}" } else { "/${skill.name} $user_req" }
+                            let _ = cli_ensure_session_started(mut cfg, display, draft_title, mut seq)?
+                            draft_title = ""
+                            let turn_caps = TermCaps { color: caps.color, unicode: caps.unicode, width: cli_term_size()?.cols }
+                            cli_print(render_user_block(display, turn_caps))?
+                            cli_print(render_waiting_line(turn_step, turn_step, 0, turn_caps))?
+                            turn_step = turn_step + 1
+                            try {
+                                cli_turn(injected, cfg)?
+                                let _ = cli_sync_session_after_turn(cfg)?
+                                cli_print("\n")?
+                            } catch {
+                                BotError { message } => {
+                                    cli_print("\r\x1b[2K")?
+                                    fail BotError { message }
+                                },
+                                _ => ?,
+                            }
+                        },
+                        .None => cli_print("Unknown command $cmd. Try /help.\n")?,
+                    }
+                },
                 .Prompt(text) => {
                     if !text.is_empty() {
                         let _ = cli_ensure_session_started(mut cfg, text, draft_title, mut seq)?

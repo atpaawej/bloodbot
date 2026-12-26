@@ -14,7 +14,13 @@ fn skill_value(value: str) -> str {
 pub fn parse_skill_md(path: str, content: str) -> SkillInfo {
     let parts = path.split("/")
     let filename = parts[parts.len() - 1].clone()
-    let name = if filename.ends_with(".md") { filename[0..filename.len() - 3].clone() } else { filename.clone() }
+    let name = if filename == "SKILL.md" && parts.len() >= 2 && !parts[parts.len() - 2].is_empty() {
+        parts[parts.len() - 2].clone()
+    } else if filename.ends_with(".md") {
+        filename[0..filename.len() - 3].clone()
+    } else {
+        filename.clone()
+    }
     let description = ""
     let lines = content.lines()
     let body_start: u64 = 0
@@ -57,17 +63,36 @@ pub fn format_skills_index(skills: std.Vec<SkillInfo>) -> str {
     out
 }
 
-fn skill_path(state_dir: str, name: str) -> str fails { BotError } {
+fn validate_skill_name(name: str) fails { BotError } {
     if name.is_empty() || name == "." || name == ".." || name.contains("/") ||
         name.contains("\\") || name.contains("\u{0}") {
         fail bot_err("Invalid skill name: expected a directory name")
     }
+}
+
+fn skill_path(state_dir: str, name: str) -> str fails { BotError } {
+    validate_skill_name(name)?
     resolve_path(resolve_path(resolve_path(state_dir, "skills"), name), "SKILL.md")
 }
 
-pub fn list_skills(state_dir: str) -> std.Vec<SkillInfo> needs { std.sys.Fs } {
+fn skill_roots(workspace: str, state_dir: str) -> std.Vec<str> needs { std.sys.Env } {
+    let roots: std.Vec<str> = []
+    if !state_dir.is_empty() {
+        roots.push(resolve_path(state_dir, "skills"))
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if !home.is_empty() {
+            roots.push(resolve_path(resolve_path(home, ".agents"), "skills"))
+        }
+    }
+    if !workspace.is_empty() {
+        roots.push(resolve_path(resolve_path(workspace, ".agents"), "skills"))
+    }
+    roots
+}
+
+fn list_skills_in_root(root: str) -> std.Vec<SkillInfo> needs { std.sys.Fs } {
     let skills: std.Vec<SkillInfo> = []
-    let root = resolve_path(state_dir, "skills")
     try {
         if !std.sys.Fs.exists(root)? { return skills }
         let entries = std.sys.Fs.list(root)?
@@ -88,12 +113,63 @@ pub fn list_skills(state_dir: str) -> std.Vec<SkillInfo> needs { std.sys.Fs } {
     skills
 }
 
+pub fn list_skills(state_dir: str) -> std.Vec<SkillInfo> needs { std.sys.Fs } {
+    list_skills_in_root(resolve_path(state_dir, "skills"))
+}
+
+pub fn list_all_skills(workspace: str, state_dir: str) -> std.Vec<SkillInfo> needs { std.sys.Fs, std.sys.Env } {
+    let merged: std.Vec<SkillInfo> = []
+    for root in skill_roots(workspace, state_dir) {
+        for skill in list_skills_in_root(root) {
+            let replaced = false
+            let i: u64 = 0
+            while i < merged.len() {
+                if merged[i].name == skill.name {
+                    merged[i] = skill.clone()
+                    replaced = true
+                    break
+                }
+                i = i + 1
+            }
+            if !replaced { merged.push(skill.clone()) }
+        }
+    }
+    merged
+}
+
 pub fn load_skill(state_dir: str, name: str) -> str needs { std.sys.Fs } fails { BotError } {
     let path = skill_path(state_dir, name)?
     try { std.sys.Fs.read_text(path)? } catch {
         std.sys.IoError { .. } => fail bot_err("Cannot load skill $name at $path"),
         std.Malformed { .. } => fail bot_err("Skill $name is not UTF-8"),
     }
+}
+
+pub fn load_skill_any(workspace: str, state_dir: str, name: str) -> str needs { std.sys.Fs, std.sys.Env } fails { BotError } {
+    validate_skill_name(name)?
+    let roots = skill_roots(workspace, state_dir)
+    let i = roots.len()
+    while i > 0 {
+        i = i - 1
+        let path = resolve_path(resolve_path(roots[i], name), "SKILL.md")
+        let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+        if exists {
+            return try { std.sys.Fs.read_text(path)? } catch {
+                std.sys.IoError { .. } => fail bot_err("Cannot load skill $name at $path"),
+                std.Malformed { .. } => fail bot_err("Skill $name is not UTF-8"),
+            }
+        }
+    }
+    // Fall back to frontmatter name lookup if directory name differs from declared name.
+    for skill in list_all_skills(workspace, state_dir) {
+        if skill.name == name {
+            return try { std.sys.Fs.read_text(skill.path)? } catch {
+                std.sys.IoError { .. } => fail bot_err("Cannot load skill $name at ${skill.path}"),
+                std.Malformed { .. } => fail bot_err("Skill $name is not UTF-8"),
+            }
+        }
+    }
+    fail bot_err("Cannot load skill $name")
 }
 
 pub fn save_skill(state_dir: str, name: str, description: str, body: str) -> str needs { std.sys.Fs } fails { BotError } {

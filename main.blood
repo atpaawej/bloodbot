@@ -1,6 +1,6 @@
 namespace bloodbot;
 
-pub layer DirectTools: Tools needs { std.sys.Fs, std.sys.Process, Store } {
+pub layer DirectTools: Tools needs { std.sys.Fs, std.sys.Process, std.sys.Env, Store } {
     fn schema() -> str { tools_schema_json() }
     fn run(name: str, args_json: str, cfg: Config) -> str {
         execute_tool(name, args_json, cfg)

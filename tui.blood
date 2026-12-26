@@ -46,7 +46,8 @@ pub fn layout_tier(cols: u64) -> LayoutTier {
 }
 
 pub fn dropdown_max_rows(rows: u64) -> u64 {
-    std.num.min(8, std.num.max(2, rows / 3))
+    let cap: u64 = if rows >= 28 { 10 } else { 8 }
+    std.num.min(cap, std.num.max(2, rows / 3))
 }
 
 priv fn cell_width(c: u32) -> u64 {
@@ -118,8 +119,8 @@ pub fn format_tool_result(name: str, ok: bool, raw: str) -> str {
             if reply.timed_out { "timed out" } else {
                 let status = reply.status.replace("code(", "").replace(")", "")
                 let output = reply.output.trim()
-                let detail = if output.is_empty() { "no output" } else { "${count_lines(output)} lines" }
-                "exit ${status} · ${detail}"
+                let detail = if output.is_empty() { "no output" } else if count_lines(output) == 1 { "1 line" } else { "${count_lines(output)} lines" }
+                if status == "0" { detail } else { "exit ${status} · ${detail}" }
             }
         } catch { std.json.Bad { .. } => "" }
         if !result.is_empty() { return result }
@@ -412,8 +413,80 @@ pub fn render_prompt(spec: PromptSpec, caps: TermCaps) -> str {
     render_prompt_sized(spec, caps, TermSize { cols: caps.width, rows: 24 })
 }
 
+// Keep explicit newlines, and wrap by display cells without splitting UTF-8.
+priv fn prompt_rows(input: str, caps: TermCaps, words: bool) -> std.Vec<str> {
+    let budget = if caps.width > 0 { caps.width - 1 } else { 0 }
+    let room = if budget > 2 { budget - 2 } else { 0 }
+    let rows: std.Vec<str> = []
+    for line in input.split("\n") {
+        let rest = tui_inline(line)
+        if room == 0 { rows.push(""); continue }
+        while visible_width(rest) > room {
+            let part = clamp_cols(rest, room)
+            // A wide scalar cannot fit in a one-cell content area.
+            if part.is_empty() { break }
+            let cut = part.len()
+            if words {
+                let i: u64 = 0
+                let space: u64 = 0
+                while i < part.len() { if part.byte(i) == 32 { space = i }; i = i + 1 }
+                if space > 0 { cut = space }
+            }
+            rows.push(rest[0..cut].clone())
+            rest = rest[cut..rest.len()].clone()
+            if words && rest.starts_with(" ") { rest = rest[1..rest.len()].clone() }
+        }
+        rows.push(clamp_cols(rest, room))
+    }
+    rows
+}
+
+pub fn prompt_cursor_up_sized(active_lines: u64, has_title: bool, displayed: str, caps: TermCaps) -> u64 {
+    let before = (if has_title { 2 } else { 1 }) + prompt_rows(displayed, caps, false).len()
+    if active_lines > before { active_lines - before } else { 0 }
+}
+
+pub fn prompt_cursor_col(displayed: str, caps: TermCaps) -> u64 {
+    let rows = prompt_rows(displayed, caps, false)
+    let budget = if caps.width > 0 { caps.width - 1 } else { 0 }
+    1 + std.num.min(budget, 2 + visible_width(rows[rows.len() - 1]))
+}
+
+priv fn truncate_ellipsis(text: str, max_cols: u64, unicode: bool) -> str {
+    if max_cols == 0 { return "" }
+    if visible_width(text) <= max_cols { return text.clone() }
+    let ellipsis = if unicode { "…" } else { "..." }
+    let ell_w = visible_width(ellipsis)
+    if max_cols <= ell_w { return clamp_cols(ellipsis, max_cols) }
+    let clipped = clamp_cols(text, max_cols - ell_w).trim()
+    "${clipped}${ellipsis}"
+}
+
+priv fn wrap_desc_two_lines(text: str, max_cols: u64, unicode: bool) -> std.Vec<str> {
+    let clean = tui_inline(text).trim()
+    if clean.is_empty() || max_cols == 0 { return [""] }
+    if visible_width(clean) <= max_cols { return [clean] }
+    let part = clamp_cols(clean, max_cols)
+    if part.is_empty() { return [""] }
+    let cut = part.len()
+    if cut < clean.len() && clean.byte(cut) != 32 {
+        let i: u64 = 0
+        let space: u64 = 0
+        while i < part.len() {
+            if part.byte(i) == 32 { space = i }
+            i = i + 1
+        }
+        if space > 0 { cut = space }
+    }
+    let line1 = clean[0..cut].trim()
+    let rest = clean[cut..clean.len()].trim()
+    if rest.is_empty() { return [line1] }
+    [line1, truncate_ellipsis(rest, max_cols, unicode)]
+}
+
 pub fn render_prompt_sized(spec: PromptSpec, caps: TermCaps, size: TermSize) -> str {
     let caps = TermCaps { color: caps.color, unicode: caps.unicode, width: size.cols }
+    let budget = if size.cols > 0 { size.cols - 1 } else { 0 }
     let max_rows = dropdown_max_rows(size.rows)
     let input = prompt_displayed(spec.input, spec.mask, caps)
     let rule = ""
@@ -424,33 +497,75 @@ pub fn render_prompt_sized(spec: PromptSpec, caps: TermCaps, size: TermSize) -> 
     }
     let prompt = if caps.unicode { "❯" } else { ">" }
     let styled_prompt = tui_style(blood_theme().primary, prompt, caps)
-    let raw_line = tui_row("${prompt} ${input}", caps)
-    let line = if raw_line.starts_with(prompt) {
-        "${styled_prompt}${raw_line[prompt.len()..raw_line.len()]}"
-    } else { raw_line }
+    let line = ""
+    let first = true
+    for row in prompt_rows(input, caps, false) {
+        if !first { line.push("\n") }
+        let raw = tui_row(if first { "${prompt} ${row}" } else { "  ${row}" }, caps)
+        line.push(if first && raw.starts_with(prompt) { "${styled_prompt}${raw[prompt.len()..raw.len()]}" } else { raw })
+        first = false
+    }
     let heading = if spec.title.is_empty() { "" } else { "${tui_muted(tui_row(spec.title, caps), caps)}\n" }
     let out = "${heading}${tui_muted(rule.clone(), caps)}\n${line}\n${tui_muted(rule, caps)}"
     if !spec.items.is_empty() {
-        let width: u64 = 0
-        for item in spec.items { if visible_width(item.label) > width { width = visible_width(item.label) } }
+        let max_label: u64 = 0
+        for item in spec.items { if visible_width(item.label) > max_label { max_label = visible_width(item.label) } }
+        let narrow = layout_tier(size.cols) == .Narrow
+        let label_col = if narrow { 0 } else {
+            std.num.min(std.num.max(max_label + 4, size.cols * 36 / 100), size.cols / 2)
+        }
+        let desc_budget = if !narrow && budget > 2 + label_col { budget - (2 + label_col) } else { 0 }
+        let indent = ""
+        let p: u64 = 0
+        while p < 2 + label_col { indent.push(" "); p = p + 1 }
         let start = if spec.selected >= max_rows { spec.selected - max_rows + 1 } else { 0 }
         let i = start
         while i < spec.items.len() && i < start + max_rows {
             let item = spec.items[i]
-            let label = tui_inline(item.label)
-            while visible_width(label) < width + 2 { label.push(" ") }
-            let mark = if i == spec.selected { "›" } else { " " }
-            let row = if layout_tier(size.cols) == .Narrow {
-                tui_row("${mark} ${item.label}", caps)
-            } else { tui_row("${mark} ${label}${item.detail}", caps) }
+            let is_sel = i == spec.selected
+            let raw_label = tui_inline(item.label)
             out.push("\n")
-            if i == spec.selected && caps.color {
-                out.push("${blood_theme().select_bg}\x1b[1;38;2;255;66;88m${row}\x1b[0m")
+            if narrow {
+                let row_text = tui_row(raw_label, if caps.width > 2 { TermCaps { color: caps.color, unicode: caps.unicode, width: caps.width - 2 } } else { TermCaps { color: caps.color, unicode: caps.unicode, width: 0 } })
+                if is_sel {
+                    if caps.color {
+                        out.push("\x1b[1;38;2;255;66;88m›\x1b[0m ${tui_style(blood_theme().rose, row_text, caps)}")
+                    } else {
+                        out.push("› ${row_text}")
+                    }
+                } else {
+                    out.push("  ${tui_muted(row_text, caps)}")
+                }
+            } else {
+                let label_room = if label_col > 2 { label_col - 2 } else { 0 }
+                let shown_label = if visible_width(raw_label) > label_room {
+                    truncate_ellipsis(raw_label, label_room, caps.unicode)
+                } else { raw_label }
+                let gap = ""
+                let w = visible_width(shown_label)
+                while w < label_col { gap.push(" "); w = w + 1 }
+                if is_sel {
+                    let desc_lines = wrap_desc_two_lines(item.detail, desc_budget, caps.unicode)
+                    let d0 = desc_lines[0]
+                    if caps.color {
+                        out.push("\x1b[1;38;2;255;66;88m›\x1b[0m ${tui_style(blood_theme().rose, shown_label, caps)}${gap}${tui_style(blood_theme().rose, d0, caps)}")
+                        if desc_lines.len() > 1 && !desc_lines[1].is_empty() {
+                            out.push("\n${indent}${tui_style(blood_theme().rose, desc_lines[1], caps)}")
+                        }
+                    } else {
+                        out.push("› ${shown_label}${gap}${d0}")
+                        if desc_lines.len() > 1 && !desc_lines[1].is_empty() {
+                            out.push("\n${indent}${desc_lines[1]}")
+                        }
+                    }
+                } else {
+                    let d0 = truncate_ellipsis(tui_inline(item.detail).trim(), desc_budget, caps.unicode)
+                    out.push("  ${shown_label}${gap}${tui_muted(d0, caps)}")
+                }
             }
-            else { out.push(tui_muted(row, caps)) }
             i = i + 1
         }
-        if spec.items.len() > i { out.push("\n"); out.push(tui_row("↓ ${spec.items.len() - i} more", caps)) }
+        if spec.items.len() > i { out.push("\n"); out.push(tui_muted(tui_row("↓ ${spec.items.len() - i} more", caps), caps)) }
     }
     if spec.items.is_empty() && !spec.empty_hint.is_empty() { out.push("\n${tui_muted(tui_row(spec.empty_hint, caps), caps)}") }
     out
@@ -462,14 +577,11 @@ pub fn composer_cursor_up(active_lines: u64) -> u64 {
 
 // Moves cursor from the end of the last active row onto the `❯ <input>` line.
 pub fn render_composer_cursor(active_lines: u64, input: str, caps: TermCaps) -> str {
-    let up = composer_cursor_up(active_lines)
+    let up = prompt_cursor_up_sized(active_lines, false, input, caps)
     if up == 0 { return "" }
-    let budget = if caps.width > 0 { caps.width - 1 } else { 0 }
-    let prompt = if caps.unicode { "❯ " } else { "> " }
-    let shown = clamp_cols(tui_inline("${prompt}${input}"), budget)
-    let col = 1 + visible_width(shown)
-    if col > caps.width && caps.width > 0 { col = caps.width }
+    let col = prompt_cursor_col(input, caps)
     "\r\x1b[${up}A\x1b[${col}G"
+
 }
 
 pub fn prompt_cursor_up(active_lines: u64, has_title: bool) -> u64 {
@@ -478,17 +590,28 @@ pub fn prompt_cursor_up(active_lines: u64, has_title: bool) -> u64 {
 }
 
 pub fn render_prompt_cursor(active_lines: u64, has_title: bool, displayed: str, caps: TermCaps) -> str {
-    let adjusted = if has_title && active_lines > 0 { active_lines - 1 } else { active_lines }
-    render_composer_cursor(adjusted, displayed, caps)
+    let up = prompt_cursor_up_sized(active_lines, has_title, displayed, caps)
+    let col = prompt_cursor_col(displayed, caps)
+    if up == 0 { "" } else { "\r\x1b[${up}A\x1b[${col}G" }
 }
 
 pub fn render_user_block(text: str, caps: TermCaps) -> str {
     let prompt = if caps.unicode { "❯" } else { ">" }
-    if !caps.color { return "\n${prompt} ${text}\n\n" }
+    if !caps.color {
+        let plain = "\n"
+        let first = true
+        for row in prompt_rows(text, caps, true) {
+            plain.push(if first { tui_row("${prompt} ${row}", caps) } else { row.clone() })
+            plain.push("\n")
+            first = false
+        }
+        plain.push("\n")
+        return plain
+    }
     let budget = if caps.width > 0 { caps.width - 1 } else { 0 }
     let out = "\n"
     let first = true
-    for line in text.split("\n") {
+    for line in prompt_rows(text, caps, true) {
         let prefix = if first { "${prompt} " } else { "  " }
         let row = clamp_cols(tui_inline("${prefix}${line}"), budget)
         out.push("\x1b[48;2;42;42;42m")

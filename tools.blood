@@ -106,7 +106,7 @@ fn search_files(path: str, query: str, mut hits: std.Vec<SearchHit>) needs { std
     }
 }
 
-pub fn execute_tool_result(name: str, args_json: str, cfg: Config) -> ToolOutput needs { std.sys.Fs, std.sys.Process, Store } {
+pub fn execute_tool_result(name: str, args_json: str, cfg: Config) -> ToolOutput needs { std.sys.Fs, std.sys.Process, std.sys.Env, Store } {
     let ok = true
     let result = try {
         match name {
@@ -159,11 +159,11 @@ pub fn execute_tool_result(name: str, args_json: str, cfg: Config) -> ToolOutput
             },
             "skill_list" => {
                 std.json.decode<EmptyToolArgs>(args_json)?
-                format_skills_index(list_skills(cfg.state_dir))
+                format_skills_index(list_all_skills(cfg.workspace, cfg.state_dir))
             },
             "skill_load" => {
                 let args = std.json.decode<SkillNameArgs>(args_json)?
-                load_skill(cfg.state_dir, args.name)?
+                load_skill_any(cfg.workspace, cfg.state_dir, args.name)?
             },
             "skill_save" => {
                 let args = std.json.decode<SkillSaveArgs>(args_json)?
@@ -184,6 +184,6 @@ pub fn execute_tool_result(name: str, args_json: str, cfg: Config) -> ToolOutput
     ToolOutput { ok: ok, summary: format_tool_summary(name, args_json), content: truncate_output(result, cfg.max_output_bytes) }
 }
 
-pub fn execute_tool(name: str, args_json: str, cfg: Config) -> str needs { std.sys.Fs, std.sys.Process, Store } {
+pub fn execute_tool(name: str, args_json: str, cfg: Config) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, Store } {
     execute_tool_result(name, args_json, cfg).content
 }

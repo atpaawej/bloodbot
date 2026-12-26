@@ -116,3 +116,29 @@ pub fn command_picker_items(prefix: str) -> std.Vec<PickerItem> {
     for cmd in complete_slash_commands(prefix) { items.push(PickerItem { value: cmd.name.clone(), label: cmd.name.clone(), detail: cmd.summary.clone() }) }
     items
 }
+
+pub fn skill_picker_items(skills: std.Vec<SkillInfo>, prefix: str) -> std.Vec<PickerItem> {
+    let items: std.Vec<PickerItem> = []
+    for skill in skills {
+        let cmd = "/${skill.name}"
+        let matches = if prefix.is_empty() || prefix == "/" {
+            true
+        } else if prefix.starts_with("/") {
+            cmd.starts_with(prefix)
+        } else {
+            skill.name.starts_with(prefix)
+        }
+        if matches {
+            let desc = skill.description.replace("\n", " ").replace("\r", " ")
+            let detail = if desc.is_empty() {
+                skill.path.clone()
+            } else if skill.path.is_empty() {
+                desc
+            } else {
+                "$desc (${skill.path})"
+            }
+            items.push(PickerItem { value: cmd.clone(), label: cmd, detail: detail })
+        }
+    }
+    items
+}

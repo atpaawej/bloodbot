@@ -460,3 +460,79 @@ JSONL integrity | True
 ```
 
 Only owned processes were stopped. No commit or push.
+
+### E2E harness update for Ctrl+J newline, Enter (CR) submit, multiline paste, and singular bash summary — 2026-12-26
+
+Updated `tools/ci/bloodbot_e2e.py`:
+- Changed PTY composer submissions from `\n` (LF) to `\r` (CR) across `sessions`, `visual_streaming`, `codex_oauth`, `slash_menu`, `login_wizard`, and `pty` (including embedded `/models\r`). Picker/password `\n` left as appropriate.
+- In `visual_streaming`: updated bash summary assertion to require `1 line`, forbid `1 lines`, forbid `exit 0` on success, and forbid `ok bash:`.
+- In `tui_reliability`: updated bracketed paste (`\x1b[200~hello\r\nworld\x1b[201~`) to expect two rows (`❯ hello` / `  world`) and submit `'hello\nworld'`.
+- In `tui_reliability`: added a `Ctrl+J` check sending `b'line1\x0aline2\r'` and asserting the submitted user message equals `'line1\nline2'`.
+
+`bash tools/ci/verify.sh` exited **1** (blocked by concurrent `.blood` edit in `app.blood`):
+- `blood check`: **failed** — `[check] rejected unsupported_type: .None has no expected type here to name its enum: write the full name, as Enum.None (bloodbot.cli_repl) at app.blood:416:30 (expr 1025)`
+- Harness self-tests (`python3 tools/ci/bloodbot_e2e.py --self-test`): **2/2 passed** (`terminal screen`, `HTTP stand-in`)
+- Native tests (`blood test`): **138/138 passed** (`ok listed=0 picked=138 executed=9 passed=138 failed=0 skipped=0 refused=0 cached=129`)
+- Binary build (`blood build bloodbot.main -o build/bloodbot`): **blocked** by the same `app.blood:416:30` refusal
+- Real CLI/PTY E2E (`python3 tools/ci/bloodbot_e2e.py --binary build/bloodbot`): **unverified / not run** because `build/bloodbot` could not be rebuilt.
+
+No `.blood` files edited. No commit or push.
+
+### Combined build full E2E & 100-turn stress verification — 2026-12-26
+
+Target: `build/bloodbot` (Linux x86_64, Clang 21.1.8 + Blood 0.0.19), CLI and inline scrollback TUI inside temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR` with local HTTP/OAuth stand-ins only.
+
+Root causes fixed in owned harness files (no `.blood` files edited):
+- **`tools/ci/bloodbot_e2e.py`**:
+  - Earlier initial run exited 1 (`8/12`: `pty`, `sessions`, `login_wizard`, `codex_oauth` failed) because those scenarios wrote `\r` before `cli_prompt` entered raw mode (`\x1b[?2004h` / `stty -icrnl`), causing the cooked PTY to translate `\r` → `\n` (which the multiline composer now inserts as a literal newline). In `codex_oauth`, `subprocess.Popen` also omitted `preexec_fn=terminal_session` (`setsid`/`TIOCSCTTY`), so `stty -icrnl </dev/tty` never ran on the PTY slave.
+  - Added `expect('\x1b[?2004h')` barriers (with `raw.clear()` before waiting after `/clear`, `/models\r`, and `Connected: openai-codex /`) in `pty`, `sessions`, `login_wizard`, and `codex_oauth`, and passed `preexec_fn=terminal_session` in `codex_oauth`.
+  - In `sessions`: `/quit\r` waits only for `Goodbye.` rather than another `\x1b[?2004h` prompt after exit.
+  - In `slash_menu`: created `<workspace>/.agents/skills/demo-skill/SKILL.md` before launch and verified `/demo-skill` and `Demo skill for E2E` appear inside the live `/` menu when typing `/demo`, and verified no old `select_bg` (`\x1b[48;2;46;21;26m`) appears.
+  - In `visual_streaming` (color enabled, no `--no-color`): opened `/` before quitting, waited for `/help`, and verified no old `select_bg` (`\x1b[48;2;46;21;26m`) appears on the colored slash palette.
+- **`tools/ci/stress_100_e2e.py`**:
+  - Updated composer submissions (`stress turn {turn}`, `/status`, `/quit`) from `\n` to `\r`, and added `\x1b[?2004h` barriers before `❯` prior to each prompt.
+
+Exact `bash tools/ci/verify.sh` output (**exit 0**, 26s):
+
+```text
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=146 executed=11 passed=146 failed=0 skipped=0 refused=0 cached=135
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+12/12 scenarios passed
+```
+
+Exact `python3 tools/ci/stress_100_e2e.py --binary build/bloodbot --turns 100` output (**exit 0**, 30s):
+
+```text
+Owned PID: 222698
+JSONL records: 240 / 240; exact ordering and unique final markers: PASS
+Metric | Result
+Completed turns | 100/100
+Latency ms min / median / p95 / max | 177.940 / 220.313 / 597.831 / 1455.820
+RSS turn 1 | 3976 kB; delta +0 kB
+RSS turn 25 | 4160 kB; delta +184 kB
+RSS turn 50 | 4224 kB; delta +248 kB
+RSS turn 75 | 4300 kB; delta +324 kB
+RSS turn 100 | 4304 kB; delta +328 kB
+No alternate screen | True
+Terminal restored | True
+Exit code | 0
+JSONL integrity | True
+```
+
+Verified behaviors: multiline composer (`Ctrl+J` + bracketed CRLF paste + CR submit), live streaming diagnostics/verbs/reasoning/Unicode tables/singular `1 line` bash summary, Agent Skills multi-root discovery (`.agents/skills/demo-skill/SKILL.md` appearing live as `/demo-skill`), and two-column slash palette without the old `select_bg` (`\x1b[48;2;46;21;26m`). Only owned processes were stopped. No `.blood` files edited. No commit or push.

@@ -257,7 +257,10 @@ test "tui responsive sizes and visual cells" {
     assert dropdown_max_rows(6) == 2
     assert dropdown_max_rows(12) == 4
     assert dropdown_max_rows(24) == 8
-    assert dropdown_max_rows(60) == 8
+    assert dropdown_max_rows(27) == 8
+    assert dropdown_max_rows(28) == 9
+    assert dropdown_max_rows(30) == 10
+    assert dropdown_max_rows(60) == 10
     assert visible_width("abc") == 3
     assert visible_width("\x1b[31m世界😀é\x1b[0m") == 7
     assert visual_rows("abc", 40) == 1
@@ -265,7 +268,7 @@ test "tui responsive sizes and visual cells" {
     assert visual_rows("abc\nx\n", 2) == 4
     for cols in [40u64, 80, 140] {
         let items: std.Vec<PickerItem> = []
-        for _ in [0u64, 1, 2, 3, 4, 5, 6, 7, 8, 9] {
+        for _ in [0u64, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] {
             items.push(PickerItem { value: "x", label: "世界", detail: "DETAIL" })
         }
         let rows = if cols == 40 { 12 } else if cols == 80 { 24 } else { 40 }
@@ -353,7 +356,11 @@ test "tui status colors and wide composer rules" {
     assert render_event_commit(Event.ToolDone("read", true, "x"), caps).contains(blood_theme().ok)
     assert render_event_commit(Event.ToolDone("read", false, "x"), caps).contains(blood_theme().primary)
     let menu = SlashMenuState { open: true, selected: 0, dismissed: false, items: complete_slash_commands("/") }
-    assert render_composer("/", menu, caps).contains("\x1b[48;2;46;21;26m\x1b[1;38;2;255;66;88m")
+    let rendered_menu = render_composer("/", menu, caps)
+    assert !rendered_menu.contains("\x1b[48;2;46;21;26m")
+    assert rendered_menu.contains("\x1b[1;38;2;255;66;88m›\x1b[0m ")
+    assert rendered_menu.contains("\x1b[38;2;255;147;174m/help\x1b[0m")
+    assert rendered_menu.contains("\x1b[2m↓ 13 more\x1b[0m")
     caps.width = 240
     caps.color = false
     let frame = render_composer("", SlashMenuState { open: false, selected: 0, dismissed: false, items: [] }, caps)
@@ -361,7 +368,7 @@ test "tui status colors and wide composer rules" {
 }
 
  test "tui tool result summaries" {
-    assert format_tool_result("bash", true, "{\"status\":\"code(0)\",\"output\":\"one\\ntwo\\n\",\"timed_out\":false}") == "exit 0 · 2 lines"
+    assert format_tool_result("bash", true, "{\"status\":\"code(0)\",\"output\":\"one\\ntwo\\n\",\"timed_out\":false}") == "2 lines"
     assert format_tool_result("bash", true, "{\"status\":\"code(1)\",\"output\":\"\",\"timed_out\":true}") == "timed out"
     assert format_tool_result("ls", true, "[\"a\",\"b\"]") == "2 entries"
     assert format_tool_result("ls", true, "[]") == "empty"
@@ -369,4 +376,82 @@ test "tui status colors and wide composer rules" {
     assert format_tool_result("read", false, "missing") == "missing"
     assert format_tool_result("read", true, "2 lines") == "2 lines"
     assert format_tool_result("other", true, "  hello\nworld  ") == "hello world"
+}
+
+test "tui multiline composer wraps and parks at final row" {
+    let caps = TermCaps { color: false, unicode: true, width: 8 }
+    let rendered = render_prompt_sized(PromptSpec { title: "", input: "abcdef\n世界x\n", mask: false, items: [], selected: 0, empty_hint: "" }, caps, TermSize { cols: 8, rows: 24 })
+    assert rendered == "───────\n❯ abcde\n  f\n  世界x\n  \n───────"
+    assert prompt_cursor_up_sized(count_lines(rendered), false, "abcdef\n世界x\n", caps) == 1
+    assert prompt_cursor_col("abcdef\n世界x\n", caps) == 3
+    assert prompt_cursor_col("abcdef", caps) == 4
+    for line in rendered.split("\n") { assert visible_width(line) <= 7 }
+}
+
+test "tui user band wraps words and unbreakable tokens" {
+    let caps = TermCaps { color: true, unicode: true, width: 8 }
+    let rendered = render_user_block("one two abcdef", caps)
+    assert rendered.contains("  two  ")
+    assert rendered.contains("  abcde")
+    assert rendered.contains("  f    ")
+    assert count_lines(rendered) == 7
+    for line in rendered.split("\n") { assert visible_width(line) <= 7 }
+}
+
+test "tui bash result details distinguish singular failures and timeouts" {
+    assert format_tool_result("bash", true, "{\"status\":\"code(0)\",\"output\":\"one\\n\"}") == "1 line"
+    assert format_tool_result("bash", true, "{\"status\":\"code(0)\",\"output\":\"\"}") == "no output"
+    assert format_tool_result("bash", true, "{\"status\":\"code(2)\",\"output\":\"bad\"}") == "exit 2 · 1 line"
+    assert format_tool_result("bash", true, "{\"status\":\"code(0)\",\"timed_out\":true}") == "timed out"
+}
+
+test "tui palette uses two-column layout, 2-line selected wrap, 1-line unselected ellipsis, no select_bg" {
+    let long_desc = "Use when the user wants to run a very long workflow that wraps across multiple lines inside the slash command palette description column"
+    let items: std.Vec<PickerItem> = [
+        PickerItem { value: "/agentonboard", label: "/agentonboard", detail: long_desc.clone() },
+        PickerItem { value: "/help", label: "/help", detail: long_desc.clone() },
+    ]
+    let caps = TermCaps { color: true, unicode: true, width: 80 }
+    let out = render_prompt_sized(PromptSpec { title: "", input: "/", mask: false, items: items.clone(), selected: 0, empty_hint: "" }, caps, TermSize { cols: 80, rows: 24 })
+    assert !out.contains("\x1b[48;2;46;21;26m")
+    assert out.contains("\x1b[1;38;2;255;66;88m›\x1b[0m ")
+    assert out.contains("\x1b[38;2;255;147;174m/agentonboard\x1b[0m")
+    assert out.contains("…")
+
+    // Check plain layout column alignment and cursor math.
+    let plain_caps = TermCaps { color: false, unicode: true, width: 80 }
+    let plain = render_prompt_sized(PromptSpec { title: "", input: "/", mask: false, items, selected: 0, empty_hint: "" }, plain_caps, TermSize { cols: 80, rows: 24 })
+    assert !plain.contains("\x1b[")
+    let lines = plain.split("\n")
+    // 0: rule, 1: "❯ /", 2: rule, 3: sel line 1, 4: sel line 2 (indented), 5: unsel line 1
+    assert lines.len() == 6
+    assert lines[3].starts_with("› /agentonboard")
+    assert lines[4].starts_with("                              ")
+    assert lines[4].contains("…")
+    assert lines[5].starts_with("  /help")
+    assert lines[5].contains("…")
+    assert visual_rows(plain, 80) == 6
+    assert prompt_cursor_up_sized(visual_rows(plain, 80), false, "/", plain_caps) == 4
+    // Description column starts at display cell 2 + min(max(13+4, 80*36/100=28), 40) = 30
+    // `›` is 3 UTF-8 bytes for 1 display cell, so lines[3] has byte offset 32.
+    assert lines[3].byte(32) != 32
+    assert lines[4].byte(30) != 32
+    assert lines[5].byte(30) != 32
+    for row in lines { assert visible_width(row) < 80 }
+}
+
+test "tui palette merges and deduplicates skills with builtin commands" {
+    let skills: std.Vec<SkillInfo> = [
+        SkillInfo { name: "help", description: "duplicate of builtin", path: "" },
+        SkillInfo { name: "agentonboard", description: "Onboard agent to a service", path: "" },
+    ]
+    let merged = merge_command_and_skill_items("/", skills)
+    let help_count: u64 = 0
+    let skill_found = false
+    for item in merged {
+        if item.value == "/help" { help_count = help_count + 1 }
+        if item.value == "/agentonboard" { skill_found = true }
+    }
+    assert help_count == 1
+    assert skill_found
 }

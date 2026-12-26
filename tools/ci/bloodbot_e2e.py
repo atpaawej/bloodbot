@@ -147,9 +147,22 @@ def scenario(binary, kind):
                     assert composer() == '❯ ' + expected, composer()
                 submit(expected)
                 os.write(master, b'\x1b[200~hello\r\nworld\x1b[201~'); drain(.3)
-                assert composer() == '❯ hello world', composer()
+                lines = [''.join(row).rstrip() for row in screen.lines]
+                pidx = [i for i, line in enumerate(lines) if line.startswith('❯')][-1]
+                assert lines[pidx] == '❯ hello' and lines[pidx + 1] == '  world', lines[pidx:pidx + 3]
                 assert len(requests) == 2, requests
-                submit('hello world')
+                submit('hello\nworld')
+                # Ctrl+J (LF) inserts a newline in the composer; CR submits both lines.
+                count = len(requests)
+                os.write(master, b'line1\x0aline2\r')
+                deadline = time.monotonic() + 15
+                while len(requests) == count or 'E2E_FINAL_REPLY' not in raw.decode(errors='replace'):
+                    assert time.monotonic() < deadline, raw.decode(errors='replace')
+                    drain()
+                drain(.3)
+                users = [m for m in requests[-1][1]['messages'] if m['role'] == 'user']
+                assert users[-1]['content'] == 'line1\nline2', users
+                raw.clear()
                 # Force a same-text repaint after resizing with an ignored key.
                 raw.clear()
                 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
@@ -233,6 +246,10 @@ def scenario(binary, kind):
                 srv.shutdown(); srv.server_close(); thr.join()
         else:
             if kind=='login_wizard': env.pop('BLOODBOT_API_KEY',None)
+            if kind=='slash_menu':
+                demo_dir = workspace/'.agents/skills/demo-skill'
+                demo_dir.mkdir(parents=True, exist_ok=True)
+                (demo_dir/'SKILL.md').write_text('---\nname: demo-skill\ndescription: Demo skill for E2E\n---\nDemo body\n')
             master,slave=pty.openpty()
             def terminal_session():
                 os.setsid()
@@ -252,15 +269,16 @@ def scenario(binary, kind):
                 if kind=='sessions':
                     def command(text, expected):
                         raw.clear()
-                        os.write(master, (text+'\n').encode())
+                        os.write(master, (text+'\r').encode())
                         expect(expected)
+                        expect('\x1b[?2004h')
                         expect('❯')
                     def index():
                         path = state/'sessions/index.json'
                         return json.loads(path.read_text()) if path.exists() else []
                     def entries(sid):
                         return (state/'sessions'/f'{sid}.jsonl').read_bytes()
-                    expect('new session'); expect('❯')
+                    expect('new session'); expect('\x1b[?2004h'); expect('❯')
                     assert index()==[], index()
                     command('session proof first message', 'E2E_FINAL_REPLY')
                     # /status is a synchronization barrier after the turn is saved.
@@ -309,7 +327,7 @@ def scenario(binary, kind):
                     code,out=run(binary,env,'--no-color',input='/sessions\n/quit\n')
                     assert code==0 and original in out and 'session proof first message' in out, out
                     assert 'Sessions · resume' not in out, out
-                    command('/quit', 'Goodbye.')
+                    raw.clear(); os.write(master, b'/quit\r'); expect('Goodbye.')
                     assert child.wait(timeout=5)==0
                     assert termios.tcgetattr(slave)==original_attrs
                     assert not screen.saw_alt_screen
@@ -363,7 +381,7 @@ def scenario(binary, kind):
                         screen = Screen(36, 120); raw = bytearray()
                         expect('❯')
                         raw.clear()
-                        os.write(master, b'show markdown\n')
+                        os.write(master, b'show markdown\r')
                         expect('checking layout')
                         assert '❯' in screen.text(), screen.text()
                         assert screen.text().count('─') >= 238, screen.text()
@@ -400,7 +418,7 @@ def scenario(binary, kind):
                         assert any(t != '0.0' for t in timers), timers
                         # 4. Slow synchronous tool keeps composer visible mid-execution & renders clean row!
                         raw.clear()
-                        os.write(master, b'run slow tool\n')
+                        os.write(master, b'run slow tool\r')
                         expect('sleep 0.6 && echo slow_tool_ok')
                         time.sleep(0.15)
                         while select.select([master], [], [], 0.05)[0]:
@@ -412,11 +430,16 @@ def scenario(binary, kind):
                         while select.select([master], [], [], 0.05)[0]:
                             data = os.read(master, 65536); raw.extend(data); screen.feed(data)
                         tool_rendered = screen.text()
-                        assert 'exit 0 · 1 lines' in tool_rendered, tool_rendered
+                        assert '1 line' in tool_rendered and '1 lines' not in tool_rendered, tool_rendered
+                        assert 'exit 0' not in tool_rendered, tool_rendered
                         assert 'ok bash:' not in tool_rendered, tool_rendered
-                        # 5. Composer returned cleanly & zero alt-screen!
+                        # 5. Composer returned cleanly, no old select_bg on colored slash menu, & zero alt-screen!
                         assert not screen.saw_alt_screen
-                        os.write(master, b'/quit\n'); expect('Goodbye.')
+                        raw.clear()
+                        os.write(master, b'/')
+                        expect('/help')
+                        assert b'\x1b[48;2;46;21;26m' not in raw, raw.decode(errors='replace')
+                        os.write(master, b'\x03/quit\r'); expect('Goodbye.')
                         assert child.wait(timeout=5) == 0
                         assert termios.tcgetattr(slave) == original_attrs
                         return
@@ -444,10 +467,10 @@ def scenario(binary, kind):
                                     BLOODBOT_CODEX_PORT=str(cb_port), BLOODBOT_NO_BROWSER='1')
                         master, slave = pty.openpty()
                         original_attrs = termios.tcgetattr(slave)
-                        child = subprocess.Popen([binary, '--no-color'], env=oenv, stdin=slave, stdout=slave, stderr=slave)
+                        child = subprocess.Popen([binary, '--no-color'], env=oenv, stdin=slave, stdout=slave, stderr=slave, preexec_fn=terminal_session)
                         screen = Screen(); raw = bytearray()
-                        expect('❯')
-                        os.write(master, b'/login openai-codex\n')
+                        expect('\x1b[?2004h'); expect('❯')
+                        os.write(master, b'/login openai-codex\r')
                         expect('Waiting for browser callback')
                         text = raw.decode(errors='replace')
                         assert 'YOUR_' not in text, text
@@ -475,7 +498,8 @@ def scenario(binary, kind):
                         entries = json.loads((state/'auth.json').read_text())
                         assert any(e['provider_id'] == 'openai-codex' and e['kind'] == 'oauth' and e['access_token'] == 'fake-codex-access' for e in entries), entries
                         assert token_hits and 'code=fake-code' in token_hits[0][1] and 'code_verifier=' in token_hits[0][1], token_hits
-                        os.write(master, b'/quit\n'); expect('Goodbye.')
+                        raw.clear(); expect('\x1b[?2004h'); expect('❯')
+                        os.write(master, b'/quit\r'); expect('Goodbye.')
                         assert child.wait(timeout=5) == 0
                         assert termios.tcgetattr(slave) == original_attrs
                         assert not screen.saw_alt_screen
@@ -504,6 +528,12 @@ def scenario(binary, kind):
                     os.write(master,b'/')
                     visible('/help'); visible('/login'); visible('/model')
                     assert_cursor_on('❯ /')
+                    os.write(master,b'demo')
+                    visible('/demo-skill')
+                    visible('Demo skill for E2E')
+                    assert b'\x1b[48;2;46;21;26m' not in raw, raw.decode(errors='replace')
+                    os.write(master,b'\x03/')
+                    visible('/help')
                     os.write(master,b'mo')
                     visible('❯ /mo', '/login')
                     assert_cursor_on('❯ /mo')
@@ -517,13 +547,14 @@ def scenario(binary, kind):
                     visible('/help')
                     os.write(master,b'\x1b')
                     visible('❯ /', '/help')
-                    os.write(master,b'\x03/quit\n')
+                    os.write(master,b'\x03/quit\r')
                     expect('Goodbye.')
                     assert child.wait(timeout=5)==0
                     assert termios.tcgetattr(slave)==original_attrs
                     assert not screen.saw_alt_screen
                     return
                 if kind=='login_wizard':
+                    expect('\x1b[?2004h'); expect('❯')
                     for command, expected in [('/login','openrouter'),('custom','Base URL'),(url,'API key'),('wiz-secret-999','server-dynamic-model-1'),('','Connected:'),('hello wizard','E2E_FINAL_REPLY')]:
                         raw.clear()
                         if command=='wiz-secret-999':
@@ -533,29 +564,33 @@ def scenario(binary, kind):
                             rows=[i for i,r in enumerate(screen.lines) if ''.join(r).startswith('❯ ')]
                             assert rows and screen.row==rows[-1] and screen.col==2+len(command), screen.text()
                             os.write(master,b'\n')
-                        else: os.write(master,(command+'\n').encode())
+                        else: os.write(master,(command+'\r').encode())
                         expect(expected)
                         assert 'wiz-secret-999' not in raw.decode(errors='replace')
                         assert '1. OpenRouter' not in raw.decode(errors='replace')
                         if command=='wiz-secret-999':
                             expect('(live)'); assert 'wiz-secret-999' not in raw.decode(errors='replace')
+                        expect('\x1b[?2004h')
                     assert '1. OpenRouter' not in raw.decode(errors='replace')
                     assert stat.S_IMODE((state/'auth.json').stat().st_mode)==0o600
                     assert 'wiz-secret-999' in (state/'auth.json').read_text()
                     assert any(path=='/v1/models' and body['authorization']=='Bearer wiz-secret-999' for path,body in requests)
                     assert any(path=='/v1/chat/completions' and body['authorization']=='Bearer wiz-secret-999' and body['model']=='server-dynamic-model-1' for path,body in requests)
-                    os.write(master,b'/quit\n'); expect('Goodbye.'); assert child.wait(timeout=5)==0
+                    os.write(master,b'/quit\r'); expect('Goodbye.'); assert child.wait(timeout=5)==0
                     assert termios.tcgetattr(slave)==original_attrs
                     assert not screen.saw_alt_screen
                     return
                 # Prompt against the isolated endpoint before switching to curated Ollama.
-                for command, expected in [('hello','E2E_FINAL_REPLY'),('/help','show commands'),('/providers','OpenRouter'),('/provider ollama','Provider: ollama'),('/models\n','Model:'),('/model local-proof','Model: local-proof'),('/status','Auth:'),('/new','new session')]:
-                    raw.clear(); os.write(master,(command+'\n').encode()); expect(expected)
+                expect('\x1b[?2004h'); expect('❯')
+                for command, expected in [('hello','E2E_FINAL_REPLY'),('/help','show commands'),('/providers','OpenRouter'),('/provider ollama','Provider: ollama'),('/models\r','Model:'),('/model local-proof','Model: local-proof'),('/status','Auth:'),('/new','new session')]:
+                    raw.clear(); os.write(master,(command+'\r').encode()); expect(expected)
                     if command == 'hello':
                         assert '❯ hello' in screen.text() or '> hello' in screen.text(), screen.text()
                     if command.startswith('/login'): expect('https://auth.openai.com/')
-                raw.clear(); os.write(master,b'/clear\n'); expect('bloodbot')
-                os.write(master,b'/quit\n'); expect('Goodbye.'); assert child.wait(timeout=5)==0
+                    raw.clear(); expect('\x1b[?2004h'); expect('❯')
+                raw.clear(); os.write(master,b'/clear\r'); expect('bloodbot')
+                raw.clear(); expect('\x1b[?2004h'); expect('❯')
+                os.write(master,b'/quit\r'); expect('Goodbye.'); assert child.wait(timeout=5)==0
                 assert not screen.saw_alt_screen
             finally: stop(child); os.close(master); os.close(slave)
 

@@ -95,3 +95,146 @@ test "tools registry supplies schema and lookup" {
     }
     assert find_tool_spec("missing") == .None
 }
+
+layer TestHomeEnv(home: str): std.sys.Env {
+    fn var(name: str) -> Option<str> {
+        if name == "HOME" {
+            if home.is_empty() { .None } else { .Some(home.clone()) }
+        } else { .None }
+    }
+    fn var_bytes(name: str) -> Option<std.bytes.Bytes> {
+        if name == "HOME" && !home.is_empty() {
+            let b = std.bytes.Bytes.new()
+            b.push_str(home)
+            .Some(b)
+        } else { .None }
+    }
+    fn vars_bytes() -> std.Vec<std.sys.EnvEntryBytes> { [] }
+    fn arg(_i: u64) -> Option<str> { .None }
+    fn arg_bytes(_i: u64) -> Option<std.bytes.Bytes> { .None }
+    fn hostname() -> str fails { std.sys.IoError } { "test-host" }
+}
+
+test "skills parse_skill_md falls back to directory name for SKILL.md" {
+    let skill = parse_skill_md("/ws/.agents/skills/my-skill/SKILL.md", "# Do stuff\nMore text")
+    assert skill.name == "my-skill"
+    assert skill.description == "# Do stuff"
+    let named = parse_skill_md("/ws/.agents/skills/dir-name/SKILL.md", "---\nname: custom-name\ndescription: Custom desc\n---\nBody")
+    assert named.name == "custom-name"
+    assert named.description == "Custom desc"
+    let root_skill = parse_skill_md("/SKILL.md", "Just body")
+    assert root_skill.name == "SKILL"
+}
+
+test "skills list_all_skills handles missing dirs gracefully" {
+    provide { std.sys.MemFs, TestHomeEnv("/home/nobody") } {
+        let skills = list_all_skills("/missing-ws", "/missing-state")
+        assert skills.is_empty()
+    }
+    provide { std.sys.MemFs, TestHomeEnv("") } {
+        let skills = list_all_skills("", "")
+        assert skills.is_empty()
+    }
+}
+
+test "skills multi-root discovery and precedence project > global agents > state_dir" {
+    provide { std.sys.MemFs, TestHomeEnv("/home/dev") } {
+        // state_dir skills (lowest priority)
+        std.sys.Fs.make_dir_all("/state/skills/alpha")?
+        std.sys.write_text("/state/skills/alpha/SKILL.md", "---\nname: alpha\ndescription: state alpha\n---\nSTATE_ALPHA")?
+        std.sys.Fs.make_dir_all("/state/skills/shared")?
+        std.sys.write_text("/state/skills/shared/SKILL.md", "---\nname: shared\ndescription: from state\n---\nSTATE_SHARED")?
+
+        // $HOME/.agents/skills (middle priority)
+        std.sys.Fs.make_dir_all("/home/dev/.agents/skills/beta")?
+        std.sys.write_text("/home/dev/.agents/skills/beta/SKILL.md", "---\nname: beta\ndescription: global beta\n---\nGLOBAL_BETA")?
+        std.sys.Fs.make_dir_all("/home/dev/.agents/skills/shared")?
+        std.sys.write_text("/home/dev/.agents/skills/shared/SKILL.md", "---\nname: shared\ndescription: from global\n---\nGLOBAL_SHARED")?
+        std.sys.Fs.make_dir_all("/home/dev/.agents/skills/mid")?
+        std.sys.write_text("/home/dev/.agents/skills/mid/SKILL.md", "---\nname: mid\ndescription: global mid\n---\nGLOBAL_MID")?
+
+        // <workspace>/.agents/skills (highest priority)
+        std.sys.Fs.make_dir_all("/work/.agents/skills/gamma")?
+        std.sys.write_text("/work/.agents/skills/gamma/SKILL.md", "Project gamma without frontmatter")?
+        std.sys.Fs.make_dir_all("/work/.agents/skills/shared")?
+        std.sys.write_text("/work/.agents/skills/shared/SKILL.md", "---\nname: shared\ndescription: from project\n---\nPROJECT_SHARED")?
+        std.sys.Fs.make_dir_all("/work/.agents/skills/mid")?
+        std.sys.write_text("/work/.agents/skills/mid/SKILL.md", "---\nname: mid\ndescription: project mid\n---\nPROJECT_MID")?
+
+        let all = list_all_skills("/work", "/state")
+        assert all.len() == 5
+
+        let saw_alpha = false
+        let saw_beta = false
+        let saw_gamma = false
+        let saw_shared = false
+        let saw_mid = false
+        for s in all {
+            if s.name == "alpha" {
+                saw_alpha = true
+                assert s.description == "state alpha"
+                assert s.path == "/state/skills/alpha/SKILL.md"
+            } else if s.name == "beta" {
+                saw_beta = true
+                assert s.description == "global beta"
+                assert s.path == "/home/dev/.agents/skills/beta/SKILL.md"
+            } else if s.name == "gamma" {
+                saw_gamma = true
+                assert s.description == "Project gamma without frontmatter"
+                assert s.path == "/work/.agents/skills/gamma/SKILL.md"
+            } else if s.name == "shared" {
+                saw_shared = true
+                assert s.description == "from project"
+                assert s.path == "/work/.agents/skills/shared/SKILL.md"
+            } else if s.name == "mid" {
+                saw_mid = true
+                assert s.description == "project mid"
+                assert s.path == "/work/.agents/skills/mid/SKILL.md"
+            }
+        }
+        assert saw_alpha && saw_beta && saw_gamma && saw_shared && saw_mid
+
+        // load_skill_any follows project > global .agents/skills > state_dir
+        assert load_skill_any("/work", "/state", "shared")?.contains("PROJECT_SHARED")
+        assert load_skill_any("/work", "/state", "mid")?.contains("PROJECT_MID")
+        assert load_skill_any("/work", "/state", "beta")?.contains("GLOBAL_BETA")
+        assert load_skill_any("/work", "/state", "alpha")?.contains("STATE_ALPHA")
+        assert load_skill_any("/work", "/state", "gamma")?.contains("Project gamma without frontmatter")
+
+        // Backward compatible list_skills / load_skill only inspect state_dir
+        assert list_skills("/state").len() == 2
+        assert load_skill("/state", "shared")?.contains("STATE_SHARED")
+
+        // Missing skill and traversal names fail cleanly
+        let missing = try { load_skill_any("/work", "/state", "does-not-exist")?; false } catch { BotError { .. } => true }
+        let bad = try { load_skill_any("/work", "/state", "../escape")?; false } catch { BotError { .. } => true }
+        assert missing
+        assert bad
+    }
+}
+
+test "skills global .agents/skills overrides state_dir when project absent" {
+    provide { std.sys.MemFs, TestHomeEnv("/home/dev") } {
+        std.sys.Fs.make_dir_all("/state/skills/verify")?
+        std.sys.write_text("/state/skills/verify/SKILL.md", "---\nname: verify\ndescription: state\n---\nSTATE_BODY")?
+        std.sys.Fs.make_dir_all("/home/dev/.agents/skills/verify")?
+        std.sys.write_text("/home/dev/.agents/skills/verify/SKILL.md", "---\nname: verify\ndescription: global\n---\nGLOBAL_BODY")?
+
+        let all = list_all_skills("/work", "/state")
+        assert all.len() == 1
+        assert all[0].description == "global"
+        assert load_skill_any("/work", "/state", "verify")?.contains("GLOBAL_BODY")
+    }
+}
+
+test "skills load_skill_any skips HOME when unset" {
+    provide { std.sys.MemFs, TestHomeEnv("") } {
+        std.sys.Fs.make_dir_all("/state/skills/only-state")?
+        std.sys.write_text("/state/skills/only-state/SKILL.md", "---\nname: only-state\ndescription: ok\n---\nOK_BODY")?
+
+        let all = list_all_skills("/work", "/state")
+        assert all.len() == 1
+        assert all[0].name == "only-state"
+        assert load_skill_any("/work", "/state", "only-state")?.contains("OK_BODY")
+    }
+}

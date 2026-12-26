@@ -13,7 +13,7 @@ test "keys ASCII and controls" {
     assert push_key_byte(mut p, 3) == .Some(.CtrlC)
     assert push_key_byte(mut p, 4) == .Some(.CtrlD)
     assert push_key_byte(mut p, 9) == .Some(.Tab)
-    assert push_key_byte(mut p, 10) == .Some(.Enter)
+    assert push_key_byte(mut p, 10) == .Some(.Newline)
     assert push_key_byte(mut p, 13) == .Some(.Enter)
     assert push_key_byte(mut p, 14) == .Some(.CtrlN)
     assert push_key_byte(mut p, 16) == .Some(.CtrlP)
