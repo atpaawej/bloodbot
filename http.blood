@@ -676,3 +676,42 @@ pub fn http_post_json_live(url: str, headers: std.Vec<str>, body: str, timeout_m
     if result.cancelled { fail bot_err("Cancelled") }
     result.response
 }
+
+pub struct HttpFullResponse { status: u64, body: str, headers: str }
+pub fn http_post_json_headers_full(url: str, extra_headers: std.Vec<str>, body: str, timeout_ms: u64) -> HttpFullResponse
+    needs { std.sys.Process, std.sys.Fs } fails { BotError } {
+    let content_type = "application/json"
+    let header_text = ""
+    for header in extra_headers {
+        if header.contains("\r") || header.contains("\n") { fail bot_err("Invalid HTTP header") }
+        header_text.push("$header\n")
+    }
+    try {
+        let dir = auth_temp_dir("/tmp")?
+        defer cleanup_auth_temp(dir)
+        let headers = std.path.join(dir, "headers")
+        let request = std.path.join(dir, "request")
+        let response = std.path.join(dir, "response")
+        write_auth_private(headers, header_text)?
+        write_auth_private(request, body)?
+        write_auth_private(response, "")?
+        let dump = std.path.join(dir, "response-headers")
+        write_auth_private(dump, "")?
+        let cmd = std.sys.command("curl")
+        for arg in ["--dump-header", dump.clone()] { std.sys.arg(mut cmd, arg) }
+        let seconds = timeout_ms / 1000 + 1
+        for arg in ["--silent", "--show-error", "--max-time", "$seconds", "--output", response.clone(), "--write-out", "%{http_code}", "--url", url.clone()] { std.sys.arg(mut cmd, arg) }
+        if !extra_headers.is_empty() { for arg in ["--header", "@$headers"] { std.sys.arg(mut cmd, arg) } }
+        if !content_type.is_empty() {
+            for arg in ["--header", "Content-Type: $content_type", "--data-binary", "@$request"] { std.sys.arg(mut cmd, arg) }
+        }
+        let output = std.sys.Process.run_status(cmd)?
+        if output.status != std.sys.Exit.Code(0) { fail bot_err("HTTP transport failed") }
+        HttpFullResponse { headers: std.sys.Fs.read_text(dump)?, status: std.num.parse_u64(output.stdout.trim())?, body: std.sys.Fs.read_text(response)? }
+    } catch {
+        std.sys.IoError { .. } => fail bot_err("Cannot execute HTTP transport"),
+        std.Malformed { .. } => fail bot_err("Invalid HTTP response"),
+        std.Overflow { .. } => fail bot_err("Invalid HTTP status"),
+        _ => ?,
+    }
+}

@@ -273,17 +273,20 @@ pub fn parse_oauth_callback_query(query: str, expected_state: str) -> str fails 
     code
 }
 
-pub fn run_codex_oauth_login(state_dir: str, now_ms: u64, auth_url_override: str, token_url_override: str, listen_port: u64, open_browser: bool, timeout_secs: u64) -> AuthEntry
+priv fn run_oauth_login(state_dir: str, now_ms: u64, auth_url_override: str, token_url_override: str, listen_port: u64, open_browser: bool, timeout_secs: u64, provider_id: str, client_id: str) -> AuthEntry
     needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { BotError } {
     let pkce = generate_pkce_pair()?
     let redirect = "http://localhost:$listen_port/auth/callback"
     let base = if auth_url_override.is_empty() { codex_auth_url() } else { auth_url_override.clone() }
-    let url = build_codex_authorize_url(pkce.state, pkce.challenge).replace(codex_auth_url(), base).replace(url_encode_component(codex_redirect_uri()), url_encode_component(redirect))
+    let url = "$base?response_type=code&client_id=${url_encode_component(client_id)}&redirect_uri=${url_encode_component(redirect)}&code_challenge=${url_encode_component(pkce.challenge)}&code_challenge_method=S256&state=${url_encode_component(pkce.state)}"
+    if provider_id == "openai-codex" {
+        url = build_codex_authorize_url(pkce.state, pkce.challenge).replace(codex_auth_url(), base).replace(url_encode_component(codex_redirect_uri()), url_encode_component(redirect))
+    }
     try {
         let dir = auth_temp_dir("/tmp")?
         defer cleanup_auth_temp(dir)
         let callback = std.path.join(dir, "callback")
-        std.sys.Stdio.write_out("\nCodex OAuth\n\n$url\n\nWaiting for browser callback on http://127.0.0.1:$listen_port/auth/callback ...\n")?
+        std.sys.Stdio.write_out("\nOAuth\n\n$url\n\nWaiting for browser callback on http://127.0.0.1:$listen_port/auth/callback ...\n")?
         let cmd = std.sys.command("python3")
         std.sys.arg(mut cmd, "-c")
         std.sys.arg(mut cmd, r#"
@@ -316,10 +319,10 @@ with http.server.HTTPServer(('127.0.0.1',int(port)),Handler) as server:
         if result.status != std.sys.Exit.Code(0) { fail bot_err("OAuth listener failed or timed out") }
         let code = parse_oauth_callback_query(std.sys.Fs.read_text(callback)?, pkce.state)?
         let endpoint = if token_url_override.is_empty() { codex_token_url() } else { token_url_override.clone() }
-        let form = build_codex_token_exchange_body(code, pkce.verifier).replace(url_encode_component(codex_redirect_uri()), url_encode_component(redirect))
+        let form = build_codex_token_exchange_body(code, pkce.verifier).replace(codex_client_id(), url_encode_component(client_id)).replace(url_encode_component(codex_redirect_uri()), url_encode_component(redirect))
         let response = http_post_form(endpoint, form, 60000)?
         if response.status < 200 || response.status >= 300 { fail bot_err("OAuth token HTTP ${response.status}") }
-        let entry = parse_oauth_token_json("openai-codex", response.body, now_ms)?
+        let entry = parse_oauth_token_json(provider_id, response.body, now_ms)?
         save_auth_entries(state_dir, upsert_auth_entry(load_auth_entries(state_dir)?, entry))?
         entry
     } catch {
@@ -327,4 +330,29 @@ with http.server.HTTPServer(('127.0.0.1',int(port)),Handler) as server:
         std.Malformed { .. } => fail bot_err("Invalid OAuth callback text"),
         _ => ?,
     }
+}
+
+pub fn run_codex_oauth_login(state_dir: str, now_ms: u64, auth_url_override: str, token_url_override: str, listen_port: u64, open_browser: bool, timeout_secs: u64) -> AuthEntry
+    needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { BotError } {
+    run_oauth_login(state_dir, now_ms, auth_url_override, token_url_override, listen_port, open_browser, timeout_secs, "openai-codex", codex_client_id())?
+}
+pub fn run_mcp_oauth_login(state_dir: str, server: McpServer, now_ms: u64) -> AuthEntry
+    needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { BotError } {
+    if server.transport != "http" { fail bot_err("OAuth requires HTTP MCP") }
+    let auth = env_or("BLOODBOT_MCP_AUTH_URL", "")
+    let token = env_or("BLOODBOT_MCP_TOKEN_URL", "")
+    if auth.is_empty() || token.is_empty() {
+        let parts = server.url.split("/")
+        if parts.len() < 3 { fail bot_err("Invalid MCP origin") }
+        let discovery = http_get("${parts[0]}//${parts[2]}/.well-known/oauth-authorization-server", "", 10000)?
+        if discovery.status != 200 { fail bot_err("OAuth discovery failed") }
+        try {
+            let bytes = std.bytes.of_str(discovery.body)
+            let root = std.json.Cursor.new(bytes)
+            if auth.is_empty() { auth = root.field("authorization_endpoint")?.as_str()? }
+            if token.is_empty() { token = root.field("token_endpoint")?.as_str()? }
+        } catch { std.json.Bad { .. } => fail bot_err("Invalid OAuth metadata") }
+    }
+    let client = env_or("BLOODBOT_MCP_CLIENT_ID", "bloodbot")
+    run_oauth_login(state_dir, now_ms, auth, token, env_u64("BLOODBOT_MCP_PORT", 1455), env_or("BLOODBOT_NO_BROWSER", "") != "1", 120, "mcp:${server.name}", client)?
 }

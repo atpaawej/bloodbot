@@ -188,7 +188,7 @@ pub fn main() fails { BotError } {
             }
             let args = parse_cli_args(raw_args)
             if args.help {
-                cli_print("Usage: bloodbot [--provider ID] [--model ID] [--session ID] [-c|--continue] [-r|--resume [QUERY]] [--replay-limit N] [--no-color] [--] [PROMPT...]\n       bloodbot sessions list [--all] | rename <id> <title...> | archive <id> | unarchive <id> | delete <id>\nbloodbot mcp list | add <name> --url <url> | enable <name> | disable <name> | remove <name>\nAliases: -p, -m, -s, -c, -r, -h / --help\nNo prompt starts the inline scrollback REPL.\n\n${format_slash_help()}")?
+                cli_print("Usage: bloodbot [--provider ID] [--model ID] [--session ID] [-c|--continue] [-r|--resume [QUERY]] [--replay-limit N] [--no-color] [--] [PROMPT...]\n       bloodbot sessions list [--all] | rename <id> <title...> | archive <id> | unarchive <id> | delete <id>\nbloodbot mcp list | add <name> --url <url> | add <name> -- <cmd...> | login <name> | enable <name> | disable <name> | remove <name>\nAliases: -p, -m, -s, -c, -r, -h / --help\nNo prompt starts the inline scrollback REPL.\n\n${format_slash_help()}")?
                 return
             }
             if !args.error.is_empty() { fail bot_err("${args.error}. Use --help.") }
@@ -310,8 +310,8 @@ test "session identifiers cannot escape the state directory" {
 }
 
 
-priv fn run_mcp_cli(args: std.Vec<str>, cfg: Config) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BotError, std.sys.IoError } {
-    if args.len() < 2 { fail bot_err("Usage: bloodbot mcp list | add <name> --url <url> | enable <name> | disable <name> | remove <name>") }
+priv fn run_mcp_cli(args: std.Vec<str>, cfg: Config) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { BotError, std.sys.IoError } {
+    if args.len() < 2 { fail bot_err("Usage: bloodbot mcp list | add <name> --url <url> | add <name> -- <cmd...> | login <name> | enable <name> | disable <name> | remove <name>") }
     let servers = load_mcp_servers(cfg.state_dir)?
     let sub = args[1]
     if sub == "list" {
@@ -325,9 +325,9 @@ priv fn run_mcp_cli(args: std.Vec<str>, cfg: Config) needs { std.sys.Fs, std.sys
     if args.len() < 3 { fail bot_err("Missing MCP server name") }
     let name = args[2]
     if sub == "add" {
-        if args.len() != 5 || args[3] != "--url" || !mcp_valid_name(name) { fail bot_err("Usage: bloodbot mcp add <name> --url <url> (valid name required)") }
-        if !(args[4].starts_with("http://") || args[4].starts_with("https://")) { fail bot_err("MCP URL must use HTTP or HTTPS") }
-        let server = McpServer { name: name.clone(), transport: "http", url: args[4].clone(), command: [], headers: [], disabled: false }
+        if args.len() < 5 || (args[3] != "--url" && args[3] != "--") || !mcp_valid_name(name) { fail bot_err("Usage: bloodbot mcp add <name> --url <url> (valid name required)") }
+        if args[3] == "--url" && !(args[4].starts_with("http://") || args[4].starts_with("https://")) { fail bot_err("MCP URL must use HTTP or HTTPS") }
+        let server = McpServer { name: name.clone(), transport: if args[3] == "--" { "stdio" } else { "http" }, url: if args[3] == "--url" { args[4].clone() } else { "" }, command: if args[3] == "--" { args.slice(4, args.len()) } else { [] }, headers: [], disabled: false }
         save_mcp_servers(cfg.state_dir, upsert_mcp_server(servers, server.clone()))?
         cli_print("${server.name}: ${mcp_status_label(mcp_connect_and_cache(cfg.state_dir, server, cli_now_ms()))}\n")?
         return
@@ -336,6 +336,7 @@ priv fn run_mcp_cli(args: std.Vec<str>, cfg: Config) needs { std.sys.Fs, std.sys
     if find_mcp_server(servers, name).is_none() { fail bot_err("Unknown MCP server: $name") }
     match sub {
         "enable" | "disable" => save_mcp_servers(cfg.state_dir, set_mcp_disabled(servers, name, sub == "disable"))?,
+        "login" => { if find_mcp_server(servers, name) is .Some(server) { let _ = run_mcp_oauth_login(cfg.state_dir, server, cli_now_ms())? } },
         "remove" => mcp_remove(cfg.state_dir, name)?,
         _ => fail bot_err("Unknown MCP subcommand"),
     }

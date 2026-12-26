@@ -28,9 +28,20 @@ def server(error=False, tools=False, mcp=False):
         def log_message(self, *args): pass
         def do_GET(self):
             requests.append((self.path, {'authorization': self.headers.get('Authorization')}))
+            if self.path == '/.well-known/oauth-authorization-server':
+                origin=f'http://127.0.0.1:{self.server.server_port}'
+                payload=json.dumps({'authorization_endpoint':origin+'/authorize','token_endpoint':origin+'/oauth/token'}).encode()
+                self.send_response(200); self.send_header('Content-Length',str(len(payload))); self.end_headers(); self.wfile.write(payload); return
             payload=json.dumps({'data':[{'id':'server-dynamic-model-1'},{'id':'server-dynamic-model-2'}]}).encode()
             self.send_response(200); self.send_header('Content-Length',str(len(payload))); self.end_headers(); self.wfile.write(payload)
         def do_POST(self):
+            if self.path == '/oauth/token':
+                import urllib.parse
+                form=urllib.parse.parse_qs(self.rfile.read(int(self.headers['Content-Length'])).decode())
+                requests.append((self.path,form))
+                assert form['code']==['proof-code'] and len(form['code_verifier'][0])>=43
+                payload=json.dumps({'access_token':'mcp-test-secret','refresh_token':'proof-refresh','expires_in':3600}).encode()
+                self.send_response(200); self.send_header('Content-Length',str(len(payload))); self.end_headers(); self.wfile.write(payload); return
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             body['authorization']=self.headers.get('Authorization')
             requests.append((self.path, body))
@@ -39,13 +50,15 @@ def server(error=False, tools=False, mcp=False):
                 if self.headers.get('Authorization') != 'Bearer mcp-test-secret':
                     self.send_response(401); self.send_header('Content-Length','0'); self.end_headers(); return
                 assert self.headers.get('Accept') == 'application/json, text/event-stream'
+                if method != 'initialize':
+                    assert self.headers.get('Mcp-Session-Id') == 'ses-proof-42'
                 if method == 'notifications/initialized':
                     self.send_response(202); self.send_header('Content-Length','0'); self.end_headers(); return
                 result = {'protocolVersion':'2025-03-26','capabilities':{'tools':{}},'serverInfo':{'name':'stand-in','version':'1'}}
                 if method == 'tools/list': result = {'tools':[{'name':'echo','description':'Echo text','inputSchema':{'type':'object','properties':{'text':{'type':'string'}},'required':['text']}}]}
                 if method == 'tools/call': result = {'content':[{'type':'text','text':'MCP_ECHO_OK:'+body['params']['arguments']['text']}]}
                 payload = json.dumps({'jsonrpc':'2.0','id':body['id'],'result':result}).encode()
-                self.send_response(200); self.send_header('Content-Type','application/json'); self.send_header('Content-Length',str(len(payload))); self.end_headers(); self.wfile.write(payload); return
+                self.send_response(200); self.send_header('Mcp-Session-Id','ses-proof-42'); self.send_header('Content-Type','application/json'); self.send_header('Content-Length',str(len(payload))); self.end_headers(); self.wfile.write(payload); return
             index = len(requests)-1
             msgs = body.get('messages', [])
             is_title_req = any(m.get('role') == 'system' and 'session title' in m.get('content', '').lower() for m in msgs)
@@ -55,7 +68,7 @@ def server(error=False, tools=False, mcp=False):
                 msg = {'role':'assistant','content':None,'tool_calls':[{'id':f'call{index}','type':'function','function':{'name':name,'arguments':json.dumps(args)}}]}
             if mcp and not is_title_req and not any(m.get('role') == 'tool' for m in msgs):
                 assert any(t.get('function',{}).get('name') == 'mcp__demo__echo' for t in body.get('tools',[]))
-                msg = {'role':'assistant','content':None,'tool_calls':[{'id':'mcp-call','type':'function','function':{'name':'mcp__demo__echo','arguments':'{"text":"proof"}'}}]}
+                msg = {'role':'assistant','content':None,'tool_calls':[{'id':'mcp-call','type':'function','function':{'name':('mcp__stdio-demo__ping' if any('stdio proof' in str(m.get('content','')) for m in msgs) else 'mcp__demo__echo'),'arguments':'{"text":"proof"}'}}]}
             payload = json.dumps({'error':{'message':'synthetic unauthorized'}} if error else {'choices':[{'message':msg,'finish_reason':'stop'}]}).encode()
             self.send_response(401 if error else 200)
             self.send_header('Content-Type','application/json'); self.send_header('Content-Length',str(len(payload))); self.end_headers(); self.wfile.write(payload)
@@ -114,7 +127,38 @@ def scenario(binary, kind):
             endpoint = url.removesuffix('/v1')+'/mcp'
             code,out=run(binary,env,'mcp','add','demo','--url',endpoint)
             assert code==0 and 'Needs auth' in out,out
-            (state/'auth.json').write_text(json.dumps([{'provider_id':'mcp:demo','kind':'api_key','access_token':'mcp-test-secret','refresh_token':'','expires_at_ms':0,'account_id':''}]))
+            import socket, urllib.parse, hashlib, base64
+            with socket.socket() as sock:
+                sock.bind(('127.0.0.1',0)); callback_port=sock.getsockname()[1]
+            login=subprocess.Popen([binary,'mcp','login','demo'],env=dict(env,BLOODBOT_MCP_PORT=str(callback_port),BLOODBOT_NO_BROWSER='1'),stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+            try:
+                login_output=b''
+                deadline=time.monotonic()+10
+                while b'Waiting for browser callback' not in login_output:
+                    assert time.monotonic()<deadline,login_output
+                    ready,_,_=select.select([login.stdout],[],[],0.1)
+                    if ready: login_output+=os.read(login.stdout.fileno(),65536)
+                match=re.search(rb'http://127[^\s]+/authorize\?[^\s]+',login_output)
+                assert match,login_output
+                query=urllib.parse.parse_qs(urllib.parse.urlsplit(match[0].decode()).query)
+                callback=f"http://127.0.0.1:{callback_port}/auth/callback?code=proof-code&state={query['state'][0]}"
+                while True:
+                    try:
+                        urllib.request.urlopen(callback,timeout=2).read(); break
+                    except OSError:
+                        assert time.monotonic()<deadline
+                        time.sleep(.05)
+                out=login.communicate(timeout=10)[0]
+                assert login.returncode==0,out
+                entry=json.loads((state/'auth.json').read_text())[0]
+                assert entry['provider_id']=='mcp:demo' and entry['access_token']=='mcp-test-secret'
+                assert stat.S_IMODE((state/'auth.json').stat().st_mode)==0o600
+                form=next(b for path,b in requests if path=='/oauth/token')
+                challenge=base64.urlsafe_b64encode(hashlib.sha256(form['code_verifier'][0].encode()).digest()).decode().rstrip('=')
+                assert challenge==query['code_challenge'][0]
+            finally:
+                stop(login)
+
             code,out=run(binary,env,'mcp','add','demo','--url',endpoint)
             assert code==0 and 'Connected (1 tools)' in out, out
             assert stat.S_IMODE((state/'mcp.json').stat().st_mode)==0o600
@@ -122,6 +166,30 @@ def scenario(binary, kind):
             code,out=run(binary,env,'MCP proof'); assert code==0 and 'E2E_FINAL_REPLY' in out, out
             assert any(b.get('method')=='tools/call' for _,b in requests)
             assert any(m.get('role')=='tool' and 'MCP_ECHO_OK:proof' in m.get('content','') for _,b in requests for m in b.get('messages',[]))
+            script = workspace/'stdio_mcp.py'
+            script.write_text("""import json,sys
+initialized=False
+for line in sys.stdin:
+ b=json.loads(line)
+ if b['method']=='notifications/initialized':
+  initialized=True; continue
+ if b['method']=='initialize': r={'protocolVersion':'2025-03-26','capabilities':{},'serverInfo':{'name':'proof','version':'1'}}
+ elif b['method']=='tools/list':
+  assert initialized
+  r={'tools':[{'name':'ping','description':'Ping','inputSchema':{'type':'object'}}]}
+ else:
+  assert initialized and b['params']['name']=='ping'
+  r={'content':[{'type':'text','text':'STDIO_PING_OK'}]}
+ print(json.dumps({'jsonrpc':'2.0','id':b['id'],'result':r}),flush=True)
+""")
+            code,out=run(binary,env,'mcp','add','stdio-demo','--','python3',str(script))
+            assert code==0 and 'Connected (1 tools)' in out,out
+            assert any(e['server']=='stdio-demo' and e['tools'][0]['name']=='ping' for e in json.loads((state/'mcp-cache.json').read_text()))
+            code,out=run(binary,env,'--session','stdio-proof','stdio proof')
+            assert code==0 and 'E2E_FINAL_REPLY' in out,out
+            assert any(m.get('role')=='tool' and 'STDIO_PING_OK' in m.get('content','') for _,b in requests for m in b.get('messages',[]))
+            code,out=run(binary,env,'mcp','remove','stdio-demo')
+            assert code==0,out
             for action in ('disable','enable'):
                 code,out=run(binary,env,'mcp',action,'demo'); assert code==0,out
                 assert json.loads((state/'mcp.json').read_text())[0]['disabled']==(action=='disable')

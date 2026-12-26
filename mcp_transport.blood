@@ -26,18 +26,19 @@ priv fn mcp_save(state_dir: str, file: str, body: str) needs { std.sys.Fs } fail
 }
 pub fn save_mcp_servers(state_dir: str, servers: std.Vec<McpServer>) needs { std.sys.Fs } fails { BotError } { mcp_save(state_dir, "mcp.json", std.json.encode(servers))? }
 pub fn save_mcp_cache(state_dir: str, cache: std.Vec<McpServerCache>) needs { std.sys.Fs } fails { BotError } { mcp_save(state_dir, "mcp-cache.json", std.json.encode(cache))? }
-priv fn mcp_request(state_dir: str, server: McpServer, body: str) -> HttpResponse needs { std.sys.Fs, std.sys.Process } fails { BotError } {
+priv fn mcp_request(state_dir: str, server: McpServer, body: str, session: str) -> HttpFullResponse needs { std.sys.Fs, std.sys.Process } fails { BotError } {
     if server.disabled { fail bot_err("MCP server disabled") }
     if server.transport != "http" { fail bot_err("Unsupported MCP transport") }
     if !(server.url.starts_with("http://") || server.url.starts_with("https://")) { fail bot_err("MCP URL must use HTTP or HTTPS") }
     let headers = server.headers.clone()
+    if !session.is_empty() { headers.push("Mcp-Session-Id: $session") }
     headers.push("Accept: application/json, text/event-stream")
     if find_auth_entry(load_auth_entries(state_dir)?, "mcp:${server.name}") is .Some(entry) {
         headers.push("Authorization: Bearer ${entry.access_token}")
     }
-    http_post_json_headers(server.url, headers, body, 10000)?
+    http_post_json_headers_full(server.url, headers, body, 10000)?
 }
-priv fn mcp_rpc(response: HttpResponse, id: str) -> str fails { BotError } {
+priv fn mcp_rpc(response: HttpFullResponse, id: str) -> str fails { BotError } {
     if response.status == 401 { fail bot_err("Needs auth") }
     if response.status < 200 || response.status >= 300 { fail bot_err("MCP HTTP ${response.status}") }
     let rpc = mcp_parse_rpc_response(response.body)?
@@ -48,13 +49,19 @@ priv fn mcp_rpc(response: HttpResponse, id: str) -> str fails { BotError } {
 pub fn mcp_connect_and_cache(state_dir: str, server: McpServer, now_ms: u64) -> McpStatus needs { std.sys.Fs, std.sys.Process } {
     if server.disabled { return .Disabled }
     try {
-        let response = mcp_request(state_dir, server, mcp_encode_initialize("init"))?
+        if server.transport == "stdio" {
+            let tools = mcp_parse_tools_list(server.name, mcp_stdio_rpc(server, mcp_encode_tools_list("list"), "list")?)?
+            save_mcp_cache(state_dir, upsert_mcp_cache(load_mcp_cache(state_dir)?, McpServerCache { server: server.name.clone(), fetched_at_ms: now_ms, tools: tools.clone() }))?
+            return .Connected(tools.len())
+        }
+        let response = mcp_request(state_dir, server, mcp_encode_initialize("init"), "")?
         if response.status == 401 { return .NeedsAuth }
+        let session = mcp_extract_session_id(response.headers)
         let _ = mcp_rpc(response, "init")?
-        let notification = mcp_request(state_dir, server, mcp_encode_initialized_notification())?
+        let notification = mcp_request(state_dir, server, mcp_encode_initialized_notification(), session)?
         if notification.status == 401 { return .NeedsAuth }
         if notification.status < 200 || notification.status >= 300 { fail bot_err("MCP initialization notification failed") }
-        let response = mcp_request(state_dir, server, mcp_encode_tools_list("list"))?
+        let response = mcp_request(state_dir, server, mcp_encode_tools_list("list"), session)?
         if response.status == 401 { return .NeedsAuth }
         let tools = mcp_parse_tools_list(server.name, mcp_rpc(response, "list")?)?
         save_mcp_cache(state_dir, upsert_mcp_cache(load_mcp_cache(state_dir)?, McpServerCache { server: server.name.clone(), fetched_at_ms: now_ms, tools: tools.clone() }))?
@@ -62,7 +69,17 @@ pub fn mcp_connect_and_cache(state_dir: str, server: McpServer, now_ms: u64) -> 
     } catch { BotError { message } => .Error(message) }
 }
 pub fn mcp_call_tool(state_dir: str, server: McpServer, tool_name: str, args_json: str) -> (bool, str) needs { std.sys.Fs, std.sys.Process } {
-    try { mcp_parse_tool_call_output(mcp_rpc(mcp_request(state_dir, server, mcp_encode_tools_call("call", tool_name, args_json))?, "call")?) }
+    try {
+        if server.disabled { fail bot_err("MCP server disabled") }
+        let body = mcp_encode_tools_call("call", tool_name, args_json)
+        if server.transport == "stdio" { return mcp_parse_tool_call_output(mcp_stdio_rpc(server, body, "call")?) }
+        let init = mcp_request(state_dir, server, mcp_encode_initialize("init"), "")?
+        let session = mcp_extract_session_id(init.headers)
+        let _ = mcp_rpc(init, "init")?
+        let notification = mcp_request(state_dir, server, mcp_encode_initialized_notification(), session)?
+        if notification.status < 200 || notification.status >= 300 { fail bot_err("MCP initialization notification failed") }
+        mcp_parse_tool_call_output(mcp_rpc(mcp_request(state_dir, server, body, session)?, "call")?)
+    }
     catch { BotError { message } => (false, message) }
 }
 pub fn mcp_cached_schema_entries(state_dir: str) -> std.Vec<str> needs { std.sys.Fs } {
@@ -91,4 +108,45 @@ pub fn mcp_remove(state_dir: str, name: str) needs { std.sys.Fs } fails { BotErr
     save_mcp_servers(state_dir, remove_mcp_server(load_mcp_servers(state_dir)?, name))?
     save_mcp_cache(state_dir, remove_mcp_cache(load_mcp_cache(state_dir)?, name))?
     remove_credential(state_dir, "mcp:$name")?
+}
+
+priv fn mcp_stdio_rpc(server: McpServer, body: str, id: str) -> str needs { std.sys.Process, std.sys.Fs } fails { BotError } {
+    if server.disabled || server.command.is_empty() { fail bot_err("MCP stdio command unavailable") }
+    try {
+        let dir = auth_temp_dir("/tmp")?
+        defer cleanup_auth_temp(dir)
+        let input = std.path.join(dir, "input")
+        write_auth_private(input, "${std.json.encode(server.command)}\n${mcp_encode_initialize("init")}\n${mcp_encode_initialized_notification()}\n${body}\n")?
+        let cmd = std.sys.command("python3")
+        std.sys.arg(mut cmd, "-c")
+        std.sys.arg(mut cmd, r#"
+import json,subprocess,sys,os,signal
+with open(sys.argv[1]) as f:
+ command=json.loads(f.readline()); data=f.read()
+p=subprocess.Popen(['sh','-c','exec "$@"','mcp',*command],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True)
+try:
+ out,_=p.communicate(data.encode(),timeout=10)
+ sys.stdout.buffer.write(out)
+ if p.returncode: sys.exit(1)
+except subprocess.TimeoutExpired:
+ os.killpg(p.pid,signal.SIGKILL); p.communicate(); sys.exit(2)
+"#)
+        std.sys.arg(mut cmd, input)
+        let output = std.sys.Process.run_status(cmd)?
+        if output.status != std.sys.Exit.Code(0) { fail bot_err("MCP stdio failed or timed out") }
+        let initialized = false
+        for line in output.stdout.split("\n") {
+            let rpc = try { mcp_parse_rpc_response(line)? } catch { BotError { .. } => continue }
+            if rpc.id == "init" {
+                if !rpc.ok { fail bot_err(rpc.error_message) }
+                initialized = true
+            }
+            if rpc.id == id {
+                if !initialized { fail bot_err("Missing MCP initialize response") }
+                if !rpc.ok { fail bot_err(rpc.error_message) }
+                return rpc.result_json
+            }
+        }
+        fail bot_err("Missing MCP stdio response")
+    } catch { std.sys.IoError { .. } => fail bot_err("Cannot execute MCP stdio"), _ => ? }
 }

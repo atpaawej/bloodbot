@@ -157,3 +157,8 @@ test "mcp status labels" {
     assert mcp_status_label(.Error("offline")) == "Error: offline"
     assert mcp_status_label(.Idle) == "Idle"
 }
+
+test "mcp session headers" {
+    assert mcp_extract_session_id("HTTP/1.1 200 OK\r\nMcP-SeSsIoN-Id:  ses-proof-42 \r\n") == "ses-proof-42"
+    assert mcp_extract_session_id("Content-Type: application/json\n") == ""
+}

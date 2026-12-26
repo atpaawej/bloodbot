@@ -977,3 +977,44 @@ Limit: the current HTTP helper exposes response status/body only. Negotiated
 `Mcp-Session-Id` response headers, stateful server session reuse, pagination, and
 reconnection/resumption are unverified and unsupported in this phase. The local
 stand-in is stateless. No commits or pushes were made.
+
+## Phase 3 MCP transport proof (2026-12-27)
+
+Target: Linux x86_64 `build/bloodbot`, CLI and inline scrollback TUI,
+temporary workspace/state directories, loopback HTTP MCP/LLM/OAuth stand-ins
+and a sandbox Python stdio MCP subprocess. No paid APIs or real user files.
+
+The extended MCP scenario checks response-header session negotiation and
+requires `Mcp-Session-Id: ses-proof-42` on initialized notifications, tools/list
+and tools/call. It adds `stdio-demo -- python3 <sandbox-script>`, checks cached
+ping discovery and executes `mcp__stdio-demo__ping` through the agent, checking
+`STDIO_PING_OK` in the tool response. OAuth discovery, localhost callback,
+state, verifier/challenge consistency, token exchange and `mcp:demo` credentials
+with mode 0600 are exercised through `mcp login demo`. Existing real PTY
+MCP-manager coverage checks terminal restoration and absence of alternate screen.
+
+OAuth uses an authorization server client ID supplied with
+`BLOODBOT_MCP_CLIENT_ID` (default `bloodbot`); automatic client registration
+is not implemented. Local test overrides are `BLOODBOT_MCP_AUTH_URL`,
+`BLOODBOT_MCP_TOKEN_URL`, `BLOODBOT_MCP_PORT` and `BLOODBOT_NO_BROWSER=1`.
+Stdio exchanges have a ten-second timeout and a fresh initialized process per
+discovery/call; payloads reside in private temporary files and stdin.
+
+The first two full runs passed 197/197 native tests and 12/13 CLI/PTY scenarios.
+The MCP proof reused an earlier chat containing a completed tool response,
+preventing its stdio tool request. Giving the stdio proof its own session fixed
+the harness; the focused MCP scenario then passed.
+
+`python3 tools/ci/stress_100_e2e.py --binary build/bloodbot --turns 100`
+exited 0: 100/100 turns, 240/240 JSONL records, exact ordering and unique final
+markers passed, JSONL integrity true, terminal restored true, no alternate
+screen true. Latency min/median/p95/max: 21.391/24.332/35.968/47.426 ms.
+RSS grew from 14264 kB to 14600 kB (+336 kB).
+
+Live paid-provider calls and macOS/arm64 remain unverified on this Linux x86_64
+host. No commits or pushes.
+
+Final canonical rerun: `bash tools/ci/verify.sh` exited **0**:
+`blood check` passed; native tests picked/executed/passed **197/197/197**,
+failed/skipped/refused **0/0/0**; harness self-tests **2/2**; native binary
+built; real CLI/PTY scenarios **13/13**, including MCP and Codex OAuth.

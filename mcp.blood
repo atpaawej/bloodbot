@@ -178,3 +178,12 @@ pub fn mcp_status_label(status: McpStatus) -> str {
         .Idle => "Idle",
     }
 }
+
+pub fn mcp_extract_session_id(headers: str) -> str {
+    let found = ""
+    for line in headers.split("\n") {
+        if line.starts_with("HTTP/") { found = "" }
+        if line.lower().starts_with("mcp-session-id:") { found = line[15..line.len()].trim() }
+    }
+    found
+}
