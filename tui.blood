@@ -211,3 +211,20 @@ pub fn render_composer(input: str, menu: SlashMenuState, caps: TermCaps) -> str 
     }
     out
 }
+
+pub fn composer_cursor_up(active_lines: u64) -> u64 {
+    if active_lines > 2 { active_lines - 2 } else { 0 }
+}
+
+// Moves cursor from the end of the last active row onto the `❯ <input>` line.
+pub fn render_composer_cursor(active_lines: u64, input: str, caps: TermCaps) -> str {
+    let up = composer_cursor_up(active_lines)
+    if up == 0 { return "" }
+    let budget = if caps.width > 0 { caps.width - 1 } else { 0 }
+    let prompt = if caps.unicode { "❯ " } else { "> " }
+    let shown = clamp_cols(tui_inline("${prompt}${input}"), budget)
+    let col: u64 = 1
+    for _ in shown.chars() { col = col + 1 }
+    if col > caps.width && caps.width > 0 { col = caps.width }
+    "\r\x1b[${up}A\x1b[${col}G"
+}

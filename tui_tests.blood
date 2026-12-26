@@ -209,3 +209,13 @@ test "live composer hairlines menu truncation and dirty gate" {
     assert !next_active_frame(mut gate, frame).is_empty()
     assert next_active_frame(mut gate, frame) == ""
 }
+
+test "composer cursor parks on the prompt line after input" {
+    let caps = TermCaps { color: false, unicode: true, width: 40 }
+    let menu = SlashMenuState { open: false, selected: 0, dismissed: false, items: [] }
+    let rendered = render_composer("/mo", menu, caps)
+    let lines = count_lines(rendered)
+    assert lines == 3
+    assert composer_cursor_up(lines) == 1
+    assert render_composer_cursor(lines, "/mo", caps) == "\r\x1b[1A\x1b[6G"
+}

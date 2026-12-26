@@ -156,8 +156,12 @@ fn cli_compose(caps: TermCaps, mut pending: std.Vec<u8>, mut eof: bool) -> Optio
     let dismissed = false
     let escape: u64 = 0
     let gate = new_frame_gate()
+    let parked_up: u64 = 0
     defer {
-        try { cli_print(render_erase_lines(gate.active_lines))? }
+        try {
+            if parked_up > 0 { cli_print("\x1b[${parked_up}B")? }
+            cli_print(render_erase_lines(gate.active_lines))?
+        }
         catch { std.sys.IoError { .. } => {} }
     }
     while true {
@@ -165,8 +169,17 @@ fn cli_compose(caps: TermCaps, mut pending: std.Vec<u8>, mut eof: bool) -> Optio
         let items = complete_slash_commands(text)
         let open = !dismissed && text.starts_with("/") && !text.contains(" ") && !items.is_empty()
         if selected >= items.len() { selected = 0 }
-        cli_print(next_active_frame(mut gate, render_composer(text,
-            SlashMenuState { open: open, selected: selected, dismissed: dismissed, items: items.clone() }, caps)))?
+        let rendered = render_composer(text,
+            SlashMenuState { open: open, selected: selected, dismissed: dismissed, items: items.clone() }, caps)
+        if rendered != gate.last_active {
+            if parked_up > 0 { cli_print("\x1b[${parked_up}B")?; parked_up = 0 }
+            cli_print(next_active_frame(mut gate, rendered))?
+            let cursor_seq = render_composer_cursor(gate.active_lines, text, caps)
+            if !cursor_seq.is_empty() {
+                cli_print(cursor_seq)?
+                parked_up = composer_cursor_up(gate.active_lines)
+            }
+        }
         if pending.is_empty() {
             let bytes = std.bytes.Bytes.new()
             let size = std.sys.Stdio.read_in(mut bytes)?

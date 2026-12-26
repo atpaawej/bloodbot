@@ -135,14 +135,23 @@ def scenario(binary, kind):
                             text=screen.text()
                             if needle in text and (absent is None or absent not in text): return text
                             assert time.monotonic()<deadline, text
+                    def assert_cursor_on(prefix):
+                        rows=[i for i,r in enumerate(screen.lines) if ''.join(r).startswith(prefix)]
+                        assert rows and screen.row==rows[-1] and screen.col==len(prefix), (prefix, screen.row, screen.col, screen.text())
+                    visible('❯')
+                    assert_cursor_on('❯ ')
                     os.write(master,b'/')
                     visible('/help'); visible('/login'); visible('/model')
+                    assert_cursor_on('❯ /')
                     os.write(master,b'mo')
-                    visible('/models', '/login')
+                    visible('❯ /mo', '/login')
+                    assert_cursor_on('❯ /mo')
                     os.write(master,b'\x1b[B')
                     visible('› /model ')
+                    assert_cursor_on('❯ /mo')
                     os.write(master,b'\t')
                     visible('❯ /model', '/models')
+                    assert_cursor_on('❯ /model ')
                     os.write(master,b'\x03/')
                     visible('/help')
                     os.write(master,b'\x1b')
