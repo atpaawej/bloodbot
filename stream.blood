@@ -1,0 +1,85 @@
+namespace bloodbot;
+
+pub struct StreamDelta { thinking: str, text: str, tool_calls: std.Vec<ToolCall>, finish_reason: str, done: bool, error: str }
+pub struct SseBuffer { pending: str }
+pub fn new_sse_buffer() -> SseBuffer { SseBuffer { pending: "" } }
+
+pub fn push_sse_chunk(mut buf: SseBuffer, chunk: str) -> std.Vec<str> {
+    buf.pending.push(chunk)
+    let out: std.Vec<str> = []
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < buf.pending.len() {
+        if buf.pending.byte(i) == 10 {
+            let line = buf.pending[start..i].clone()
+            if line.ends_with("\r") { line = line[0..line.len() - 1].clone() }
+            if line.starts_with("data:") {
+                line = line[5..line.len()].clone()
+                if line.starts_with(" ") { line = line[1..line.len()].clone() }
+                out.push(line)
+            }
+            start = i + 1
+        }
+        i = i + 1
+    }
+    buf.pending = buf.pending[start..buf.pending.len()].clone()
+    out
+}
+
+fn empty_stream_delta() -> StreamDelta {
+    StreamDelta { thinking: "", text: "", tool_calls: [], finish_reason: "", done: false, error: "" }
+}
+
+pub fn parse_sse_event_json(data: str, wire: WireKind) -> StreamDelta {
+    let out = empty_stream_delta()
+    if data == "[DONE]" { out.done = true; return out }
+    try {
+        let bytes = std.bytes.of_str(data)
+        let validation = std.json.Cursor.new(bytes)
+        validation.skip_value()?
+        if validation.next_doc()?.is_some() { out.error = "Multiple JSON documents"; return out }
+        let root = std.json.Cursor.new(bytes)
+        if root.opt_field("error")? is .Some(err) { out.error = err.str_or("message", "Stream error")?; return out }
+        if wire == .OpenAiChat {
+            if root.opt_field("choices")? is .Some(choices) {
+                if choices.next_elem()? is .Some(choice) {
+                    out.finish_reason = choice.str_or("finish_reason", "")?
+                    if choice.opt_field("delta")? is .Some(delta) {
+                        out.text = delta.str_or("content", "")?
+                        out.thinking = delta.str_or("reasoning_content", "")?
+                        if out.thinking.is_empty() { out.thinking = delta.str_or("reasoning", "")? }
+                    }
+                }
+            }
+        } else {
+            let kind = root.str_or("type", "")?
+            if wire == .OpenAiResponses {
+                if kind == "response.output_text.delta" { out.text = root.str_or("delta", "")? }
+                if kind == "response.reasoning_summary_text.delta" { out.thinking = root.str_or("delta", "")? }
+                if kind == "response.completed" { out.done = true }
+                if kind == "response.output_item.done" {
+                    let item = root.field("item")?
+                    if item.str_or("type", "")? == "function_call" {
+                        out.tool_calls.push(ToolCall { id: item.str_or("call_id", "")?, name: item.str_or("name", "")?, args_json: item.str_or("arguments", "")? })
+                    }
+                }
+                if kind == "error" { out.error = root.str_or("message", "Stream error")? }
+                if kind == "response.failed" {
+                    out.error = "Response failed"
+                    if root.opt_field("response")? is .Some(response) {
+                        if response.opt_field("error")? is .Some(err) { out.error = err.str_or("message", "Response failed")? }
+                    }
+                }
+            } else {
+                if kind == "message_stop" { out.done = true }
+                if kind == "content_block_delta" {
+                    let delta = root.field("delta")?
+                    let ty = delta.str_or("type", "")?
+                    if ty == "text_delta" { out.text = delta.str_or("text", "")? }
+                    if ty == "thinking_delta" { out.thinking = delta.str_or("thinking", "")? }
+                }
+            }
+        }
+        out
+    } catch { std.json.Bad { .. } => { let bad = empty_stream_delta(); bad.error = "Invalid stream JSON or event shape"; bad } }
+}

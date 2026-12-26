@@ -300,3 +300,35 @@ test "tui summaries follow registry summary keys" {
     }
     assert format_tool_summary("unknown", "{}") == "unknown {}"
 }
+
+test "tui user blocks have padded wine bands and plain fallbacks" {
+    let caps = TermCaps { color: true, unicode: true, width: 8 }
+    assert render_user_block("hi\nx", caps) == "\n\x1b[48;2;36;22;26m\x1b[38;2;220;31;58m❯\x1b[39m hi   \x1b[0m\n\x1b[48;2;36;22;26m  x    \x1b[0m\n\n"
+    assert render_user_block("hi\nx", tui_plain_caps()) == "\n❯ hi\nx\n\n"
+    caps.color = false
+    caps.unicode = false
+    assert render_user_block("hi", caps) == "\n> hi\n\n"
+    caps.color = true
+    caps.width = 0
+    assert render_user_block("hi", caps) == "\n\x1b[48;2;36;22;26m\x1b[0m\n\n"
+}
+
+test "tui waiting line uses pulse verb elapsed and palette" {
+    let caps = tui_plain_caps()
+    assert render_waiting_line(2, 5, 2400, caps) == "✳ Weaving… (2.4s)"
+    caps.color = true
+    assert render_waiting_line(2, 5, 2400, caps) == "\x1b[38;2;255;66;88m✳\x1b[0m Weaving… \x1b[2m(2.4s)\x1b[0m"
+    caps.color = false
+    caps.unicode = false
+    assert render_waiting_line(2, 5, 2400, caps) == "* Weaving... (2.4s)"
+}
+
+test "tui completed thought is muted with ASCII fallback" {
+    let caps = tui_plain_caps()
+    assert render_thought_done(2400, caps) == "\n∴ Thought for 2.4s\n"
+    caps.color = true
+    assert render_thought_done(2400, caps) == "\n\x1b[2m∴ Thought for 2.4s\x1b[0m\n"
+    caps.color = false
+    caps.unicode = false
+    assert render_thought_done(2400, caps) == "\nThought for 2.4s\n"
+}

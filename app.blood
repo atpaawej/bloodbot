@@ -94,6 +94,7 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
     let pending: std.Vec<u8> = []
     let eof = false
     let counter: u64 = 0
+    let turn_step: u64 = 0
     while true {
         let .Some(line) = cli_compose(caps, mut pending, mut eof)? else {
             cli_print("\nGoodbye.\n")?
@@ -196,9 +197,9 @@ pub fn cli_repl(mut cfg: Config, caps: TermCaps)
                 .Unknown(cmd) => cli_print("Unknown command $cmd. Try /help.\n")?,
                 .Prompt(text) => {
                     if !text.is_empty() {
-                        let mark = if caps.unicode { "❯" } else { ">" }
-                        cli_print("\n${tui_style(blood_theme().primary, mark, caps)} $text\n\n")?
-                        cli_print(tui_style(blood_theme().crimson, "${pulse_glyph(0, caps.unicode)} ${activity_verb(0)}…", caps))?
+                        cli_print(render_user_block(text, caps))?
+                        cli_print(render_waiting_line(turn_step, turn_step, 0, caps))?
+                        turn_step = turn_step + 1
                         try {
                             cli_turn(text, cfg)?
                             cli_print("\n")?

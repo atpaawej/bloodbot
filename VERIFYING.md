@@ -150,7 +150,21 @@ Target: `build/bloodbot` (Linux x86_64, Clang 21.1.8 + Blood 0.0.19) with tempor
   - Latency min/median/p95/max: **76.4 / 83.9 / 172.4 / 568.5 ms**
   - RSS turns 1/25/50/75/100: **2900 / 2940 / 2992 / 3016 / 3076 kB** (+176 kB)
   - No alternate screen · terminal restored cleanly.
-- Not verified: live paid-provider calls (OpenRouter/Anthropic/OpenAI), live Codex Responses inference against `chatgpt.com` with user's subscription token, macOS/arm64 execution.
+### Claude Code user block, waiting line, and unified SSE parser — 2026-12-26
+
+Target: `build/bloodbot` (Linux x86_64, Clang 21.1.8 + Blood 0.0.19) with temporary workspace/state directories and local HTTP/OAuth stand-ins.
+
+- `bash tools/ci/verify.sh` → **exit `0`**:
+  - `blood check`: passed
+  - Harness self-tests: **2/2 passed**
+  - Native tests: **103/103 passed** (includes `stream_tests.blood` 5/5 and `tui_tests.blood` 16/16)
+  - Real CLI/PTY E2E: **9/9 passed** (`help`, `tools`, `error`, `codex_responses`, `anthropic_messages`, `pty`, `login_wizard`, `slash_menu`, `codex_oauth`)
+- `python3 tools/ci/stress_100_e2e.py --binary build/bloodbot --turns 100` → **exit `0`**:
+  - **100/100** turns · **240/240** JSONL records (exact order & markers)
+  - Latency min/median/p95/max: **83.9 / 110.5 / 161.5 / 218.9 ms**
+  - RSS turns 1/25/50/75/100: **2908 / 2948 / 3000 / 3024 / 3088 kB** (+180 kB)
+  - No alternate screen · terminal restored cleanly.
+- Not verified: live incremental byte-by-byte `curl -N` pipe driver (currently `stream.blood` is pure & verified; transport still uses collected response body), live paid-provider calls, macOS/arm64 execution.
 
 ## Readability and activity formatting verification
 

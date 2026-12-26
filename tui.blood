@@ -408,3 +408,38 @@ pub fn render_prompt_cursor(active_lines: u64, has_title: bool, displayed: str, 
     let adjusted = if has_title && active_lines > 0 { active_lines - 1 } else { active_lines }
     render_composer_cursor(adjusted, displayed, caps)
 }
+
+pub fn render_user_block(text: str, caps: TermCaps) -> str {
+    let prompt = if caps.unicode { "❯" } else { ">" }
+    if !caps.color { return "\n${prompt} ${text}\n\n" }
+    let budget = if caps.width > 0 { caps.width - 1 } else { 0 }
+    let out = "\n"
+    let first = true
+    for line in text.split("\n") {
+        let prefix = if first { "${prompt} " } else { "  " }
+        let row = clamp_cols(tui_inline("${prefix}${line}"), budget)
+        out.push("\x1b[48;2;36;22;26m")
+        if first && row.starts_with(prompt) {
+            out.push("${blood_theme().primary}${prompt}\x1b[39m${row[prompt.len()..row.len()]}")
+        } else { out.push(row) }
+        let cells = visible_width(row)
+        while cells < budget { out.push(" "); cells = cells + 1 }
+        out.push("\x1b[0m\n")
+        first = false
+    }
+    out.push("\n")
+    out
+}
+
+pub fn render_waiting_line(frame: u64, verb_step: u64, elapsed_ms: u64, caps: TermCaps) -> str {
+    let glyph = tui_style(blood_theme().crimson, pulse_glyph(frame, caps.unicode), caps)
+    let dots = if caps.unicode { "…" } else { "..." }
+    let elapsed = tui_muted("(${elapsed_ms / 1000}.${(elapsed_ms % 1000) / 100}s)", caps)
+    "${glyph} ${activity_verb(verb_step)}${dots} ${elapsed}"
+}
+
+pub fn render_thought_done(elapsed_ms: u64, caps: TermCaps) -> str {
+    let summary = format_thought_summary(elapsed_ms)
+    let text = if caps.unicode { summary.clone() } else { summary["∴ ".len()..summary.len()].clone() }
+    "\n${tui_muted(text, caps)}\n"
+}

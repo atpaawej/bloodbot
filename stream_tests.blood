@@ -1,0 +1,46 @@
+namespace bloodbot;
+
+test "stream chunk split comments CRLF and DONE" {
+    let buf = new_sse_buffer()
+    assert push_sse_chunk(mut buf, ": keep\r\nevent: delta\n\ndata: hel").is_empty()
+    assert buf.pending == "data: hel"
+    let lines = push_sse_chunk(mut buf, "lo\r\ndata:[DONE]\npartial")
+    assert lines.len() == 2
+    assert lines[0] == "hello"
+    assert lines[1] == "[DONE]"
+    assert buf.pending == "partial"
+    assert parse_sse_event_json(lines[1], .OpenAiChat).done
+}
+test "stream OpenAI text reasoning finish and error" {
+    let d = parse_sse_event_json(r#"{"choices":[{"delta":{"content":"hello","reasoning_content":"think"},"finish_reason":null}]}"#, .OpenAiChat)
+    assert d.error == ""
+    assert d.text == "hello"
+    assert d.thinking == "think"
+    assert parse_sse_event_json(r#"{"choices":[{"delta":{"reasoning":"fallback"},"finish_reason":"stop"}]}"#, .OpenAiChat).finish_reason == "stop"
+    assert parse_sse_event_json(r#"{"choices":[{"delta":{"reasoning":"fallback"}}]}"#, .OpenAiChat).thinking == "fallback"
+    assert parse_sse_event_json(r#"{"error":{"message":"bad"}}"#, .OpenAiChat).error == "bad"
+}
+test "stream Responses text thinking calls completed and errors" {
+    assert parse_sse_event_json(r#"{"type":"response.output_text.delta","delta":"hi"}"#, .OpenAiResponses).text == "hi"
+    assert parse_sse_event_json(r#"{"type":"response.reasoning_summary_text.delta","delta":"why"}"#, .OpenAiResponses).thinking == "why"
+    let d = parse_sse_event_json(r#"{"type":"response.output_item.done","item":{"type":"function_call","call_id":"c","name":"read","arguments":"{}"}}"#, .OpenAiResponses)
+    assert d.tool_calls.len() == 1
+    assert d.tool_calls[0].id == "c"
+    assert d.tool_calls[0].name == "read"
+    assert d.tool_calls[0].args_json == "{}"
+    assert parse_sse_event_json(r#"{"type":"response.completed"}"#, .OpenAiResponses).done
+    assert parse_sse_event_json(r#"{"type":"error","message":"bad"}"#, .OpenAiResponses).error == "bad"
+    assert parse_sse_event_json(r#"{"type":"response.failed","response":{"error":{"message":"failed"}}}"#, .OpenAiResponses).error == "failed"
+}
+test "stream Anthropic text thinking stop error" {
+    assert parse_sse_event_json(r#"{"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}"#, .Anthropic).text == "hi"
+    assert parse_sse_event_json(r#"{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"why"}}"#, .Anthropic).thinking == "why"
+    assert parse_sse_event_json(r#"{"type":"message_stop"}"#, .Anthropic).done
+    assert parse_sse_event_json(r#"{"type":"error","error":{"message":"bad"}}"#, .Anthropic).error == "bad"
+}
+test "stream malformed JSON is returned as error" {
+    for wire in [WireKind.OpenAiChat, WireKind.OpenAiResponses, WireKind.Anthropic] {
+        assert !parse_sse_event_json("{", wire).error.is_empty()
+        assert !parse_sse_event_json("{} {}", wire).error.is_empty()
+    }
+}
