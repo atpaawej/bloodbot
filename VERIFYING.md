@@ -181,6 +181,20 @@ Target: `build/bloodbot` (Linux x86_64, Clang 21.1.8 + Blood 0.0.19) with tempor
   - Latency min/median/p95/max: **157.6 / 223.0 / 821.6 / 1062.9 ms**
   - RSS turns 1/25/50/75/100: **2932 / 2968 / 3032 / 3044 / 3104 kB** (+172 kB)
   - No alternate screen · terminal restored cleanly.
+### Visual-frame & slow-stream proving architecture — 2026-12-26
+
+- Fixed real bug where `app.blood` and `term.blood` stayed stuck at 80 columns when `COLUMNS` wasn't exported: `cli_term_size()` now reads `stty size </proc/$PPID/fd/0 2>/dev/null || stty size </dev/tty 2>/dev/null`, and `cli_repl` refreshes live width before every prompt and user message block.
+- Added **`visual_streaming`** real-PTY E2E scenario (120×36 PTY, **no `COLUMNS` env var**, slow chunked SSE stream with reasoning + Markdown + fenced code block) proving:
+  - Neutral gray user band (`#2a2a2a`) spans full terminal width (≥110 visible cols, not stuck at 80)
+  - Live pulse spinner & elapsed timer tick past `0.0s`
+  - Live reasoning preview collapses cleanly to `∴ Thought for Xs`
+  - Markdown renders cleanly (zero literal `**bold**`, `` `code` ``, or ```` ``` ````)
+  - Composer returns cleanly, `saw_alt_screen == False`, terminal settings restored.
+- `bash tools/ci/verify.sh` → **exit `0`**:
+  - `blood check`: passed
+  - Harness self-tests: **2/2 passed**
+  - Native tests: **107/107 passed**
+  - Real CLI/PTY E2E: **10/10 passed** (`help`, `tools`, `error`, `codex_responses`, `anthropic_messages`, `pty`, `login_wizard`, `slash_menu`, `codex_oauth`, `visual_streaming`)
 - Not verified: live slow-stream visual inspection against paid providers, Anthropic SSE (still JSON response), macOS/arm64 execution.
 
 ## Readability and activity formatting verification

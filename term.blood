@@ -165,7 +165,7 @@ pub fn cli_compose(caps: TermCaps, mut pending: std.Vec<u8>, mut eof: bool) -> O
 
 
 pub fn cli_term_size() -> TermSize needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
-    let parts = cli_terminal("stty size </dev/tty 2>/dev/null")?.split(" ")
+    let parts = cli_terminal("stty size </proc/$$PPID/fd/0 2>/dev/null || stty size </dev/tty 2>/dev/null")?.split(" ")
     let cols = std.num.parse_u64(std.sys.Env.var("COLUMNS") ?? "80") ?? 80
     if cols == 0 { cols = 80 }
     let rows: u64 = 24

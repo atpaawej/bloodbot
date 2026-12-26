@@ -5,6 +5,8 @@ import contextlib
 import http.server
 import json
 import os
+import re
+import struct
 from pathlib import Path
 import pty
 import select
@@ -175,8 +177,71 @@ def scenario(binary, kind):
                         data=os.read(master,65536); raw.extend(data); screen.feed(data)
             try:
                 expect('bloodbot')
+                if kind=='visual_streaming':
+                    class SlowStreamHandler(http.server.BaseHTTPRequestHandler):
+                        def log_message(self, *args): pass
+                        def do_POST(self):
+                            _ = self.rfile.read(int(self.headers['Content-Length']))
+                            self.send_response(200)
+                            self.send_header('Content-Type', 'text/event-stream')
+                            self.send_header('Transfer-Encoding', 'chunked')
+                            self.end_headers()
+                            chunks = [
+                                ('data: ' + json.dumps({'choices': [{'delta': {'reasoning_content': 'checking layout'}, 'finish_reason': None}]}) + '\n\n', 0.25),
+                                ('data: ' + json.dumps({'choices': [{'delta': {'content': 'Hello **bold** and `code`\n```txt\ninside\n```'}, 'finish_reason': 'stop'}]}) + '\n\n', 0.25),
+                                ('data: [DONE]\n\n', 0.05),
+                            ]
+                            for chunk, delay in chunks:
+                                time.sleep(delay)
+                                data = chunk.encode()
+                                self.wfile.write(f'{len(data):x}\r\n'.encode() + data + b'\r\n')
+                                self.wfile.flush()
+                            self.wfile.write(b'0\r\n\r\n'); self.wfile.flush()
+                    ssrv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), SlowStreamHandler)
+                    sthr = threading.Thread(target=ssrv.serve_forever, daemon=True); sthr.start()
+                    try:
+                        stop(child); os.close(master); os.close(slave)
+                        # No COLUMNS env var — mimics a real desktop terminal!
+                        venv = {k: v for k, v in env.items() if k != 'COLUMNS'}
+                        venv['BLOODBOT_BASE_URL'] = f'http://127.0.0.1:{ssrv.server_port}/v1'
+                        master, slave = pty.openpty()
+                        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 36, 120, 0, 0))
+                        original_attrs = termios.tcgetattr(slave)
+                        def ctty(): os.setsid(); fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+                        child = subprocess.Popen([binary], env=venv, stdin=slave, stdout=slave, stderr=slave, preexec_fn=ctty)
+                        screen = Screen(36, 120); raw = bytearray()
+                        expect('❯')
+                        raw.clear()
+                        os.write(master, b'show markdown\n')
+                        expect('inside')
+                        time.sleep(0.15)
+                        while select.select([master], [], [], 0.05)[0]:
+                            data = os.read(master, 65536); raw.extend(data); screen.feed(data)
+                        stream_raw = raw.decode(errors='replace')
+                        rendered = screen.text()
+                        # 1. User band uses neutral gray (#2a2a2a) and spans >= 110 visible cols (NOT stuck at 80!)
+                        assert '\x1b[48;2;42;42;42m' in stream_raw, stream_raw
+                        band_match = re.search(r'\x1b\[48;2;42;42;42m(.*?show markdown.*?)\x1b\[0m', stream_raw)
+                        assert band_match, stream_raw
+                        band_visible = re.sub(r'\x1b\[[0-9;]*m', '', band_match.group(1))
+                        assert len(band_visible) >= 110, (len(band_visible), band_visible)
+                        # 2. Markdown actually rendered (no literal **bold** or `code`!)
+                        assert 'bold' in rendered and '**bold**' not in rendered, rendered
+                        assert 'code' in rendered and '`code`' not in rendered, rendered
+                        assert 'inside' in rendered and '```' not in rendered, rendered
+                        # 3. Real ticking timer advanced beyond 0.0s!
+                        timers = set(re.findall(r'\((\d+\.\d+)s\)', stream_raw))
+                        assert any(t != '0.0' for t in timers), timers
+                        # 4. Composer returned cleanly & zero alt-screen!
+                        assert not screen.saw_alt_screen
+                        os.write(master, b'/quit\n'); expect('Goodbye.')
+                        assert child.wait(timeout=5) == 0
+                        assert termios.tcgetattr(slave) == original_attrs
+                        return
+                    finally:
+                        ssrv.shutdown(); ssrv.server_close(); sthr.join()
                 if kind=='codex_oauth':
-                    import re, socket, urllib.parse
+                    import socket, urllib.parse
                     with socket.socket() as sock:
                         sock.bind(('127.0.0.1', 0)); cb_port = sock.getsockname()[1]
                     token_hits = []
@@ -315,7 +380,7 @@ def scenario(binary, kind):
 
 def main():
     parser=argparse.ArgumentParser(); parser.add_argument('--self-test',action='store_true'); parser.add_argument('--binary',default='build/bloodbot'); args=parser.parse_args()
-    tests=[('terminal screen',self_screen),('HTTP stand-in',self_http)] if args.self_test else [(name,lambda name=name:scenario(str(Path(args.binary).resolve()),name)) for name in ('help','tools','error','codex_responses','anthropic_messages','pty','login_wizard','slash_menu','codex_oauth')]
+    tests=[('terminal screen',self_screen),('HTTP stand-in',self_http)] if args.self_test else [(name,lambda name=name:scenario(str(Path(args.binary).resolve()),name)) for name in ('help','tools','error','codex_responses','anthropic_messages','pty','login_wizard','slash_menu','codex_oauth','visual_streaming')]
     failures=0
     for name, test in tests:
         try: test(); print('PASS:',name)

@@ -92,8 +92,8 @@ pub fn main() {
             if !cli_session_valid(cfg.session_id) { fail bot_err("Invalid session identifier") }
             cfg = resolve_credential(cfg)?
             let term = std.sys.Env.var("TERM") ?? "dumb"
-            let cols = std.num.parse_u64(std.sys.Env.var("COLUMNS") ?? "80") ?? 80
-            let caps = detect_term_caps(args.no_color || std.sys.Env.var("NO_COLOR").is_some(), term, cols)
+            let real_cols = cli_term_size()?.cols
+            let caps = detect_term_caps(args.no_color || std.sys.Env.var("NO_COLOR").is_some(), term, real_cols)
             let state_dir = cfg.state_dir.clone()
             provide { jsonl_store(state_dir), OpenAiCurlLlm, DirectTools, InlineTuiUi(caps) } {
                 if args.prompt.is_empty() { cli_repl(mut cfg, caps)? }
