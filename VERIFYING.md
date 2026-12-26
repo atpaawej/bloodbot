@@ -1116,3 +1116,39 @@ the composer after closing that picker. The complete rerun above passed.
 Existing concurrent provider-picker edits were preserved. The pre-existing
 modified `tools/ci/__pycache__/bloodbot_e2e.cpython-314.pyc` was left untouched by
 this implementation. No commit or push.
+
+## Unified provider picker and persistent custom providers (2026-12-27)
+
+Final real pass: `bash tools/ci/verify.sh` exited **0** against the built
+`build/bloodbot`, temporary workspace/state directories, and local HTTP stand-ins.
+
+- `blood check`: passed.
+- Harness self-tests: **2/2** passed.
+- Native tests: **200 picked, 200 executed, 200 passed, 0 failed, 0 skipped, 0 refused**.
+- Native binary build: passed.
+- CLI/PTY scenarios: **13/13** passed (`help`, `tools`, `error`,
+  `codex_responses`, `anthropic_messages`, `pty`, `sessions`, `login_wizard`,
+  `slash_menu`, `codex_oauth`, `visual_streaming`, `tui_reliability`, `mcp`).
+
+The real PTY pass filtered `/providers` to the unified OpenAI entry and opened
+its two auth options. It created a custom provider from `/login` with a masked
+key and live models, accepted the prefilled hostname/port slug, checked
+`providers.json`, `provider.json`, and `auth.json`, restarted the binary to
+verify custom identity/credential resolution and `/models`, and selected the
+saved provider through `/providers`. It also created a second provider through
+`/providers` using an empty key, an empty models response, a manual model ID,
+and an edited slug. The PTY checks retained terminal restoration and no
+alternate-screen assertions. Existing `config.json` selection storage is kept
+in sync for compatibility; restart prefers `provider.json`.
+
+Intermediate runs: the initial implementation passed 13/13 scenarios. One
+subsequent native run refused execution after sources were edited during the
+run (0 executed, 201 refused); it was superseded by the clean final pass. An
+expanded PTY run passed 12/13 because its new assertion expected an offscreen
+picker row before filtering; the harness was corrected to filter visibly.
+Neither intermediate result was used as final proof.
+
+Remaining limitations: real paid provider endpoints and real third-party OAuth
+accounts were not contacted; local stand-ins preserve the safe boundary. No
+commits or pushes were made. The existing tracked `tools/ci/__pycache__` change
+remains unstaged.

@@ -240,6 +240,9 @@ pub fn provider_state_path(state_dir: str) -> str {
 }
 
 pub fn load_provider_state(state_dir: str) -> Option<SavedProviderState> needs { std.sys.Fs } {
+    let primary: Option<SavedProviderState> = try { .Some(std.json.decode<SavedProviderState>(std.sys.Fs.read_text(std.path.join(state_dir, "provider.json"))?)?) }
+    catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None, std.json.Bad { .. } => .None }
+    if primary.is_some() { return primary }
     try { .Some(std.json.decode<SavedProviderState>(std.sys.Fs.read_text(provider_state_path(state_dir))?)?) }
     catch {
         std.sys.IoError { .. } => .None,
@@ -252,6 +255,7 @@ pub fn save_provider_state(state_dir: str, state: SavedProviderState) needs { st
     try {
         std.sys.Fs.make_dir_all(state_dir)?
         std.sys.write_text(provider_state_path(state_dir), std.json.encode(state))?
+        std.sys.write_text(std.path.join(state_dir, "provider.json"), std.json.encode(state))?
     } catch { std.sys.IoError { .. } => fail bot_err("Cannot save provider selection") }
 }
 
@@ -299,5 +303,52 @@ pub fn find_models_cache(entries: std.Vec<CachedModels>, provider_id: str) -> Op
     for entry in entries {
         if entry.provider_id == provider_id { return .Some(entry.clone()) }
     }
+    .None
+}
+
+@derive(std.Eq, std.Json)
+pub struct CustomProviderSpec { id: str, name: str, base_url: str, default_model: str }
+
+pub fn slugify_provider_id(base_url: str) -> str {
+    let host = base_url.replace("https://", "").replace("http://", "").split("/")[0].clone()
+    if host.is_empty() { return "custom" }
+    let parts = host.split(":")
+    let hostname = parts[0].clone()
+    if hostname == "localhost" || (hostname.byte(0) >= 48 && hostname.byte(0) <= 57) {
+        return if parts.len() > 1 { "custom-${parts[1]}" } else { "custom" }
+    }
+    if hostname.starts_with("api.") { hostname = hostname[4..hostname.len()].clone() }
+    for suffix in [".com", ".ai", ".xyz", ".io", ".dev", ".org", ".net"] {
+        if hostname.ends_with(suffix) { hostname = hostname[0..hostname.len() - suffix.len()].clone(); break }
+    }
+    let out = ""
+    let i: u64 = 0
+    while i < hostname.len() {
+        let b = hostname.byte(i)
+        if b >= 65 && b <= 90 { b = b + 32 }
+        if (b >= 97 && b <= 122) || (b >= 48 && b <= 57) { out.push(std.text.from_utf8_lossy([b])) }
+        else if !out.is_empty() && !out.ends_with("-") { out.push("-") }
+        i = i + 1
+    }
+    while out.ends_with("-") { out = out[0..out.len() - 1].clone() }
+    if out.is_empty() { "custom" } else { out }
+}
+
+pub fn load_custom_providers(state_dir: str) -> std.Vec<CustomProviderSpec> needs { std.sys.Fs } {
+    try { std.json.decode<std.Vec<CustomProviderSpec>>(std.sys.Fs.read_text(std.path.join(state_dir, "providers.json"))?)? }
+    catch { std.sys.IoError { .. } => [], std.Malformed { .. } => [], std.json.Bad { .. } => [] }
+}
+pub fn save_custom_providers(state_dir: str, items: std.Vec<CustomProviderSpec>) needs { std.sys.Fs } fails { BotError } {
+    try { std.sys.Fs.make_dir_all(state_dir)?; std.sys.write_text(std.path.join(state_dir, "providers.json"), std.json.encode(items))? }
+    catch { std.sys.IoError { .. } => fail bot_err("Cannot save custom providers") }
+}
+pub fn upsert_custom_provider(items: std.Vec<CustomProviderSpec>, spec: CustomProviderSpec) -> std.Vec<CustomProviderSpec> {
+    let out: std.Vec<CustomProviderSpec> = []
+    for old in items { if old.id != spec.id { out.push(old.clone()) } }
+    out.push(spec.clone())
+    out
+}
+pub fn find_custom_provider(items: std.Vec<CustomProviderSpec>, id: str) -> Option<CustomProviderSpec> {
+    for item in items { if item.id == id { return .Some(item.clone()) } }
     .None
 }

@@ -32,7 +32,7 @@ def server(error=False, tools=False, mcp=False):
                 origin=f'http://127.0.0.1:{self.server.server_port}'
                 payload=json.dumps({'authorization_endpoint':origin+'/authorize','token_endpoint':origin+'/oauth/token'}).encode()
                 self.send_response(200); self.send_header('Content-Length',str(len(payload))); self.end_headers(); self.wfile.write(payload); return
-            payload=json.dumps({'data':[{'id':'server-dynamic-model-1'},{'id':'server-dynamic-model-2'}]}).encode()
+            payload=json.dumps({'data': []} if self.path == '/empty/models' else {'data':[{'id':'server-dynamic-model-1'},{'id':'server-dynamic-model-2'}]}).encode()
             self.send_response(200); self.send_header('Content-Length',str(len(payload))); self.end_headers(); self.wfile.write(payload)
         def do_POST(self):
             if self.path == '/oauth/token':
@@ -987,7 +987,7 @@ for line in sys.stdin:
                     return
                 if kind=='login_wizard':
                     expect('\x1b[?2004h'); expect('❯')
-                    for command, expected in [('/login','openrouter'),('custom','Base URL'),(url,'API key'),('wiz-secret-999','server-dynamic-model-1'),('','Connected:'),('hello wizard','E2E_FINAL_REPLY')]:
+                    for command, expected in [('/login','OpenRouter'),('custom','Base URL'),(url,'API key'),('wiz-secret-999','server-dynamic-model-1'),('','Provider ID'),('','Connected:'),('hello wizard','E2E_FINAL_REPLY')]:
                         raw.clear()
                         if command=='wiz-secret-999':
                             os.write(master,command.encode())
@@ -1003,11 +1003,31 @@ for line in sys.stdin:
                         if command=='wiz-secret-999':
                             expect('(live)'); assert 'wiz-secret-999' not in raw.decode(errors='replace')
                         expect('\x1b[?2004h')
+                    saved_custom = json.loads((state/'providers.json').read_text())
+                    assert len(saved_custom) == 1 and saved_custom[0]['id'].startswith('custom-'), saved_custom
+                    assert saved_custom[0]['base_url'] == url and saved_custom[0]['default_model'] == 'server-dynamic-model-1', saved_custom
+                    assert 'custom:' + saved_custom[0]['id'] in (state/'auth.json').read_text()
                     assert '1. OpenRouter' not in raw.decode(errors='replace')
                     assert stat.S_IMODE((state/'auth.json').stat().st_mode)==0o600
                     assert 'wiz-secret-999' in (state/'auth.json').read_text()
                     assert any(path=='/v1/models' and body['authorization']=='Bearer wiz-secret-999' for path,body in requests)
                     assert any(path=='/v1/chat/completions' and body['authorization']=='Bearer wiz-secret-999' and body['model']=='server-dynamic-model-1' for path,body in requests)
+                    # A fresh process resolves persisted custom identity and credentials.
+                    restart_env = dict(env)
+                    restart_env.pop('BLOODBOT_BASE_URL', None)
+                    code, out = run(binary, restart_env, input='/status\n/models\n/quit\n')
+                    assert code == 0 and 'custom:' + saved_custom[0]['id'] in out and 'server-dynamic-model-1' in out, out
+                    assert json.loads((state/'provider.json').read_text())['provider_id'] == 'custom:' + saved_custom[0]['id']
+                    raw.clear(); os.write(master,b'/providers\r'); expect('OpenRouter')
+                    os.write(master, saved_custom[0]['id'].encode() + b'\r'); expect('Provider: custom:')
+                    # The /providers entry also supports no key and a manual model fallback.
+                    empty_url = url.removesuffix('/v1') + '/empty'
+                    for command, expected in [('/providers', 'OpenRouter'), ('Add custom', 'Base URL'), (empty_url, 'API key'), ('', 'Type a model id'), ('manual-model', 'Provider ID'), ('\x03local-manual', 'Connected: custom:local-manual')]:
+                        raw.clear(); os.write(master, (command+'\r').encode()); expect(expected)
+                    custom_items = json.loads((state/'providers.json').read_text())
+                    assert len(custom_items) == 2 and custom_items[1]['default_model'] == 'manual-model', custom_items
+                    assert 'custom:local-manual' not in (state/'auth.json').read_text()
+                    assert any(path == '/empty/models' and not body['authorization'] for path, body in requests)
                     os.write(master,b'/quit\r'); expect('Goodbye.'); assert child.wait(timeout=5)==0
                     assert termios.tcgetattr(slave)==original_attrs
                     assert not screen.saw_alt_screen
@@ -1017,6 +1037,15 @@ for line in sys.stdin:
                 for command, expected in [('hello','E2E_FINAL_REPLY'),('/help','show commands'),('/providers','OpenRouter'),('/models\r','Model:'),('/status','Auth:'),('/new','new session')]:
                     raw.clear(); os.write(master,(command+'\r').encode()); expect(expected)
                     if command == '/providers':
+                        # Filtering the real provider picker must reveal one unified OpenAI row.
+                        raw.clear(); os.write(master, b'OpenAI'); expect('OpenAI')
+                        deadline = time.time() + 0.3
+                        while time.time() < deadline:
+                            if select.select([master],[],[],.05)[0]:
+                                data=os.read(master,65536); raw.extend(data); screen.feed(data)
+                        assert 'openai-codex' not in screen.text(), screen.text()
+                        os.write(master, b'\r'); expect('ChatGPT / Codex OAuth'); expect('OpenAI API key')
+                        assert 'Grok API key' not in screen.text(), screen.text()
                         raw.clear(); os.write(master, b'\x1b'); expect('\x1b[?2004h')
                     if command == 'hello':
                         assert '❯ hello' in screen.text() or '> hello' in screen.text(), screen.text()

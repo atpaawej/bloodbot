@@ -165,3 +165,21 @@ test "providers parse Codex models slug catalog and filter hidden entries" {
     let parsed = parse_models_response_json(body)?
     assert parsed == ["gpt-5.3-codex", "gpt-5.2-codex"]
 }
+
+
+test "custom provider slugs use hostname and local port" {
+    assert slugify_provider_id("https://api.together.xyz/v1") == "together"
+    assert slugify_provider_id("http://127.0.0.1:1234/v1") == "custom-1234"
+    assert slugify_provider_id("https://my-gateway.example.com/v1") == "my-gateway-example"
+    assert slugify_provider_id("") == "custom"
+}
+
+test "custom provider JSON roundtrip and upsert" {
+    let a = CustomProviderSpec { id: "test", name: "Test", base_url: "http://localhost/v1", default_model: "model" }
+    assert std.json.decode<CustomProviderSpec>(std.json.encode(a))? == a
+    let b = a.clone()
+    b.default_model = "new"
+    assert upsert_custom_provider([a.clone(), a.clone()], b) == [b.clone()]
+    assert find_custom_provider([b.clone()], "test") == .Some(b.clone())
+    assert find_custom_provider([b.clone()], "missing").is_none()
+}
