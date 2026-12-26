@@ -7,14 +7,17 @@ pub layer DirectTools: Tools needs { std.sys.Fs, std.sys.Process, std.sys.Env, S
     }
 }
 
-pub layer InlineTuiUi(caps: TermCaps, is_tty: bool): Ui needs { std.sys.Stdio } {
+pub layer InlineTuiUi(caps: TermCaps, is_tty: bool, state_dir: str): Ui needs { std.sys.Stdio, std.sys.Fs } {
     fn emit(ev: Event) {
         // run_turn always emits Token(content) before Done(content).
-        // On a TTY, ToolStart commits the tool line and pins the composer
-        // footer below it during synchronous tool execution; ToolDone erases
-        // that footer and commits the result line so the next LLM call starts cleanly.
+        // When http_post_json_stream already streamed the reply live on a TTY,
+        // skip re-printing Event.Token so the reply appears exactly once.
         let text = match ev {
-            Event.Token(t) => if is_tty { "\x1b[?2026h\x1b[?25l\r\x1b[2K\n${render_md_block(t, caps)}\x1b[?25h\x1b[?2026l" } else { "\n${render_md_block(t, caps)}" },
+            Event.Token(t) => {
+                if is_tty && consume_streamed_reply(state_dir) { "" }
+                else if is_tty { "\x1b[?2026h\x1b[?25l\r\x1b[2K\n${render_md_block(t, caps)}\x1b[?25h\x1b[?2026l" }
+                else { "\n${render_md_block(t, caps)}" }
+            },
             Event.ToolStart(_, _) => {
                 if is_tty {
                     let st = new_renderer()
@@ -121,7 +124,7 @@ pub fn main() {
                 }
             }
             let state_dir = cfg.state_dir.clone()
-            provide { jsonl_store(state_dir), OpenAiCurlLlm, DirectTools, InlineTuiUi(caps, is_tty) } {
+            provide { jsonl_store(state_dir.clone()), OpenAiCurlLlm, DirectTools, InlineTuiUi(caps, is_tty, state_dir) } {
                 if args.prompt.is_empty() { cli_repl(mut cfg, caps)? }
                 else { cli_turn(args.prompt, cfg)? }
             }

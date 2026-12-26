@@ -44,3 +44,48 @@ test "stream malformed JSON is returned as error" {
         assert !parse_sse_event_json("{} {}", wire).error.is_empty()
     }
 }
+test "stream tool call deltas across OpenAI Responses and Anthropic" {
+    let oai = parse_sse_event_json(r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"bash","arguments":"{\"cmd\":"}}]}}]}"#, .OpenAiChat)
+    assert oai.tool_calls.len() == 1
+    assert oai.tool_calls[0].id == "c1"
+    assert oai.tool_calls[0].name == "bash"
+    assert oai.tool_calls[0].args_json == r#"{"cmd":"#
+
+    let resp_add = parse_sse_event_json(r#"{"type":"response.output_item.added","item":{"type":"function_call","call_id":"c2","name":"read","arguments":""}}"#, .OpenAiResponses)
+    assert resp_add.tool_calls.len() == 1
+    assert resp_add.tool_calls[0].id == "c2"
+    assert resp_add.tool_calls[0].name == "read"
+
+    let resp_arg = parse_sse_event_json(r#"{"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{\"path\":\"a\"}"}"#, .OpenAiResponses)
+    assert resp_arg.tool_calls.len() == 1
+    assert resp_arg.tool_calls[0].args_json == r#"{"path":"a"}"#
+    assert parse_sse_event_json(r#"{"type":"response.reasoning_text.delta","delta":"step"}"#, .OpenAiResponses).thinking == "step"
+
+    let anth_start = parse_sse_event_json(r#"{"type":"content_block_start","content_block":{"type":"tool_use","id":"c3","name":"edit"}}"#, .Anthropic)
+    assert anth_start.tool_calls.len() == 1
+    assert anth_start.tool_calls[0].id == "c3"
+    assert anth_start.tool_calls[0].name == "edit"
+
+    let anth_arg = parse_sse_event_json(r#"{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{\"a\":1}"}}"#, .Anthropic)
+    assert anth_arg.tool_calls.len() == 1
+    assert anth_arg.tool_calls[0].args_json == r#"{"a":1}"#
+}
+test "stream commit boundary respects open code fences and blank lines" {
+    assert stream_find_commit_boundary("hello world") == 0
+    assert stream_find_commit_boundary("hello\nworld\n") == 0
+    let two = "first\n\nsecond"
+    assert stream_find_commit_boundary(two) == 7
+    assert two[0..7] == "first\n\n"
+    let fenced_open = "```rust\nfn main() {\n\nlet x = 1;\n"
+    assert stream_find_commit_boundary(fenced_open) == 0
+    let fenced_closed = "```rust\nfn main() {\n\n}\n```\n\nafter"
+    let b = stream_find_commit_boundary(fenced_closed)
+    assert b == 28
+    assert fenced_closed[b..fenced_closed.len()] == "after"
+    let table_open = "| a | b |\n| --- | --- |\n| 1 | 2 |\n"
+    assert stream_find_commit_boundary(table_open) == 0
+    let table_done = "| a | b |\n| --- | --- |\n| 1 | 2 |\n\nnext"
+    let tb = stream_find_commit_boundary(table_done)
+    assert tb == 35
+    assert table_done[tb..table_done.len()] == "next"
+}

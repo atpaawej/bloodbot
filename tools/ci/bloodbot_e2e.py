@@ -370,6 +370,8 @@ def scenario(binary, kind):
                     assert not screen.saw_alt_screen
                     return
                 if kind=='visual_streaming':
+                    token_gate = threading.Event()
+                    gate_state = {'released': False, 'chunks_sent': 0}
                     class SlowStreamHandler(http.server.BaseHTTPRequestHandler):
                         def log_message(self, *args): pass
                         def do_POST(self):
@@ -381,27 +383,37 @@ def scenario(binary, kind):
                             msgs = body.get('messages', [])
                             last_role = msgs[-1]['role'] if msgs else ''
                             last_content = msgs[-1].get('content', '') if msgs else ''
-                            if 'run slow tool' in last_content and last_role == 'user':
-                                chunks = [
-                                    ('data: ' + json.dumps({'choices': [{'delta': {'tool_calls': [{'index': 0, 'id': 'call_slow', 'type': 'function', 'function': {'name': 'bash', 'arguments': json.dumps({'command': 'sleep 0.6 && echo slow_tool_ok'})}}]}, 'finish_reason': 'tool_calls'}]}) + '\n\n', 0.05),
-                                    ('data: [DONE]\n\n', 0.02),
-                                ]
-                            elif last_role == 'tool':
-                                chunks = [
-                                    ('data: ' + json.dumps({'choices': [{'delta': {'content': 'TOOL_LOOP_DONE'}, 'finish_reason': 'stop'}]}) + '\n\n', 0.05),
-                                    ('data: [DONE]\n\n', 0.02),
-                                ]
-                            else:
-                                chunks = [
-                                    ('data: ' + json.dumps({'choices': [{'delta': {'reasoning_content': 'checking layout'}, 'finish_reason': None}]}) + '\n\n', 0.20),
-                                    ('data: ' + json.dumps({'choices': [{'delta': {'content': 'Hello **bold** — it’s `code` 🚀\n```txt\ninside\n```\n| Key | Val |\n|---|---|\n| OS | Linux |'}, 'finish_reason': 'stop'}]}) + '\n\n', 0.65),
-                                    ('data: [DONE]\n\n', 0.05),
-                                ]
-                            for chunk, delay in chunks:
-                                time.sleep(delay)
-                                data = chunk.encode()
+                            def write_sse(chunk_str):
+                                data = chunk_str.encode()
                                 self.wfile.write(f'{len(data):x}\r\n'.encode() + data + b'\r\n')
                                 self.wfile.flush()
+                            if 'run slow tool' in last_content and last_role == 'user':
+                                write_sse('data: ' + json.dumps({'choices': [{'delta': {'tool_calls': [{'index': 0, 'id': 'call_slow', 'type': 'function', 'function': {'name': 'bash', 'arguments': json.dumps({'command': 'sleep 0.6 && echo slow_tool_ok'})}}]}, 'finish_reason': 'tool_calls'}]}) + '\n\n')
+                                time.sleep(0.05)
+                                write_sse('data: [DONE]\n\n')
+                            elif last_role == 'tool':
+                                write_sse('data: ' + json.dumps({'choices': [{'delta': {'content': 'TOOL_LOOP_DONE'}, 'finish_reason': 'stop'}]}) + '\n\n')
+                                time.sleep(0.05)
+                                write_sse('data: [DONE]\n\n')
+                            else:
+                                time.sleep(0.20)
+                                write_sse('data: ' + json.dumps({'choices': [{'delta': {'reasoning_content': 'checking layout'}, 'finish_reason': None}]}) + '\n\n')
+                                time.sleep(0.15)
+                                write_sse('data: ' + json.dumps({'choices': [{'delta': {'content': 'TOK_ALPHA '}, 'finish_reason': None}]}) + '\n\n')
+                                gate_state['chunks_sent'] = 1
+                                # True real-time token gate: hold Chunk 2 until the PTY reader confirms TOK_ALPHA is on-screen.
+                                gate_state['released'] = token_gate.wait(timeout=5.0)
+                                table_md = (
+                                    "| Task | Details |\n"
+                                    "|---|---|\n"
+                                    "| OS | Linux |\n"
+                                    "| Meeting | Review tomorrow's calendar and prepare a linked brief for each external meeting. |"
+                                )
+                                chunk2 = 'TOK_BETA Hello **bold** — it’s `code` 🚀\n```txt\ninside\n```\n' + table_md
+                                write_sse('data: ' + json.dumps({'choices': [{'delta': {'content': chunk2}, 'finish_reason': 'stop'}]}) + '\n\n')
+                                gate_state['chunks_sent'] = 2
+                                time.sleep(0.05)
+                                write_sse('data: [DONE]\n\n')
                             self.wfile.write(b'0\r\n\r\n'); self.wfile.flush()
                     ssrv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), SlowStreamHandler)
                     sthr = threading.Thread(target=ssrv.serve_forever, daemon=True); sthr.start()
@@ -434,6 +446,15 @@ def scenario(binary, kind):
                                 data = os.read(master, 65536); raw.extend(data); screen.feed(data)
                         mid_stream_rows = [i for i, row in enumerate(screen.lines) if ''.join(row).startswith('❯ follow up')]
                         assert mid_stream_rows and screen.row == mid_stream_rows[-1] and screen.col == 2 + len('follow up'), (screen.row, screen.col, mid_stream_rows, screen.text())
+                        # Wait until TOK_ALPHA reaches the live terminal screen BEFORE releasing Chunk 2!
+                        alpha_deadline = time.monotonic() + 5
+                        while 'TOK_ALPHA' not in screen.text():
+                            assert time.monotonic() < alpha_deadline, f'TOK_ALPHA never appeared live before gate!\n{screen.text()}'
+                            if select.select([master], [], [], 0.05)[0]:
+                                data = os.read(master, 65536); raw.extend(data); screen.feed(data)
+                        assert 'TOK_BETA' not in screen.text(), f'TOK_BETA appeared before token gate was released!\n{screen.text()}'
+                        assert gate_state['chunks_sent'] == 1, gate_state
+                        token_gate.set()
                         expect('inside')
                         expect('\x1b[?2004h')
                         time.sleep(0.15)
@@ -441,6 +462,9 @@ def scenario(binary, kind):
                             data = os.read(master, 65536); raw.extend(data); screen.feed(data)
                         stream_raw = raw.decode(errors='replace')
                         rendered = screen.text()
+                        assert gate_state['released'], 'token_gate timed out before PTY released Chunk 2'
+                        assert rendered.count('TOK_ALPHA') == 1, rendered
+                        assert 'TOK_BETA' in rendered, rendered
                         # Draft typed mid-stream MUST survive into the post-stream composer!
                         post_prompt_rows = [i for i, row in enumerate(screen.lines) if ''.join(row).startswith('❯ follow up')]
                         assert post_prompt_rows, rendered
@@ -455,6 +479,16 @@ def scenario(binary, kind):
                                 assert not any(token in line for token in ('###', '|---|', '**bold**')), line
                         assert all(x in rendered for x in ('┌', '│', '└', 'OS', 'Linux')), rendered
                         assert '|---|' not in rendered, rendered
+                        # Every rendered Markdown table border/row line on the 120-col screen must have exact matching width < 120.
+                        # Exclude the fenced code block gutter line ('│ inside').
+                        table_lines = [
+                            line for line in rendered.splitlines()
+                            if any(ch in line for ch in ('┌', '│', '├', '└')) and line.strip() != '│ inside'
+                        ]
+                        assert len(table_lines) >= 6, list(enumerate(table_lines))
+                        table_widths = [len(line) for line in table_lines]
+                        assert all(w < 120 for w in table_widths) and len(set(table_widths)) == 1, list(zip(table_widths, table_lines))
+                        assert 'linked brief for each external meeting.' in rendered, rendered
                         # 1. User band uses neutral gray (#2a2a2a) and spans >= 110 visible cols (NOT stuck at 80!)
                         assert '\x1b[48;2;42;42;42m' in stream_raw, stream_raw
                         band_match = re.search(r'\x1b\[48;2;42;42;42m(.*?show markdown.*?)\x1b\[0m', stream_raw)
@@ -499,6 +533,7 @@ def scenario(binary, kind):
                         assert termios.tcgetattr(slave) == original_attrs
                         return
                     finally:
+                        token_gate.set()
                         ssrv.shutdown(); ssrv.server_close(); sthr.join()
                 if kind=='codex_oauth':
                     import socket, urllib.parse

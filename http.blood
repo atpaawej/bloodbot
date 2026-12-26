@@ -67,6 +67,7 @@ pub struct StreamHandoff {
     draft: str = "",
     queued: std.Vec<str> = [],
     cancelled: bool = false,
+    streamed_reply: bool = false,
 }
 
 pub struct StreamResult {
@@ -74,16 +75,19 @@ pub struct StreamResult {
     draft: str,
     queued: std.Vec<str>,
     cancelled: bool,
+    streamed_reply: bool,
 }
 
 priv struct LiveSseDelta {
     text: str,
     thinking: str,
     tool_call: bool,
+    tool_name: str,
+    tool_args: str,
 }
 
 priv fn extract_live_sse_delta(data: str) -> LiveSseDelta {
-    let empty = LiveSseDelta { text: "", thinking: "", tool_call: false }
+    let empty = LiveSseDelta { text: "", thinking: "", tool_call: false, tool_name: "", tool_args: "" }
     if data.is_empty() || data == "[DONE]" { return empty }
     try {
         let bytes = std.bytes.of_str(data)
@@ -91,6 +95,8 @@ priv fn extract_live_sse_delta(data: str) -> LiveSseDelta {
         let text = ""
         let thinking = ""
         let tool_call = false
+        let tool_name = ""
+        let tool_args = ""
         let kind = root.str_or("type", "")?
         if root.opt_field("choices")? is .Some(choices) {
             if choices.next_elem()? is .Some(choice) {
@@ -98,7 +104,15 @@ priv fn extract_live_sse_delta(data: str) -> LiveSseDelta {
                     text = delta.str_or("content", "")?
                     thinking = delta.str_or("reasoning_content", "")?
                     if thinking.is_empty() { thinking = delta.str_or("reasoning", "")? }
-                    if delta.opt_field("tool_calls")? is .Some(_) { tool_call = true }
+                    if delta.opt_field("tool_calls")? is .Some(parts) {
+                        tool_call = true
+                        if parts.next_elem()? is .Some(part) {
+                            if part.opt_field("function")? is .Some(f) {
+                                tool_name = f.str_or("name", "")?
+                                tool_args = f.str_or("arguments", "")?
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -108,25 +122,136 @@ priv fn extract_live_sse_delta(data: str) -> LiveSseDelta {
         }
         if kind == "content_block_delta" {
             if root.opt_field("delta")? is .Some(delta) {
+                let dty = delta.str_or("type", "")?
                 let dt = delta.str_or("text", "")?
                 let dk = delta.str_or("thinking", "")?
                 if !dt.is_empty() { text = dt }
                 if !dk.is_empty() { thinking = dk }
+                if dty == "input_json_delta" {
+                    tool_call = true
+                    tool_args = delta.str_or("partial_json", "")?
+                }
             }
         }
-        if kind == "response.function_call_arguments.delta" { tool_call = true }
+        if kind == "response.function_call_arguments.delta" {
+            tool_call = true
+            tool_args = root.str_or("delta", "")?
+        }
         if kind == "response.output_item.added" {
             if root.opt_field("item")? is .Some(item) {
-                if item.str_or("type", "")? == "function_call" { tool_call = true }
+                if item.str_or("type", "")? == "function_call" {
+                    tool_call = true
+                    tool_name = item.str_or("name", "")?
+                    tool_args = item.str_or("arguments", "")?
+                }
             }
         }
         if kind == "content_block_start" {
             if root.opt_field("content_block")? is .Some(block) {
-                if block.str_or("type", "")? == "tool_use" { tool_call = true }
+                if block.str_or("type", "")? == "tool_use" {
+                    tool_call = true
+                    tool_name = block.str_or("name", "")?
+                }
             }
         }
-        LiveSseDelta { text, thinking, tool_call }
+        LiveSseDelta { text, thinking, tool_call, tool_name, tool_args }
     } catch { std.json.Bad { .. } => empty }
+}
+
+// Returns the byte offset immediately after the last blank line (\n\n) that is
+// outside an open ``` code fence (and after at least one content line).
+pub fn stream_find_commit_boundary(text: str) -> u64 {
+    let boundary: u64 = 0
+    let in_fence = false
+    let has_content = false
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == 10 {
+            let line = text[start..i].clone()
+            let trimmed = line.trim()
+            if trimmed.starts_with("```") {
+                in_fence = !in_fence
+                has_content = true
+            } else if trimmed.is_empty() {
+                if !in_fence && has_content {
+                    boundary = i + 1
+                    has_content = false
+                }
+            } else {
+                has_content = true
+            }
+            start = i + 1
+        }
+        i = i + 1
+    }
+    boundary
+}
+
+priv fn stream_trim_end_newlines(s: str) -> str {
+    let end = s.len()
+    while end > 0 && (s.byte(end - 1) == 10 || s.byte(end - 1) == 13) {
+        end = end - 1
+    }
+    s[0..end].clone()
+}
+
+priv fn stream_tool_preview(name: str, args_json: str, caps: TermCaps) -> str {
+    let mark = if caps.unicode { "●" } else { "*" }
+    let summary = format_tool_summary(name, args_json)
+    let max_w = if caps.width > 5 { caps.width - 5 } else { 0 }
+    let shown = if max_w == 0 { "" } else { clamp_cols(summary, max_w) }
+    if !caps.color { return "  ${mark} ${shown}" }
+    "  ${tui_style("\x1b[39m", mark, caps)} ${shown}"
+}
+
+priv fn stream_build_footer(
+    live_tail: str,
+    live_tool_name: str,
+    live_tool_args: str,
+    thought: str,
+    collapsed: bool,
+    queued: std.Vec<str>,
+    draft_text: str,
+    has_answer: bool,
+    verb_idx: u64,
+    elapsed_ms: u64,
+    caps: TermCaps,
+    cols: u64,
+    rows: u64,
+) -> (str, u64, u64) {
+    let frame_idx = elapsed_ms / 125
+    let glyph = tui_style(blood_theme().crimson, pulse_glyph(frame_idx, caps.unicode), caps)
+    let dots = if caps.unicode { "…" } else { "..." }
+    let label = if has_answer { "Writing${dots}" } else { "${activity_verb(verb_idx)}${dots}" }
+    let elapsed_s = tui_style(blood_theme().muted, "(${elapsed_ms / 1000}.${(elapsed_ms % 1000) / 100}s)", caps)
+    let footer = ""
+    let trimmed_tail = stream_trim_end_newlines(live_tail)
+    if !trimmed_tail.is_empty() {
+        let rendered_tail = render_md_block(trimmed_tail, caps)
+        if !rendered_tail.is_empty() {
+            footer.push("${rendered_tail}\n")
+        }
+    }
+    if !live_tool_name.is_empty() {
+        footer.push("${stream_tool_preview(live_tool_name, live_tool_args, caps)}\n")
+    }
+    footer.push("${glyph} ${label} ${elapsed_s}")
+    if !thought.is_empty() && !collapsed {
+        let tw = render_thought_window(thought, 3, caps)
+        if !tw.is_empty() { footer.push("\n${tw}") }
+    }
+    footer.push("\n")
+    if !queued.is_empty() {
+        let ql = render_queued_line(stream_queued_summary(queued), caps)
+        if !ql.is_empty() { footer.push("\n${ql}") }
+    }
+    let comp = render_prompt_sized(PromptSpec { title: "", input: draft_text.clone(), mask: false, items: [], selected: 0, empty_hint: "" }, caps, TermSize { cols, rows })
+    let comp_rows = visual_rows(comp, cols)
+    let cursor_up = prompt_cursor_up_sized(comp_rows, false, draft_text, caps)
+    let cursor_col = prompt_cursor_col(draft_text, caps)
+    footer.push("\n${comp}")
+    (footer, cursor_up, cursor_col)
 }
 
 priv fn stream_write_tty(s: str) needs { C } {
@@ -218,6 +343,11 @@ pub fn http_post_json_stream(url: str, headers: std.Vec<str>, body: str, timeout
     let last_event_ms: u64 = 0
     let thought = ""
     let answer = ""
+    let committed_len: u64 = 0
+    let did_commit_reply = false
+    let streamed_reply = false
+    let live_tool_name = ""
+    let live_tool_args = ""
     let body_buf = std.bytes.Bytes.new()
     let sse_pending = std.bytes.Bytes.new()
     let sse = new_sse_buffer()
@@ -227,6 +357,11 @@ pub fn http_post_json_stream(url: str, headers: std.Vec<str>, body: str, timeout
     let queued: std.Vec<str> = []
     let verb_idx: u64 = 0
     let verb_bucket_prev: u64 = 0
+    let last_frame_idx: u64 = 999999999
+    let last_render_ms: u64 = 0
+    let force_render = true
+    let dirty_render = false
+    let first_frame = true
     let net_buf = std.bytes.Bytes.zeroed(8192)
     let in_buf = std.bytes.Bytes.zeroed(1024)
     let net_done = false
@@ -238,42 +373,52 @@ pub fn http_post_json_stream(url: str, headers: std.Vec<str>, body: str, timeout
             let elapsed_ms = std.time.Timer.elapsed_ms(timer)
             let frame_idx = elapsed_ms / 125
             let verb_bucket = elapsed_ms / 2500
+            if frame_idx != last_frame_idx {
+                last_frame_idx = frame_idx
+                force_render = true
+            }
             if verb_bucket != verb_bucket_prev {
                 verb_bucket_prev = verb_bucket
                 verb_idx = pick_activity_verb(verb_idx, verb_bucket + elapsed_ms)
+                force_render = true
             }
-            caps.width = cols
-            let glyph = tui_style(blood_theme().crimson, pulse_glyph(frame_idx, caps.unicode), caps)
-            let dots = if caps.unicode { "…" } else { "..." }
-            let label = if !answer.is_empty() { "Writing${dots}" } else { "${activity_verb(verb_idx)}${dots}" }
-            let elapsed_s = tui_style(blood_theme().muted, "(${elapsed_ms / 1000}.${(elapsed_ms % 1000) / 100}s)", caps)
-            let footer = "${glyph} ${label} ${elapsed_s}"
-            if !thought.is_empty() && !collapsed {
-                let tw = render_thought_window(thought, 3, caps)
-                if !tw.is_empty() { footer.push("\n${tw}") }
+            let since_render = if elapsed_ms > last_render_ms { elapsed_ms - last_render_ms } else { 0 }
+            if force_render || (dirty_render && since_render >= 30) {
+                caps.width = cols
+                let draft_text = decode_display_utf8(draft_bytes)
+                let live_tail = if committed_len < answer.len() { answer[committed_len..answer.len()].clone() } else { "" }
+                let (footer, cursor_up, cursor_col) = stream_build_footer(
+                    live_tail, live_tool_name, live_tool_args, thought, collapsed,
+                    queued, draft_text, !answer.is_empty(), verb_idx, elapsed_ms, caps, cols, rows,
+                )
+                let frame = set_footer_frame_sized(mut renderer, footer, cols, prev_cols, cursor_up, cursor_col)
+                prev_cols = cols
+                if !frame.is_empty() {
+                    if first_frame {
+                        stream_write_tty("\r\x1b[2K${frame}")
+                        first_frame = false
+                    } else {
+                        stream_write_tty(frame)
+                    }
+                }
+                last_render_ms = elapsed_ms
+                force_render = false
+                dirty_render = false
             }
-            footer.push("\n")
-            if !queued.is_empty() {
-                let ql = render_queued_line(stream_queued_summary(queued), caps)
-                if !ql.is_empty() { footer.push("\n${ql}") }
-            }
-            let draft_text = decode_display_utf8(draft_bytes)
-            let comp = render_prompt_sized(PromptSpec { title: "", input: draft_text.clone(), mask: false, items: [], selected: 0, empty_hint: "" }, caps, TermSize { cols, rows })
-            let comp_rows = visual_rows(comp, cols)
-            let cursor_up = prompt_cursor_up_sized(comp_rows, false, draft_text, caps)
-            let cursor_col = prompt_cursor_col(draft_text, caps)
-            footer.push("\n${comp}")
-            let frame = set_footer_frame_sized(mut renderer, footer, cols, prev_cols, cursor_up, cursor_col)
-            prev_cols = cols
-            stream_write_tty(frame)
         }
 
-        let ev = C.wait(wait_ms)
+        let cur_wait: i32 = if raw_ok && dirty_render {
+            let now_w = std.time.Timer.elapsed_ms(timer)
+            let sr = if now_w > last_render_ms { now_w - last_render_ms } else { 0 }
+            if sr >= 30 { 1 } else { (30 - sr).to_i32() }
+        } else { wait_ms }
+        let ev = C.wait(cur_wait)
         if (ev & EV_RESIZE) != 0 {
             let sp = C.term_size()
             cols = stream_term_cols(sp)
             rows = stream_term_rows(sp)
             prev_cols = 0
+            force_render = true
         }
         if (ev & EV_QUIT) != 0 {
             cancelled = true
@@ -287,6 +432,7 @@ pub fn http_post_json_stream(url: str, headers: std.Vec<str>, body: str, timeout
                 let rn = C.term_read(mut in_buf.slice_mut(0, 1024))
                 if rn <= 0 { break }
                 got_stdin = true
+                force_render = true
                 let i: u64 = 0
                 let count = rn.to_u64()
                 while i < count {
@@ -364,6 +510,7 @@ pub fn http_post_json_stream(url: str, headers: std.Vec<str>, body: str, timeout
                                 thought_start_ms = std.time.Timer.elapsed_ms(timer)
                             }
                             thought.push(delta.thinking)
+                            dirty_render = true
                         }
                         if !delta.text.is_empty() || delta.tool_call {
                             if thought_started && !collapsed && raw_ok {
@@ -373,8 +520,45 @@ pub fn http_post_json_stream(url: str, headers: std.Vec<str>, body: str, timeout
                                 stream_write_tty("\x1b[?2026h\x1b[?25l${erased}${stream_thought_summary(t_ms, caps)}\n\n\x1b[?25h\x1b[?2026l")
                                 collapsed = true
                                 prev_cols = 0
+                                first_frame = false
+                                force_render = true
                             }
-                            answer.push(delta.text)
+                            if !delta.text.is_empty() {
+                                if delta.text.contains("\n") { force_render = true } else { dirty_render = true }
+                                answer.push(delta.text)
+                            }
+                            if delta.tool_call {
+                                if !delta.tool_name.is_empty() { live_tool_name.push(delta.tool_name) }
+                                if !delta.tool_args.is_empty() { live_tool_args.push(delta.tool_args) }
+                                dirty_render = true
+                            }
+                        }
+                    }
+                    if raw_ok && !answer.is_empty() {
+                        let boundary = stream_find_commit_boundary(answer)
+                        if boundary > committed_len {
+                            caps.width = cols
+                            let block_raw = answer[committed_len..boundary].clone()
+                            committed_len = boundary
+                            let block_trimmed = stream_trim_end_newlines(block_raw)
+                            if !block_trimmed.trim().is_empty() {
+                                let rendered_block = render_md_block(block_trimmed, caps)
+                                let elapsed_ms = std.time.Timer.elapsed_ms(timer)
+                                let draft_text = decode_display_utf8(draft_bytes)
+                                let live_tail = if committed_len < answer.len() { answer[committed_len..answer.len()].clone() } else { "" }
+                                let (footer, cursor_up, cursor_col) = stream_build_footer(
+                                    live_tail, live_tool_name, live_tool_args, thought, collapsed,
+                                    queued, draft_text, !answer.is_empty(), verb_idx, elapsed_ms, caps, cols, rows,
+                                )
+                                let frame = commit_above_footer(mut renderer, "${rendered_block}\n\n", footer, cols, cursor_up, cursor_col)
+                                prev_cols = cols
+                                stream_write_tty(frame)
+                                did_commit_reply = true
+                                first_frame = false
+                                last_render_ms = elapsed_ms
+                                force_render = false
+                                dirty_render = false
+                            }
                         }
                     }
                 }
@@ -405,6 +589,7 @@ pub fn http_post_json_stream(url: str, headers: std.Vec<str>, body: str, timeout
             draft: decode_display_utf8(draft_bytes),
             queued: move queued,
             cancelled: true,
+            streamed_reply: false,
         }
     }
     if net_err {
@@ -415,16 +600,48 @@ pub fn http_post_json_stream(url: str, headers: std.Vec<str>, body: str, timeout
         if detail.is_empty() { fail bot_err("HTTP streaming transport failed") }
         fail bot_err("HTTP streaming transport failed: ${detail}")
     }
+    let pv_rem = sse_pending.view_of()
+    if !pv_rem.is_empty() {
+        let rem_str = std.text.from_utf8_lossy(pv_rem)
+        for data in push_sse_chunk(mut sse, "${rem_str}\n") {
+            let delta = extract_live_sse_delta(data)
+            if !delta.text.is_empty() {
+                answer.push(delta.text)
+            }
+        }
+    }
     let status = C.net_status(h)
     C.net_close(h)
     closed = true
     if status <= 0 { fail bot_err("Invalid HTTP status") }
+    if raw_ok && !answer.is_empty() {
+        caps.width = cols
+        let erased = render_erase_footer(mut renderer)
+        let out_tail = ""
+        if thought_started && !collapsed {
+            let now_ms = std.time.Timer.elapsed_ms(timer)
+            let t_ms = if now_ms > thought_start_ms { now_ms - thought_start_ms } else { 0 }
+            out_tail.push("${stream_thought_summary(t_ms, caps)}\n\n")
+            collapsed = true
+        }
+        let rem = if committed_len < answer.len() { stream_trim_end_newlines(answer[committed_len..answer.len()].clone()) } else { "" }
+        if !rem.trim().is_empty() {
+            out_tail.push("${render_md_block(rem, caps)}\n")
+            streamed_reply = true
+        } else if did_commit_reply {
+            streamed_reply = true
+        }
+        if !erased.is_empty() || !out_tail.is_empty() {
+            stream_write_tty("\x1b[?2026h\x1b[?25l${erased}${out_tail}\x1b[?25h\x1b[?2026l")
+        }
+    }
     let body_text = std.text.from_utf8_lossy(body_buf.view_of())
     StreamResult {
         response: HttpResponse { status: status.to_u64(), body: body_text },
         draft: decode_display_utf8(draft_bytes),
         queued: move queued,
         cancelled: false,
+        streamed_reply,
     }
 }
 

@@ -639,3 +639,58 @@ JSONL integrity | True
 First E2E run exited 1 (11/12) because the new `visual_streaming` wait used `expect('❯ follow up')` against ANSI-colored `raw` bytes rather than rendered `screen.text()`; fixed the assertion loop in `bloodbot_e2e.py` before the passing full run above.
 
 Not verified: live paid-provider streaming, live Anthropic SSE, interactive queued-follow-up and Esc-cancel PTY sub-scenarios, and macOS/arm64 execution. No commit or push.
+
+### Real-time token-gate streaming & aligned wide Markdown table E2E — 2026-12-26
+
+Target: `build/bloodbot` (Linux x86_64, Clang 21.1.8 + Blood 0.0.19), CLI and real 120×36 PTY inside temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR` with the local HTTP stand-in only. Owned files changed: `tools/ci/bloodbot_e2e.py`, `VERIFYING.md` (zero `.blood` edits).
+
+- **`tools/ci/bloodbot_e2e.py` (`visual_streaming`)**:
+  - Added a `threading.Event` **real-time token gate**: Chunk 1 sends `"TOK_ALPHA "` and blocks on `token_gate.wait(timeout=5.0)`. The PTY reader waits until `"TOK_ALPHA"` appears on the live terminal screen, asserts `"TOK_BETA"` is absent and `chunks_sent == 1`, and only then calls `token_gate.set()` to release Chunk 2.
+  - Chunk 2 includes `"TOK_BETA"`, inline Markdown/code/fenced block, and a wide 2-column table (`| Task | Details |`, `| OS | Linux |`, `| Meeting | Review tomorrow's calendar and prepare a linked brief for each external meeting. |`).
+  - Asserts every rendered table border/row line containing `┌`, `│`, `├`, or `└` (excluding the fenced code block gutter line `│ inside`) has exact matching width strictly `< 120` (observed: all 6 table lines exactly 94 columns), `len(table_lines) >= 6`, `rendered.count('TOK_ALPHA') == 1`, `'TOK_BETA' in rendered`, live mid-stream `follow up` draft survival, pulse glyphs, `∴ Thought for`, `?2026h`/`?2026l`/`?25l`/`?25h`, persistent mid-tool composer, zero alt-screen, and restored termios.
+  - First run exited 1 (11/12) only because the new `│` filter also matched the fenced code block gutter line (`│ inside`, width 8); excluded `│ inside` specifically so any wrapped table border still fails.
+
+Exact `bash tools/ci/verify.sh` output (**exit 0**, 19s):
+
+```text
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=157 executed=11 passed=157 failed=0 skipped=0 refused=0 cached=146
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+12/12 scenarios passed
+```
+
+Exact `python3 tools/ci/stress_100_e2e.py --binary build/bloodbot --turns 100` output (**exit 0**, 10s):
+
+```text
+Owned PID: 264028
+JSONL records: 240 / 240; exact ordering and unique final markers: PASS
+Metric | Result
+Completed turns | 100/100
+Latency ms min / median / p95 / max | 85.224 / 92.211 / 102.746 / 145.953
+RSS turn 1 | 13732 kB; delta +0 kB
+RSS turn 25 | 14112 kB; delta +380 kB
+RSS turn 50 | 14344 kB; delta +612 kB
+RSS turn 75 | 14344 kB; delta +612 kB
+RSS turn 100 | 14452 kB; delta +720 kB
+No alternate screen | True
+Terminal restored | True
+Exit code | 0
+JSONL integrity | True
+```
+
+Not verified: live paid-provider streaming, live Anthropic SSE, interactive queued-follow-up / Esc-cancel PTY sub-scenarios, and macOS/arm64 execution. No commit or push.
