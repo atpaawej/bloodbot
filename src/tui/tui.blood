@@ -681,6 +681,14 @@ pub fn prompt_cursor_col(displayed: str, caps: TermCaps) -> u64 {
     1 + std.num.min(budget, 2 + visible_width(rows[rows.len() - 1]))
 }
 
+pub fn prompt_cursor_pos_at(comp_rows_len: u64, has_items: bool, input: str, cursor_bytes: u64, caps: TermCaps) -> (u64, u64) {
+    let safe_pos = input.floor_char_boundary(std.num.min(cursor_bytes, input.len()))
+    let prefix = input[0..safe_pos].clone()
+    let up = prompt_cursor_up_sized(comp_rows_len, has_items, prefix, caps)
+    let col = prompt_cursor_col(prefix, caps)
+    (up, col)
+}
+
 priv fn truncate_ellipsis(text: str, max_cols: u64, unicode: bool) -> str {
     if max_cols == 0 { return "" }
     if visible_width(text) <= max_cols { return text.clone() }

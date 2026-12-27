@@ -83,9 +83,7 @@ pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_command
         return match cli_read_line(mut pending, mut eof)? { .Some(line) => .Submit(line), .None => .Eof }
     }
     let caps = caps.clone()
-    let input: std.Vec<u8> = []
-    let j: u64 = 0
-    while j < initial.len() { input.push(initial.byte(j)); j = j + 1 }
+    let ed = editor_buf_from_str(initial)
     let selected: u64 = 0
     let dismissed = false
     let parser = new_key_parser()
@@ -104,18 +102,22 @@ pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_command
     }
     let _ = C.term_write(render_bracketed_paste_on())
     while true {
-        let text = decode_display_utf8(input)
+        let text = editor_buf_text(ed)
         let choices = if live_commands { merge_command_and_skill_items(text, skills) } else { filter_picker_items(items, text) }
         let open = !dismissed && !choices.is_empty() && (!live_commands || (text.starts_with("/") && !text.contains(" ")))
         if selected >= choices.len() { selected = 0 }
         let packed = C.term_size()
         let size = TermSize { cols: term_cols_from(packed), rows: term_rows_from(packed) }
         caps.width = size.cols
-        let displayed = prompt_displayed(text, mask, caps)
         let rendered = render_prompt_sized(PromptSpec { title: title.clone(), input: text.clone(), mask, items: if open { choices.clone() } else { [] }, selected, empty_hint: if hint.is_empty() { empty_hint.clone() } else { hint.clone() } }, caps, size)
         let next_rows = screen_split_rows(rendered)
-        let cursor_up = prompt_cursor_up_sized(next_rows.len(), !title.is_empty(), displayed, caps)
-        let cursor_col = prompt_cursor_col(displayed, caps)
+        let (cursor_up, cursor_col) = if mask {
+            let safe_pos = text.floor_char_boundary(std.num.min(ed.cursor, text.len()))
+            let displayed_prefix = prompt_displayed(text[0..safe_pos].clone(), mask, caps)
+            prompt_cursor_pos_at(next_rows.len(), !title.is_empty(), displayed_prefix, displayed_prefix.len(), caps)
+        } else {
+            prompt_cursor_pos_at(next_rows.len(), !title.is_empty(), text, ed.cursor, caps)
+        }
         let frame = paint_diff(mut screen, [], next_rows, size.cols, cursor_up, cursor_col)
         if !frame.is_empty() { let _ = C.term_write(frame) }
         if pending.is_empty() {
@@ -138,11 +140,11 @@ pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_command
                         if confirm_exit_and_clear {
                             exit_at = 0
                             if open { dismissed = true; clear_at = 0; hint = "" }
-                            else if input.is_empty() { clear_at = 0; hint = "" }
+                            else if ed.bytes.is_empty() { clear_at = 0; hint = "" }
                             else {
                                 let now = cli_now_ms()
                                 if clear_at > 0 && now >= clear_at && now - clear_at <= 2000 {
-                                    input.clear(); selected = 0; dismissed = false; clear_at = 0; hint = ""
+                                    editor_clear(mut ed); selected = 0; dismissed = false; clear_at = 0; hint = ""
                                 } else { clear_at = now; hint = "Press Esc again to clear" }
                             }
                         } else { dismissed = true }
@@ -159,11 +161,11 @@ pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_command
                         if confirm_exit_and_clear {
                             exit_at = 0
                             if open { dismissed = true; clear_at = 0; hint = "" }
-                            else if input.is_empty() { clear_at = 0; hint = "" }
+                            else if ed.bytes.is_empty() { clear_at = 0; hint = "" }
                             else {
                                 let now = cli_now_ms()
                                 if clear_at > 0 && now >= clear_at && now - clear_at <= 2000 {
-                                    input.clear(); selected = 0; dismissed = false; clear_at = 0; hint = ""
+                                    editor_clear(mut ed); selected = 0; dismissed = false; clear_at = 0; hint = ""
                                 } else { clear_at = now; hint = "Press Esc again to clear" }
                             }
                         } else { dismissed = true }
@@ -182,7 +184,7 @@ pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_command
             let _ = flush_lone_escape(mut parser)
             exit_at = 0
             if open { dismissed = true; clear_at = cli_now_ms(); hint = "Press Esc again to clear" }
-            else { input.clear(); selected = 0; dismissed = false; clear_at = 0; hint = "" }
+            else { editor_clear(mut ed); selected = 0; dismissed = false; clear_at = 0; hint = "" }
             escape_wait = false
             continue
         }
@@ -201,15 +203,24 @@ pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_command
             .Some(key) => match key {
                 .Char(value) | .Paste(value) => {
                     let value = if live_commands && !mask { value.clone() } else { value.replace("\n", " ").replace("\r", " ") }
-                    let j: u64 = 0
-                    while j < value.len() { input.push(value.byte(j)); j = j + 1 }
+                    editor_insert_str(mut ed, value)
                     dismissed = false; selected = 0
                     continue
                 },
                 .Up | .CtrlP => { if open { selected = (selected + choices.len() - 1) % choices.len() }; continue },
                 .Down | .CtrlN => { if open { selected = (selected + 1) % choices.len() }; continue },
+                .Left => { editor_move_left(mut ed); continue },
+                .Right => { editor_move_right(mut ed); continue },
+                .WordLeft => { editor_move_word_left(mut ed); continue },
+                .WordRight => { editor_move_word_right(mut ed); continue },
+                .Home | .CtrlA => { editor_move_home(mut ed); continue },
+                .End | .CtrlE => { editor_move_end(mut ed); continue },
+                .Delete => { editor_delete(mut ed); dismissed = false; selected = 0; continue },
+                .CtrlW | .AltBackspace => { editor_delete_word_left(mut ed); dismissed = false; selected = 0; continue },
+                .CtrlU => { editor_kill_to_start(mut ed); dismissed = false; selected = 0; continue },
+                .CtrlK => { editor_kill_to_end(mut ed); dismissed = false; selected = 0; continue },
                 .Newline => {
-                    if live_commands && !mask { input.push(10); dismissed = false; selected = 0; continue }
+                    if live_commands && !mask { editor_insert_str(mut ed, "\n"); dismissed = false; selected = 0; continue }
                     13
                 },
                 .Enter => 13, .Backspace => 127, .Tab => 9, .CtrlC => 3, .CtrlD => 4,
@@ -224,10 +235,10 @@ pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_command
             continue
         }
         if byte == 3 {
-            if input.is_empty() { return if live_commands { .Eof } else { .Cancel } }
-            input.clear(); dismissed = false; selected = 0; continue
+            if ed.bytes.is_empty() { return if live_commands { .Eof } else { .Cancel } }
+            editor_clear(mut ed); dismissed = false; selected = 0; continue
         }
-        if byte == 4 && input.is_empty() { return .Eof }
+        if byte == 4 && ed.bytes.is_empty() { return .Eof }
         if byte == 10 || byte == 13 {
             if open {
                 if !live_commands { return .Pick(choices[selected].value.clone()) }
@@ -242,21 +253,15 @@ pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_command
         if open && byte == 9 {
             let completed = choices[selected].value.clone()
             if live_commands { for command in builtin_commands() { if command.name == completed && !command.args_hint.is_empty() { completed.push(" ") } } }
-            input.clear()
-            let j: u64 = 0
-            while j < completed.len() { input.push(completed.byte(j)); j = j + 1 }
+            ed = editor_buf_from_str(completed)
             dismissed = true
             continue
         }
         if byte == 127 || byte == 8 {
-            if !input.is_empty() {
-                let end = input.len() - 1
-                while end > 0 && input[end] >= 128 && input[end] < 192 { end = end - 1 }
-                input = input.slice(0, end)
-            }
+            editor_backspace(mut ed)
             dismissed = false; selected = 0
         } else if byte >= 32 {
-            input.push(byte); dismissed = false; selected = 0
+            editor_insert_bytes(mut ed, [byte]); dismissed = false; selected = 0
         }
     }
     .Eof

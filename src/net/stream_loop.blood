@@ -154,6 +154,7 @@ priv fn stream_build_footer(
     collapsed: bool,
     queued: std.Vec<str>,
     draft_text: str,
+    cursor_bytes: u64,
     has_answer: bool,
     verb_idx: u64,
     elapsed_ms: u64,
@@ -191,17 +192,15 @@ priv fn stream_build_footer(
     }
     let comp = render_prompt_sized(PromptSpec { title: "", input: draft_text.clone(), mask: false, items: [], selected: 0, empty_hint: "" }, caps, TermSize { cols, rows })
     let comp_rows = screen_split_rows(comp)
-    let cursor_up = prompt_cursor_up_sized(comp_rows.len(), false, draft_text, caps)
-    let cursor_col = prompt_cursor_col(draft_text, caps)
+    let (cursor_up, cursor_col) = prompt_cursor_pos_at(comp_rows.len(), false, draft_text, cursor_bytes, caps)
     for r in comp_rows { out.push(r.clone()) }
     (out, cursor_up, cursor_col)
 }
 
-priv fn stream_build_post_composer(draft_text: str, caps: TermCaps, cols: u64, rows: u64) -> (std.Vec<str>, u64, u64) {
+priv fn stream_build_post_composer(draft_text: str, cursor_bytes: u64, caps: TermCaps, cols: u64, rows: u64) -> (std.Vec<str>, u64, u64) {
     let comp = render_prompt_sized(PromptSpec { title: "", input: draft_text.clone(), mask: false, items: [], selected: 0, empty_hint: "" }, caps, TermSize { cols, rows })
     let comp_rows = screen_split_rows(comp)
-    let cursor_up = prompt_cursor_up_sized(comp_rows.len(), false, draft_text, caps)
-    let cursor_col = prompt_cursor_col(draft_text, caps)
+    let (cursor_up, cursor_col) = prompt_cursor_pos_at(comp_rows.len(), false, draft_text, cursor_bytes, caps)
     (comp_rows, cursor_up, cursor_col)
 }
 
@@ -220,13 +219,6 @@ priv fn stream_queued_summary(queued: std.Vec<str>) -> str {
     let latest = queued[queued.len() - 1]
     if queued.len() == 1 { latest.clone() }
     else { "${latest} (+${queued.len() - 1} more)" }
-}
-
-priv fn stream_pop_utf8_scalar(mut bytes: std.Vec<u8>) {
-    if bytes.is_empty() { return }
-    let end = bytes.len() - 1
-    while end > 0 && bytes[end] >= 128 && bytes[end] < 192 { end = end - 1 }
-    bytes = bytes.slice(0, end)
 }
 
 priv fn stream_term_cols(packed: i32) -> u64 {
@@ -308,6 +300,7 @@ pub fn http_post_json_stream_owned(
     let body_buf = std.bytes.Bytes.new()
     let sse_pending = std.bytes.Bytes.new()
     let sse = new_sse_buffer()
+    let ed = EditorBuf { bytes: draft_bytes.clone(), cursor: draft_bytes.len() }
     let key_parser = new_key_parser()
     let escape_wait = false
     let verb_idx: u64 = 0
@@ -339,11 +332,11 @@ pub fn http_post_json_stream_owned(
             let since_render = if elapsed_ms > last_render_ms { elapsed_ms - last_render_ms } else { 0 }
             if force_render || (dirty_render && since_render >= 30) {
                 cur_caps.width = cols
-                let draft_text = decode_display_utf8(draft_bytes)
+                let draft_text = editor_buf_text(ed)
                 let live_tail = if committed_len < answer.len() { answer[committed_len..answer.len()].clone() } else { "" }
                 let (next_rows, cursor_up, cursor_col) = stream_build_footer(
                     live_tail, live_tool_name, live_tool_args, thought, collapsed,
-                    queued, draft_text, !answer.is_empty(), verb_idx, elapsed_ms, cur_caps, cols, rows,
+                    queued, draft_text, ed.cursor, !answer.is_empty(), verb_idx, elapsed_ms, cur_caps, cols, rows,
                 )
                 let frame = paint_diff(mut screen, [], next_rows, cols, cursor_up, cursor_col)
                 stream_write_tty(frame)
@@ -392,15 +385,44 @@ pub fn http_post_json_stream_owned(
                         .None => {},
                         .Some(key) => match key {
                             .Char(s) | .Paste(s) => {
-                                let j: u64 = 0
-                                while j < s.len() { draft_bytes.push(s.byte(j)); j = j + 1 }
+                                editor_insert_str(mut ed, s)
+                                draft_bytes = ed.bytes.clone()
                             },
-                            .Newline => { draft_bytes.push(10) },
-                            .Backspace => { stream_pop_utf8_scalar(mut draft_bytes) },
+                            .Newline => {
+                                editor_insert_str(mut ed, "\n")
+                                draft_bytes = ed.bytes.clone()
+                            },
+                            .Backspace => {
+                                editor_backspace(mut ed)
+                                draft_bytes = ed.bytes.clone()
+                            },
+                            .Delete => {
+                                editor_delete(mut ed)
+                                draft_bytes = ed.bytes.clone()
+                            },
+                            .Left => { editor_move_left(mut ed) },
+                            .Right => { editor_move_right(mut ed) },
+                            .WordLeft => { editor_move_word_left(mut ed) },
+                            .WordRight => { editor_move_word_right(mut ed) },
+                            .Home | .CtrlA => { editor_move_home(mut ed) },
+                            .End | .CtrlE => { editor_move_end(mut ed) },
+                            .CtrlW | .AltBackspace => {
+                                editor_delete_word_left(mut ed)
+                                draft_bytes = ed.bytes.clone()
+                            },
+                            .CtrlU => {
+                                editor_kill_to_start(mut ed)
+                                draft_bytes = ed.bytes.clone()
+                            },
+                            .CtrlK => {
+                                editor_kill_to_end(mut ed)
+                                draft_bytes = ed.bytes.clone()
+                            },
                             .Enter => {
-                                let q = decode_display_utf8(draft_bytes).trim()
+                                let q = editor_buf_text(ed).trim()
                                 if !q.is_empty() {
                                     queued.push(q)
+                                    editor_clear(mut ed)
                                     draft_bytes.clear()
                                 }
                             },
@@ -496,11 +518,11 @@ pub fn http_post_json_stream_owned(
                     if raw_ok && !pending_commits.is_empty() {
                         cur_caps.width = cols
                         let elapsed_ms = std.time.Timer.elapsed_ms(timer)
-                        let draft_text = decode_display_utf8(draft_bytes)
+                        let draft_text = editor_buf_text(ed)
                         let live_tail = if committed_len < answer.len() { answer[committed_len..answer.len()].clone() } else { "" }
                         let (next_rows, cursor_up, cursor_col) = stream_build_footer(
                             live_tail, live_tool_name, live_tool_args, thought, collapsed,
-                            queued, draft_text, !answer.is_empty(), verb_idx, elapsed_ms, cur_caps, cols, rows,
+                            queued, draft_text, ed.cursor, !answer.is_empty(), verb_idx, elapsed_ms, cur_caps, cols, rows,
                         )
                         let frame = paint_diff(mut screen, pending_commits, next_rows, cols, cursor_up, cursor_col)
                         stream_write_tty(frame)
@@ -535,8 +557,8 @@ pub fn http_post_json_stream_owned(
         if raw_ok {
             cur_caps.width = cols
             let eof_commits: std.Vec<str> = []
-            let draft_text = decode_display_utf8(draft_bytes)
-            let (post_rows, post_up, post_col) = stream_build_post_composer(draft_text, cur_caps, cols, rows)
+            let draft_text = editor_buf_text(ed)
+            let (post_rows, post_up, post_col) = stream_build_post_composer(draft_text, ed.cursor, cur_caps, cols, rows)
             let frame = paint_diff(mut screen, eof_commits, post_rows, cols, post_up, post_col)
             stream_write_tty(frame)
         }
@@ -588,8 +610,8 @@ pub fn http_post_json_stream_owned(
                 streamed_reply = true
             }
         }
-        let draft_text = decode_display_utf8(draft_bytes)
-        let (post_rows, post_up, post_col) = stream_build_post_composer(draft_text, cur_caps, cols, rows)
+        let draft_text = editor_buf_text(ed)
+        let (post_rows, post_up, post_col) = stream_build_post_composer(draft_text, ed.cursor, cur_caps, cols, rows)
         let frame = paint_diff(mut screen, eof_commits, post_rows, cols, post_up, post_col)
         stream_write_tty(frame)
     }

@@ -82,7 +82,7 @@ test "keys CSI and SS3 navigation" {
 }
 
 test "keys unknown CSI mouse and overflow never leak" {
-    for s in ["\x1b[1;5C", "\x1b[<0;12;8M", "\x1b[?25h", "\x1bOP"] {
+    for s in ["\x1b[1;2C", "\x1b[<0;12;8M", "\x1b[?25h", "\x1bOP"] {
         let p = new_key_parser()
         let count: u64 = 0
         for b in std.bytes.of_str(s) {
@@ -146,4 +146,135 @@ test "keys display UTF8 preserves prefix" {
     assert decode_display_utf8([97, 228, 184]) == "a"
     assert decode_display_utf8([97, 240, 159, 154]) == "a"
     assert decode_display_utf8([97, 255]) == "a"
+}
+
+test "keys line editing controls and word motion" {
+    let p = new_key_parser()
+    assert push_key_byte(mut p, 1) == .Some(.CtrlA)
+    assert push_key_byte(mut p, 11) == .Some(.CtrlK)
+    assert push_key_byte(mut p, 21) == .Some(.CtrlU)
+    assert push_key_byte(mut p, 23) == .Some(.CtrlW)
+    assert keys_feed(mut p, "\x1b[1;5D") == .Some(.WordLeft)
+    assert keys_feed(mut p, "\x1b[5D") == .Some(.WordLeft)
+    assert keys_feed(mut p, "\x1b[1;3D") == .Some(.WordLeft)
+    assert keys_feed(mut p, "\x1bb") == .Some(.WordLeft)
+    assert keys_feed(mut p, "\x1b[1;5C") == .Some(.WordRight)
+    assert keys_feed(mut p, "\x1b[5C") == .Some(.WordRight)
+    assert keys_feed(mut p, "\x1b[1;3C") == .Some(.WordRight)
+    assert keys_feed(mut p, "\x1bf") == .Some(.WordRight)
+    assert keys_feed(mut p, "\x1b\x08") == .Some(.AltBackspace)
+    assert keys_feed(mut p, "\x1b\x7f") == .Some(.AltBackspace)
+    assert keys_feed(mut p, "x") == .Some(.Char("x"))
+}
+
+test "editor_buf ASCII mid-line insert and cursor ops" {
+    let ed = new_editor_buf()
+    assert editor_buf_text(ed) == ""
+    assert ed.cursor == 0
+    editor_insert_str(mut ed, "hello world")
+    assert editor_buf_text(ed) == "hello world"
+    assert ed.cursor == 11
+    editor_move_home(mut ed)
+    assert ed.cursor == 0
+    editor_move_right(mut ed)
+    assert ed.cursor == 1
+    editor_move_left(mut ed)
+    assert ed.cursor == 0
+    editor_move_left(mut ed)
+    assert ed.cursor == 0
+    editor_move_end(mut ed)
+    assert ed.cursor == 11
+    editor_move_right(mut ed)
+    assert ed.cursor == 11
+
+    editor_move_word_left(mut ed)
+    assert ed.cursor == 6
+    editor_insert_str(mut ed, "big ")
+    assert editor_buf_text(ed) == "hello big world"
+    assert ed.cursor == 10
+
+    editor_move_word_right(mut ed)
+    assert ed.cursor == 15
+    editor_move_home(mut ed)
+    editor_move_word_right(mut ed)
+    assert ed.cursor == 5
+    editor_delete(mut ed)
+    assert editor_buf_text(ed) == "hellobig world"
+    editor_backspace(mut ed)
+    assert editor_buf_text(ed) == "hellbig world"
+    editor_insert_str(mut ed, "o ")
+    assert editor_buf_text(ed) == "hello big world"
+}
+
+test "editor_buf word delete kill and clear" {
+    let ed = editor_buf_from_str("one two  three!")
+    editor_delete_word_left(mut ed)
+    assert editor_buf_text(ed) == "one two  "
+    editor_delete_word_left(mut ed)
+    assert editor_buf_text(ed) == "one "
+    editor_insert_str(mut ed, "alpha beta")
+    editor_move_left(mut ed)
+    editor_move_left(mut ed)
+    editor_kill_to_end(mut ed)
+    assert editor_buf_text(ed) == "one alpha be"
+    editor_move_word_left(mut ed)
+    editor_kill_to_start(mut ed)
+    assert editor_buf_text(ed) == "be"
+    assert ed.cursor == 0
+    editor_clear(mut ed)
+    assert editor_buf_text(ed) == ""
+    assert ed.cursor == 0
+}
+
+test "editor_buf UTF8 scalar safety" {
+    let ed = editor_buf_from_str("aé世🚀z")
+    assert ed.bytes.len() == 11
+    assert ed.cursor == 11
+    editor_move_left(mut ed)
+    assert ed.cursor == 10
+    editor_move_left(mut ed)
+    assert ed.cursor == 6
+    editor_move_left(mut ed)
+    assert ed.cursor == 3
+    editor_move_left(mut ed)
+    assert ed.cursor == 1
+    editor_move_left(mut ed)
+    assert ed.cursor == 0
+
+    editor_move_right(mut ed)
+    assert ed.cursor == 1
+    editor_insert_str(mut ed, "!")
+    assert editor_buf_text(ed) == "a!é世🚀z"
+    assert ed.cursor == 2
+
+    editor_delete(mut ed)
+    assert editor_buf_text(ed) == "a!世🚀z"
+    editor_move_right(mut ed)
+    editor_backspace(mut ed)
+    assert editor_buf_text(ed) == "a!🚀z"
+    editor_delete(mut ed)
+    assert editor_buf_text(ed) == "a!z"
+}
+
+test "prompt_cursor_pos_at tracks cursor offset and wrapping" {
+    let caps = TermCaps { color: false, unicode: false, width: 10 }
+    // room = 10 - 1 - 2 = 7
+    let (up0, col0) = prompt_cursor_pos_at(4, false, "abcdef\n世界x\n", 0, caps)
+    assert up0 == 2
+    assert col0 == 3
+    let (up_mid, col_mid) = prompt_cursor_pos_at(4, false, "abcdef\n世界x\n", 3, caps)
+    assert up_mid == 2
+    assert col_mid == 6
+    // After newline at byte 6
+    let (up_l2, col_l2) = prompt_cursor_pos_at(4, false, "abcdef\n世界x\n", 7, caps)
+    assert up_l2 == 1
+    assert col_l2 == 3
+    // Inside UTF-8 scalar boundary clamps safely backward
+    let (up_clamped, col_clamped) = prompt_cursor_pos_at(4, false, "abcdef\n世界x\n", 8, caps)
+    assert up_clamped == 1
+    assert col_clamped == 3
+    // End of input matches existing helpers
+    let (up_end, col_end) = prompt_cursor_pos_at(4, false, "abcdef\n世界x\n", 99, caps)
+    assert up_end == prompt_cursor_up_sized(4, false, "abcdef\n世界x\n", caps)
+    assert col_end == prompt_cursor_col("abcdef\n世界x\n", caps)
 }

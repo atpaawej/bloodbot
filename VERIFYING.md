@@ -1684,3 +1684,40 @@ PASS: memory_loop
 ```
 
 No commits or pushes performed.
+
+
+## Composer cursor wiring (`EditorBuf` + `prompt_cursor_pos_at`) — 2026-12-27
+
+Wired shared UTF-8 `EditorBuf` editing/navigation keys (`Left`, `Right`, `WordLeft`, `WordRight`, `Home`/`CtrlA`, `End`/`CtrlE`, `Delete`, `CtrlW`/`AltBackspace`, `CtrlU`, `CtrlK`, `Backspace`, `Newline`, `Char`/`Paste`) and `prompt_cursor_pos_at` cursor positioning into:
+- `src/tui/term.blood` (`cli_prompt_with_skills`), keeping masked input, slash-menu Tab completion, escape-wait clear, and `cli_action_picker` intact.
+- `src/net/stream_loop.blood` (`http_post_json_stream_owned`, `stream_build_footer`, `stream_build_post_composer`), syncing `draft_bytes` on every edit and clearing both `ed` and `draft_bytes` on Enter.
+- `src/app.blood` required no edits (existing `cli_sync_screen_composer` and `cli_commit_live_event_with_activity` remain consistent).
+
+ADR-001 guards and `bash tools/ci/verify.sh` exited **0**:
+
+```text
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=241 executed=241 passed=241 failed=0 skipped=0 refused=0
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+PASS: mcp
+PASS: web_tools
+PASS: memory_loop
+15/15 scenarios passed
+```
+
+No commits or pushes performed.
