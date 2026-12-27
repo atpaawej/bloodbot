@@ -1758,3 +1758,40 @@ PASS: memory_loop
 ```
 
 Note: live `wl-paste` / `xclip` / `pngpaste` desktop clipboard image capture was not exercised in the headless CI PTY. No commits or pushes performed.
+
+
+## Hermes Loop integration (bundled skills seeding + silent post-turn reflection) — 2026-12-27
+
+Wired Phase 1 `bundled_skills.blood` and `reflect.blood` into `src/app.blood` (ADR-001 guards untouched; `memory_block` remains frozen for the active session so prompt caching stays warm):
+- `cli_repl_with_options`: calls `let _ = seed_bundled_skills(cfg.state_dir)` once at startup so the 9 starter `SKILL.md` skills are seeded without overwriting user edits.
+- Added `cli_maybe_reflect(cfg, user_text, assistant_text, tools_used)` using `should_reflect`, `load_memory_text`, `build_reflect_messages`, `complete_quiet`, `parse_reflect_plan`, and `apply_reflect_plan`.
+- `cli_turn_owned`: tracks `tools_used` across tool calls and calls `cli_maybe_reflect(cfg, text, resp.content, tools_used)` after persisting the final assistant reply (only when not cancelled and not failed).
+
+`bash tools/ci/verify.sh` exited **0**:
+
+```text
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=254 executed=254 passed=254 failed=0 skipped=0 refused=0
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+PASS: mcp
+PASS: web_tools
+PASS: memory_loop
+15/15 scenarios passed
+```
+
+No commits or pushes performed.

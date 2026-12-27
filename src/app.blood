@@ -106,6 +106,18 @@ priv fn cli_maybe_auto_title(cfg: Config, info: SessionInfo, prompt: str, entrie
     try { save_session_info(cfg.state_dir, updated)? } catch { BotError { .. } => {} }
 }
 
+priv fn cli_maybe_reflect(cfg: Config, user_text: str, assistant_text: str, tools_used: std.Vec<str>)
+    needs { std.sys.Fs, std.sys.Process }
+{
+    if !should_reflect(tools_used.len(), user_text) { return }
+    let user_mem = load_memory_text(cfg.state_dir, "user")
+    let sys_mem = load_memory_text(cfg.state_dir, "memory")
+    let req = build_reflect_messages(user_text, assistant_text, tools_used, user_mem, sys_mem)
+    let raw = try { complete_quiet(req, cfg)? } catch { BotError { .. } => return }
+    let plan = parse_reflect_plan(raw)
+    let _ = apply_reflect_plan(cfg.state_dir, plan)
+}
+
 priv fn cli_sync_session_after_turn(cfg: Config, prompt: str, has_custom_title: bool) needs { std.sys.Fs, std.sys.Process } fails { BotError } {
     if cfg.session_id.is_empty() { return }
     let now_ms = cli_now_ms()
@@ -332,6 +344,7 @@ priv fn cli_turn_owned(
     Store.append_message(cfg.session_id, user)?
     messages.push(move user)
     let step_frame: u64 = 0
+    let tools_used: std.Vec<str> = []
     for step in 0..cfg.max_steps {
         messages = compact_messages_watermark(messages, 200, 160)
         let res = llm_complete_owned(messages, Tools.schema(), cfg, mut screen, mut draft_bytes, mut queued, caps, raw_ok)?
@@ -342,12 +355,14 @@ priv fn cli_turn_owned(
             if !resp.content.is_empty() && !res.streamed_reply {
                 cli_commit_live_event(mut screen, draft_bytes, "\n${render_md_block(resp.content, caps)}", caps, raw_ok)?
             }
+            cli_maybe_reflect(cfg, text, resp.content, tools_used)
             return false
         }
         let assistant = msg_assistant_calls(resp.content, resp.tool_calls)
         Store.append_message(cfg.session_id, assistant)?
         messages.push(move assistant)
         for tc in resp.tool_calls {
+            tools_used.push(tc.name.clone())
             let start_activity = render_waiting_line(step_frame, step_frame, 0, caps)
             step_frame = step_frame + 1
             cli_commit_live_event_with_activity(mut screen, draft_bytes, render_event_commit(Event.ToolStart(tc.name.clone(), tc.args_json.clone()), caps), start_activity, caps, raw_ok)?
@@ -389,6 +404,7 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
         }
     }
     let screen = new_screen()
+    let _ = seed_bundled_skills(cfg.state_dir)
     let pending: std.Vec<u8> = []
     let eof = false
     let draft_title = ""

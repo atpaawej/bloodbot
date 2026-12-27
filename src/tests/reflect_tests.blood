@@ -1,0 +1,122 @@
+namespace bloodbot;
+
+test "should_reflect triggers on tool calls and preference phrases" {
+    assert !should_reflect(0, "What time is it?")
+    assert !should_reflect(2, "List files in src")
+    assert should_reflect(3, "List files in src")
+    assert should_reflect(5, "hi")
+    assert should_reflect(0, "Remember I prefer concise replies")
+    assert should_reflect(0, "From now on use tabs")
+    assert should_reflect(0, "Always run blood check")
+    assert should_reflect(0, "Never push to main")
+    assert should_reflect(0, "I prefer short diffs")
+    assert should_reflect(0, "Call me Sam")
+    assert should_reflect(0, "My name is Alex")
+}
+
+test "looks_like_secret detects credentials and allows normal preferences" {
+    assert !looks_like_secret("User prefers concise replies")
+    assert !looks_like_secret("Uses Blood 0.0.19 on Linux")
+    assert looks_like_secret("sk-abc123")
+    assert looks_like_secret("ghp_12345")
+    assert looks_like_secret("gho_12345")
+    assert looks_like_secret("xoxb-token")
+    assert looks_like_secret("xoxp-token")
+    assert looks_like_secret("AKIAIOSFODNN7EXAMPLE")
+    assert looks_like_secret("Bearer xyz")
+    assert looks_like_secret("API_KEY=foo")
+    assert looks_like_secret("api key is secret")
+    assert looks_like_secret("access_token: abc")
+    assert looks_like_secret("refresh_token: abc")
+    assert looks_like_secret("client_secret: abc")
+    assert looks_like_secret("password=123")
+    assert looks_like_secret("secret=abc")
+}
+
+test "parse_reflect_plan parses plain JSON and fenced JSON" {
+    let plain = r#"{"memory_ops":[{"target":"user","op":"add","content":"Prefers concise diffs","old_text":""}],"skill_save":{"name":"verify-loop","description":"Run repo verification","body":"1. Run blood check\n2. Run blood test --engine vm"}}"#
+    let plan = parse_reflect_plan(plain)
+    assert plan.memory_ops.len() == 1
+    assert plan.memory_ops[0].target == "user"
+    assert plan.memory_ops[0].op == "add"
+    assert plan.memory_ops[0].content == "Prefers concise diffs"
+    let has_skill = match plan.skill_save {
+        .Some(sk) => sk.name == "verify-loop" && sk.description == "Run repo verification",
+        .None => false,
+    }
+    assert has_skill
+
+    let fenced = "```json\n{\"memory_ops\":[{\"target\":\"memory\",\"op\":\"add\",\"content\":\"Linux host\",\"old_text\":\"\"}],\"skill_save\":null}\n```"
+    let plan2 = parse_reflect_plan(fenced)
+    assert plan2.memory_ops.len() == 1
+    assert plan2.memory_ops[0].target == "memory"
+    assert plan2.memory_ops[0].content == "Linux host"
+    assert plan2.skill_save == .None
+}
+
+test "parse_reflect_plan filters secrets, invalid ops, invalid skills, and malformed JSON" {
+    let raw = r#"{"memory_ops":[{"target":"user","op":"add","content":"Use sk-secret123","old_text":""},{"target":"notes","op":"add","content":"Bad target","old_text":""},{"target":"user","op":"clear","content":"Bad op","old_text":""},{"target":"user","op":"add","content":"   ","old_text":""},{"target":"user","op":"replace","content":"New","old_text":""},{"target":"user","op":"add","content":"Keep me","old_text":""}],"skill_save":{"name":"../evil","description":"Bad","body":"Do bad things"}}"#
+    let plan = parse_reflect_plan(raw)
+    assert plan.memory_ops.len() == 1
+    assert plan.memory_ops[0].content == "Keep me"
+    assert plan.skill_save == .None
+
+    let bad_skill_secret = r#"{"memory_ops":[],"skill_save":{"name":"auth-helper","description":"Auth steps","body":"Export password=hunter2"}}"#
+    let plan_secret = parse_reflect_plan(bad_skill_secret)
+    assert plan_secret.skill_save == .None
+
+    let malformed = parse_reflect_plan("not json at all {{{")
+    assert malformed.memory_ops.is_empty()
+    assert malformed.skill_save == .None
+
+    let empty = parse_reflect_plan("   ")
+    assert empty.memory_ops.is_empty()
+    assert empty.skill_save == .None
+}
+
+test "build_reflect_messages builds system and user messages with clamped content" {
+    let long_text = ""
+    let i: u64 = 0
+    while i < 2000 {
+        long_text.push("a")
+        i = i + 1
+    }
+    let msgs = build_reflect_messages(long_text, "done", ["shell", "read_file"], "User fact", "Sys fact")
+    assert msgs.len() == 2
+    assert msgs[0].role == .System
+    assert msgs[0].content.contains("STRICT JSON")
+    assert msgs[1].role == .User
+    assert msgs[1].content.contains("shell, read_file")
+    assert msgs[1].content.contains("User fact")
+    assert msgs[1].content.contains("Sys fact")
+    assert msgs[1].content.contains("...")
+}
+
+test "apply_reflect_plan persists memory and skill with MemFs" {
+    provide { std.sys.MemFs } {
+        assert apply_reflect_plan("", ReflectPlan { memory_ops: [], skill_save: .None }) == 0
+
+        let plan = ReflectPlan {
+            memory_ops: [
+                ReflectMemoryOp {
+                    target: "user",
+                    op: "add",
+                    content: "Prefers brief status updates",
+                    old_text: "",
+                },
+            ],
+            skill_save: .Some(ReflectSkillOp {
+                name: "blood-check-loop",
+                description: "Verify blood changes",
+                body: "Run blood check then blood test --engine vm.",
+            }),
+        }
+        let applied = apply_reflect_plan("/reflect_state", plan)
+        assert applied == 2
+        assert load_memory_text("/reflect_state", "user").trim() == "Prefers brief status updates"
+        let sk = load_skill("/reflect_state", "blood-check-loop")?
+        assert sk.contains("blood-check-loop")
+        assert sk.contains("Verify blood changes")
+        assert sk.contains("Run blood check then blood test --engine vm.")
+    }
+}
