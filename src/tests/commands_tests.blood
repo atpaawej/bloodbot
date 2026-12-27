@@ -79,9 +79,9 @@ test "commands completion matches canonical names and aliases once" {
     assert complete_slash_commands("/HELP").is_empty()
     assert complete_slash_commands("/models ").is_empty()
     let all = complete_slash_commands("/")
-    assert all.len() == 18
+    assert all.len() == 19
     assert all[0].name == "/help"
-    assert all[17].name == "/quit"
+    assert all[18].name == "/quit"
     let models = complete_slash_commands("/m")
     assert models.len() == 3
     assert models[0].name == "/models"
@@ -100,7 +100,7 @@ test "commands completion matches canonical names and aliases once" {
     assert provider[0].name == "/providers"
     assert complete_slash_commands("/models").len() == 1
     let clear = complete_slash_commands("/c")
-    assert clear.len() == 2
+    assert clear.len() == 3
     let res = complete_slash_commands("/res")
     assert res.len() == 1
     assert res[0].name == "/resume"
@@ -120,13 +120,13 @@ test "commands completion matches canonical names and aliases once" {
 test "commands help is a complete aligned two column table" {
     let help = format_slash_help()
     let commands = builtin_commands()
-    assert commands.len() == 18
+    assert commands.len() == 19
     assert help.starts_with("  /help")
     assert help.ends_with("exit bloodbot\n")
     assert !help.contains("|")
     assert !help.contains("+---")
     let lines = help.trim().lines()
-    assert lines.len() == 18
+    assert lines.len() == 19
     let column: u64 = 0
     let index: u64 = 0
     for command in commands {

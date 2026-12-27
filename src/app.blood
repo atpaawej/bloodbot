@@ -345,8 +345,13 @@ priv fn cli_turn_owned(
     messages.push(move user)
     let step_frame: u64 = 0
     let tools_used: std.Vec<str> = []
+    let active_settings = try {
+        resolve_effective_settings(cfg.workspace, cfg.state_dir, "", build_env_settings_layer(), empty_settings_layer())?.settings
+    } catch {
+        BotError { .. } => default_settings(),
+    }
     for step in 0..cfg.max_steps {
-        messages = compact_messages_watermark(messages, 200, 160)
+        messages = compact_messages_watermark(messages, active_settings.compaction_high_water, active_settings.compaction_low_water)
         let res = llm_complete_owned(messages, Tools.schema(), cfg, mut screen, mut draft_bytes, mut queued, caps, raw_ok)?
         if res.cancelled { return true }
         let resp = res.response
@@ -355,7 +360,9 @@ priv fn cli_turn_owned(
             if !resp.content.is_empty() && !res.streamed_reply {
                 cli_commit_live_event(mut screen, draft_bytes, "\n${render_md_block(resp.content, caps)}", caps, raw_ok)?
             }
-            cli_maybe_reflect(cfg, text, resp.content, tools_used)
+            if active_settings.memory_reflect {
+                cli_maybe_reflect(cfg, text, resp.content, tools_used)
+            }
             return false
         }
         let assistant = msg_assistant_calls(resp.content, resp.tool_calls)
@@ -700,6 +707,10 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                         let hits = Store.search_memory(query, 10)?
                         cli_commit_out(mut screen, if hits.is_empty() { "No matching memories.\n" } else { "${std.text.join(hits, "\n")}\n" }, live_caps, raw_ok)?
                     }
+                },
+                .Config => {
+                    let resolved = resolve_effective_settings(cfg.workspace, cfg.state_dir, "", build_env_settings_layer(), empty_settings_layer())?
+                    cli_commit_out(mut screen, "${format_settings_report(resolved, true)}\n", live_caps, raw_ok)?
                 },
                 .Status => {
                     let label = if cfg.session_id.is_empty() { "new session (unsaved draft)" } else { cfg.session_id.clone() }

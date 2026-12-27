@@ -41,3 +41,765 @@ pub fn load_config() -> Config needs { std.sys.Env } {
         session_id: env_or("BLOODBOT_SESSION", defaults.session_id),
     }
 }
+
+@derive(Copy, std.Eq)
+pub enum ConfigOrigin { Default, Legacy, User, Project, Env, Cli }
+
+@derive(std.Eq)
+pub struct Settings {
+    provider: str,
+    base_url: str,
+    model: str,
+    auxiliary_model: str,
+    max_steps: u64,
+    shell_timeout_ms: u64,
+    max_output_bytes: u64,
+    stream_stall_timeout_sec: u64,
+    no_color: bool,
+    replay_limit: u64,
+    memory_reflect: bool,
+    memory_max_chars_user: u64,
+    memory_max_chars_memory: u64,
+    compaction_high_water: u64,
+    compaction_low_water: u64,
+    skills_enabled: std.Vec<str>,
+    skills_disabled: std.Vec<str>,
+    instructions: std.Vec<str>,
+    web_search_backend: str,
+    web_fetch_backend: str,
+    searxng_url: str,
+}
+
+@derive(std.Eq)
+pub struct SettingsLayer {
+    provider: Option<str> = .None,
+    base_url: Option<str> = .None,
+    model: Option<str> = .None,
+    auxiliary_model: Option<str> = .None,
+    max_steps: Option<u64> = .None,
+    shell_timeout_ms: Option<u64> = .None,
+    max_output_bytes: Option<u64> = .None,
+    stream_stall_timeout_sec: Option<u64> = .None,
+    no_color: Option<bool> = .None,
+    replay_limit: Option<u64> = .None,
+    memory_reflect: Option<bool> = .None,
+    memory_max_chars_user: Option<u64> = .None,
+    memory_max_chars_memory: Option<u64> = .None,
+    compaction_high_water: Option<u64> = .None,
+    compaction_low_water: Option<u64> = .None,
+    skills_enabled: Option<std.Vec<str>> = .None,
+    skills_disabled: Option<std.Vec<str>> = .None,
+    instructions: Option<std.Vec<str>> = .None,
+    web_search_backend: Option<str> = .None,
+    web_fetch_backend: Option<str> = .None,
+    searxng_url: Option<str> = .None,
+}
+
+pub struct SettingReport { key: str, value: str, origin: ConfigOrigin }
+pub struct ResolvedSettings { settings: Settings, reports: std.Vec<SettingReport>, warnings: std.Vec<str> }
+
+pub fn origin_label(o: ConfigOrigin) -> str {
+    match o {
+        ConfigOrigin.Default => "default",
+        ConfigOrigin.Legacy => "legacy",
+        ConfigOrigin.User => "user",
+        ConfigOrigin.Project => "project",
+        ConfigOrigin.Env => "env",
+        ConfigOrigin.Cli => "cli",
+    }
+}
+
+pub fn default_settings() -> Settings {
+    Settings {
+        provider: "",
+        base_url: "https://openrouter.ai/api/v1",
+        model: "openai/gpt-4o-mini",
+        auxiliary_model: "",
+        max_steps: 20,
+        shell_timeout_ms: 60000,
+        max_output_bytes: 32768,
+        stream_stall_timeout_sec: 60,
+        no_color: false,
+        replay_limit: 12,
+        memory_reflect: true,
+        memory_max_chars_user: 1375,
+        memory_max_chars_memory: 2200,
+        compaction_high_water: 200,
+        compaction_low_water: 160,
+        skills_enabled: [],
+        skills_disabled: [],
+        instructions: [],
+        web_search_backend: "",
+        web_fetch_backend: "",
+        searxng_url: "",
+    }
+}
+
+pub fn empty_settings_layer() -> SettingsLayer {
+    SettingsLayer {}
+}
+
+fn secret_key_name(name: str) -> bool {
+    name == "api_key" || name == "apikey" || name == "token" ||
+        name == "access_token" || name == "refresh_token" ||
+        name == "secret" || name == "password" || name == "authorization" ||
+        name == "openai_api_key" || name == "bloodbot_api_key" ||
+        name == "anthropic_api_key" || name == "client_secret"
+}
+
+pub fn is_forbidden_secret_key(key: str) -> bool {
+    let lower = key.trim().lower()
+    if secret_key_name(lower) { return true }
+    let parts = lower.split(".")
+    if parts.len() > 1 {
+        let leaf = parts[parts.len() - 1]
+        if secret_key_name(leaf) { return true }
+    }
+    false
+}
+
+fn forbidden_secret_err(key: str) -> BotError {
+    bot_err("Secret key '$key' is not allowed in settings.json; use /login (stored in auth.json, mode 0600) or environment variables")
+}
+
+pub fn all_setting_keys() -> std.Vec<str> {
+    [
+        "auxiliary_model",
+        "base_url",
+        "compaction.high_water",
+        "compaction.low_water",
+        "display.no_color",
+        "display.replay_limit",
+        "instructions",
+        "max_output_bytes",
+        "max_steps",
+        "memory.max_chars_memory",
+        "memory.max_chars_user",
+        "memory.reflect",
+        "model",
+        "provider",
+        "shell_timeout_ms",
+        "skills.disabled",
+        "skills.enabled",
+        "stream.stall_timeout_sec",
+        "web.fetch_backend",
+        "web.search_backend",
+        "web.searxng_url",
+    ]
+}
+
+fn first_non_ws_byte(bytes: [u8]) -> Option<u8> {
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b != 32 && b != 9 && b != 10 && b != 13 { return .Some(b) }
+        i = i + 1
+    }
+    .None
+}
+
+fn cursor_key_str(key_raw: [u8]) -> str fails { BotError } {
+    try { std.text.from_utf8_slice(key_raw)? }
+    catch { std.Malformed { .. } => fail bot_err("Invalid UTF-8 in settings JSON key") }
+}
+
+fn parse_str_field(c: std.json.Cursor, key: str) -> str fails { BotError } {
+    try { c.as_str()? }
+    catch { std.json.Bad { .. } => fail bot_err("Setting '$key' must be a string") }
+}
+
+fn parse_u64_field(c: std.json.Cursor, key: str) -> u64 fails { BotError } {
+    try { c.as_u64()? }
+    catch { std.json.Bad { .. } => fail bot_err("Setting '$key' must be a non-negative integer") }
+}
+
+fn parse_bool_field(c: std.json.Cursor, key: str) -> bool fails { BotError } {
+    try { c.as_bool()? }
+    catch { std.json.Bad { .. } => fail bot_err("Setting '$key' must be a boolean") }
+}
+
+fn parse_str_list_field(c: std.json.Cursor, key: str) -> std.Vec<str> fails { BotError } {
+    try {
+        let out: std.Vec<str> = []
+        let iter = c
+        while iter.next_elem()? is .Some(item) {
+            out.push(item.as_str()?)
+        }
+        out
+    } catch {
+        std.json.Bad { .. } => fail bot_err("Setting '$key' must be an array of strings"),
+    }
+}
+
+fn require_object_cursor(c: std.json.Cursor, section: str) fails { BotError } {
+    let iter = c
+    try {
+        let _ = iter.next_field()?
+    } catch {
+        std.json.Bad { .. } => fail bot_err("Section '$section' must be a JSON object"),
+    }
+}
+
+pub fn parse_settings_layer(json: str) -> (SettingsLayer, std.Vec<str>) fails { BotError } {
+    let bytes = std.bytes.of_str(json)
+    if first_non_ws_byte(bytes) is .Some(first) {
+        if first != 123 { fail bot_err("Invalid settings JSON: root must be an object") }
+    } else {
+        fail bot_err("Invalid settings JSON: empty input")
+    }
+    try {
+        let docs = std.json.Cursor.new(bytes)
+        docs.skip_value()?
+        if docs.next_doc()?.is_some() {
+            fail bot_err("Invalid settings JSON: trailing data after object")
+        }
+    } catch {
+        std.json.Bad { .. } => fail bot_err("Invalid settings JSON syntax"),
+        _ => ?,
+    }
+    let layer = empty_settings_layer()
+    let warnings: std.Vec<str> = []
+    let root = std.json.Cursor.new(bytes)
+    try {
+        while root.next_field()? is .Some(field) {
+            let key = cursor_key_str(field.key_raw)?
+            if key == "$$schema" { continue }
+            if is_forbidden_secret_key(key) { fail forbidden_secret_err(key) }
+            match key {
+                "provider" => { layer.provider = .Some(parse_str_field(field.value, key)?) },
+                "base_url" => { layer.base_url = .Some(parse_str_field(field.value, key)?) },
+                "model" => { layer.model = .Some(parse_str_field(field.value, key)?) },
+                "auxiliary_model" => { layer.auxiliary_model = .Some(parse_str_field(field.value, key)?) },
+                "max_steps" => { layer.max_steps = .Some(parse_u64_field(field.value, key)?) },
+                "shell_timeout_ms" => { layer.shell_timeout_ms = .Some(parse_u64_field(field.value, key)?) },
+                "max_output_bytes" => { layer.max_output_bytes = .Some(parse_u64_field(field.value, key)?) },
+                "instructions" => { layer.instructions = .Some(parse_str_list_field(field.value, key)?) },
+                "display" => {
+                    require_object_cursor(field.value, "display")?
+                    let sub = field.value
+                    while sub.next_field()? is .Some(sf) {
+                        let sk = cursor_key_str(sf.key_raw)?
+                        let full = "display.$sk"
+                        if is_forbidden_secret_key(full) { fail forbidden_secret_err(full) }
+                        match sk {
+                            "no_color" => { layer.no_color = .Some(parse_bool_field(sf.value, full)?) },
+                            "replay_limit" => { layer.replay_limit = .Some(parse_u64_field(sf.value, full)?) },
+                            _ => { warnings.push("Unknown setting '$full'") },
+                        }
+                    }
+                },
+                "memory" => {
+                    require_object_cursor(field.value, "memory")?
+                    let sub = field.value
+                    while sub.next_field()? is .Some(sf) {
+                        let sk = cursor_key_str(sf.key_raw)?
+                        let full = "memory.$sk"
+                        if is_forbidden_secret_key(full) { fail forbidden_secret_err(full) }
+                        match sk {
+                            "reflect" => { layer.memory_reflect = .Some(parse_bool_field(sf.value, full)?) },
+                            "max_chars_user" => { layer.memory_max_chars_user = .Some(parse_u64_field(sf.value, full)?) },
+                            "max_chars_memory" => { layer.memory_max_chars_memory = .Some(parse_u64_field(sf.value, full)?) },
+                            _ => { warnings.push("Unknown setting '$full'") },
+                        }
+                    }
+                },
+                "compaction" => {
+                    require_object_cursor(field.value, "compaction")?
+                    let sub = field.value
+                    while sub.next_field()? is .Some(sf) {
+                        let sk = cursor_key_str(sf.key_raw)?
+                        let full = "compaction.$sk"
+                        if is_forbidden_secret_key(full) { fail forbidden_secret_err(full) }
+                        match sk {
+                            "high_water" => { layer.compaction_high_water = .Some(parse_u64_field(sf.value, full)?) },
+                            "low_water" => { layer.compaction_low_water = .Some(parse_u64_field(sf.value, full)?) },
+                            _ => { warnings.push("Unknown setting '$full'") },
+                        }
+                    }
+                },
+                "skills" => {
+                    require_object_cursor(field.value, "skills")?
+                    let sub = field.value
+                    while sub.next_field()? is .Some(sf) {
+                        let sk = cursor_key_str(sf.key_raw)?
+                        let full = "skills.$sk"
+                        if is_forbidden_secret_key(full) { fail forbidden_secret_err(full) }
+                        match sk {
+                            "enabled" => { layer.skills_enabled = .Some(parse_str_list_field(sf.value, full)?) },
+                            "disabled" => { layer.skills_disabled = .Some(parse_str_list_field(sf.value, full)?) },
+                            _ => { warnings.push("Unknown setting '$full'") },
+                        }
+                    }
+                },
+                "stream" => {
+                    require_object_cursor(field.value, "stream")?
+                    let sub = field.value
+                    while sub.next_field()? is .Some(sf) {
+                        let sk = cursor_key_str(sf.key_raw)?
+                        let full = "stream.$sk"
+                        if is_forbidden_secret_key(full) { fail forbidden_secret_err(full) }
+                        match sk {
+                            "stall_timeout_sec" => { layer.stream_stall_timeout_sec = .Some(parse_u64_field(sf.value, full)?) },
+                            _ => { warnings.push("Unknown setting '$full'") },
+                        }
+                    }
+                },
+                "web" => {
+                    require_object_cursor(field.value, "web")?
+                    let sub = field.value
+                    while sub.next_field()? is .Some(sf) {
+                        let sk = cursor_key_str(sf.key_raw)?
+                        let full = "web.$sk"
+                        if is_forbidden_secret_key(full) { fail forbidden_secret_err(full) }
+                        match sk {
+                            "search_backend" => { layer.web_search_backend = .Some(parse_str_field(sf.value, full)?) },
+                            "fetch_backend" => { layer.web_fetch_backend = .Some(parse_str_field(sf.value, full)?) },
+                            "searxng_url" => { layer.searxng_url = .Some(parse_str_field(sf.value, full)?) },
+                            _ => { warnings.push("Unknown setting '$full'") },
+                        }
+                    }
+                },
+                _ => { warnings.push("Unknown setting '$key'") },
+            }
+        }
+    } catch {
+        std.json.Bad { .. } => fail bot_err("Invalid settings JSON syntax"),
+        _ => ?,
+    }
+    (layer, warnings)
+}
+
+fn encode_str_list_pretty(items: std.Vec<str>, indent: str) -> str {
+    if items.is_empty() { return "[]" }
+    let out = "[\n"
+    let i: u64 = 0
+    while i < items.len() {
+        if i > 0 { out.push(",\n") }
+        out.push(indent)
+        out.push("  ")
+        out.push(std.json.encode(items[i]))
+        i = i + 1
+    }
+    out.push("\n")
+    out.push(indent)
+    out.push("]")
+    out
+}
+
+fn format_json_section(name: str, fields: std.Vec<str>) -> str {
+    let out = "  \"$name\": {\n"
+    let i: u64 = 0
+    while i < fields.len() {
+        if i > 0 { out.push(",\n") }
+        out.push(fields[i])
+        i = i + 1
+    }
+    out.push("\n  }")
+    out
+}
+
+pub fn encode_settings_layer(layer: SettingsLayer) -> str {
+    let entries: std.Vec<str> = []
+    if layer.provider is .Some(v) { entries.push("  \"provider\": ${std.json.encode(v)}") }
+    if layer.base_url is .Some(v) { entries.push("  \"base_url\": ${std.json.encode(v)}") }
+    if layer.model is .Some(v) { entries.push("  \"model\": ${std.json.encode(v)}") }
+    if layer.auxiliary_model is .Some(v) { entries.push("  \"auxiliary_model\": ${std.json.encode(v)}") }
+    if layer.max_steps is .Some(v) { entries.push("  \"max_steps\": ${std.text.show(v)}") }
+    if layer.shell_timeout_ms is .Some(v) { entries.push("  \"shell_timeout_ms\": ${std.text.show(v)}") }
+    if layer.max_output_bytes is .Some(v) { entries.push("  \"max_output_bytes\": ${std.text.show(v)}") }
+    if layer.instructions is .Some(v) { entries.push("  \"instructions\": ${encode_str_list_pretty(v, "  ")}") }
+
+    let display_fields: std.Vec<str> = []
+    if layer.no_color is .Some(v) { display_fields.push("    \"no_color\": ${if v { "true" } else { "false" }}") }
+    if layer.replay_limit is .Some(v) { display_fields.push("    \"replay_limit\": ${std.text.show(v)}") }
+    if !display_fields.is_empty() { entries.push(format_json_section("display", display_fields)) }
+
+    let memory_fields: std.Vec<str> = []
+    if layer.memory_reflect is .Some(v) { memory_fields.push("    \"reflect\": ${if v { "true" } else { "false" }}") }
+    if layer.memory_max_chars_user is .Some(v) { memory_fields.push("    \"max_chars_user\": ${std.text.show(v)}") }
+    if layer.memory_max_chars_memory is .Some(v) { memory_fields.push("    \"max_chars_memory\": ${std.text.show(v)}") }
+    if !memory_fields.is_empty() { entries.push(format_json_section("memory", memory_fields)) }
+
+    let compaction_fields: std.Vec<str> = []
+    if layer.compaction_high_water is .Some(v) { compaction_fields.push("    \"high_water\": ${std.text.show(v)}") }
+    if layer.compaction_low_water is .Some(v) { compaction_fields.push("    \"low_water\": ${std.text.show(v)}") }
+    if !compaction_fields.is_empty() { entries.push(format_json_section("compaction", compaction_fields)) }
+
+    let skills_fields: std.Vec<str> = []
+    if layer.skills_enabled is .Some(v) { skills_fields.push("    \"enabled\": ${encode_str_list_pretty(v, "    ")}") }
+    if layer.skills_disabled is .Some(v) { skills_fields.push("    \"disabled\": ${encode_str_list_pretty(v, "    ")}") }
+    if !skills_fields.is_empty() { entries.push(format_json_section("skills", skills_fields)) }
+
+    let stream_fields: std.Vec<str> = []
+    if layer.stream_stall_timeout_sec is .Some(v) { stream_fields.push("    \"stall_timeout_sec\": ${std.text.show(v)}") }
+    if !stream_fields.is_empty() { entries.push(format_json_section("stream", stream_fields)) }
+
+    let web_fields: std.Vec<str> = []
+    if layer.web_search_backend is .Some(v) { web_fields.push("    \"search_backend\": ${std.json.encode(v)}") }
+    if layer.web_fetch_backend is .Some(v) { web_fields.push("    \"fetch_backend\": ${std.json.encode(v)}") }
+    if layer.searxng_url is .Some(v) { web_fields.push("    \"searxng_url\": ${std.json.encode(v)}") }
+    if !web_fields.is_empty() { entries.push(format_json_section("web", web_fields)) }
+
+    if entries.is_empty() { return "{}\n" }
+    let out = "{\n"
+    let i: u64 = 0
+    while i < entries.len() {
+        if i > 0 { out.push(",\n") }
+        out.push(entries[i])
+        i = i + 1
+    }
+    out.push("\n}\n")
+    out
+}
+
+pub fn merge_settings_layer(base: Settings, layer: SettingsLayer) -> Settings {
+    let next = base.clone()
+    if layer.provider is .Some(v) { next.provider = v.clone() }
+    if layer.base_url is .Some(v) { next.base_url = v.clone() }
+    if layer.model is .Some(v) { next.model = v.clone() }
+    if layer.auxiliary_model is .Some(v) { next.auxiliary_model = v.clone() }
+    if layer.max_steps is .Some(v) { next.max_steps = v }
+    if layer.shell_timeout_ms is .Some(v) { next.shell_timeout_ms = v }
+    if layer.max_output_bytes is .Some(v) { next.max_output_bytes = v }
+    if layer.stream_stall_timeout_sec is .Some(v) { next.stream_stall_timeout_sec = v }
+    if layer.no_color is .Some(v) { next.no_color = v }
+    if layer.replay_limit is .Some(v) { next.replay_limit = v }
+    if layer.memory_reflect is .Some(v) { next.memory_reflect = v }
+    if layer.memory_max_chars_user is .Some(v) { next.memory_max_chars_user = v }
+    if layer.memory_max_chars_memory is .Some(v) { next.memory_max_chars_memory = v }
+    if layer.compaction_high_water is .Some(v) { next.compaction_high_water = v }
+    if layer.compaction_low_water is .Some(v) { next.compaction_low_water = v }
+    if layer.skills_enabled is .Some(v) { next.skills_enabled = v.clone() }
+    if layer.skills_disabled is .Some(v) { next.skills_disabled = v.clone() }
+    if layer.instructions is .Some(v) { next.instructions = v.clone() }
+    if layer.web_search_backend is .Some(v) { next.web_search_backend = v.clone() }
+    if layer.web_fetch_backend is .Some(v) { next.web_fetch_backend = v.clone() }
+    if layer.searxng_url is .Some(v) { next.searxng_url = v.clone() }
+    next
+}
+
+fn is_http_url(url: str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://")
+}
+
+pub fn validate_settings(s: Settings) fails { BotError } {
+    if s.max_steps < 1 || s.max_steps > 200 {
+        fail bot_err("Setting 'max_steps' must be between 1 and 200 (got ${std.text.show(s.max_steps)})")
+    }
+    if s.shell_timeout_ms < 1000 || s.shell_timeout_ms > 3600000 {
+        fail bot_err("Setting 'shell_timeout_ms' must be between 1000 and 3600000 (got ${std.text.show(s.shell_timeout_ms)})")
+    }
+    if s.max_output_bytes < 1024 || s.max_output_bytes > 1048576 {
+        fail bot_err("Setting 'max_output_bytes' must be between 1024 and 1048576 (got ${std.text.show(s.max_output_bytes)})")
+    }
+    if s.stream_stall_timeout_sec < 5 || s.stream_stall_timeout_sec > 600 {
+        fail bot_err("Setting 'stream.stall_timeout_sec' must be between 5 and 600 (got ${std.text.show(s.stream_stall_timeout_sec)})")
+    }
+    if s.replay_limit > 1000 {
+        fail bot_err("Setting 'display.replay_limit' must be between 0 and 1000 (got ${std.text.show(s.replay_limit)})")
+    }
+    if s.memory_max_chars_user < 100 || s.memory_max_chars_user > 20000 {
+        fail bot_err("Setting 'memory.max_chars_user' must be between 100 and 20000 (got ${std.text.show(s.memory_max_chars_user)})")
+    }
+    if s.memory_max_chars_memory < 100 || s.memory_max_chars_memory > 40000 {
+        fail bot_err("Setting 'memory.max_chars_memory' must be between 100 and 40000 (got ${std.text.show(s.memory_max_chars_memory)})")
+    }
+    if s.compaction_high_water < 10 || s.compaction_high_water > 2000 {
+        fail bot_err("Setting 'compaction.high_water' must be between 10 and 2000 (got ${std.text.show(s.compaction_high_water)})")
+    }
+    if s.compaction_low_water < 1 || s.compaction_low_water > 2000 {
+        fail bot_err("Setting 'compaction.low_water' must be between 1 and 2000 (got ${std.text.show(s.compaction_low_water)})")
+    }
+    if s.compaction_low_water > s.compaction_high_water {
+        fail bot_err("Setting 'compaction.low_water' (${std.text.show(s.compaction_low_water)}) must be <= 'compaction.high_water' (${std.text.show(s.compaction_high_water)})")
+    }
+    if !s.base_url.is_empty() && !is_http_url(s.base_url) {
+        fail bot_err("Setting 'base_url' must start with http:// or https:// (got '${s.base_url}')")
+    }
+    if !s.searxng_url.is_empty() && !is_http_url(s.searxng_url) {
+        fail bot_err("Setting 'web.searxng_url' must start with http:// or https:// (got '${s.searxng_url}')")
+    }
+}
+
+pub fn get_setting_value(s: Settings, key: str) -> str fails { BotError } {
+    match key {
+        "provider" => s.provider.clone(),
+        "base_url" => s.base_url.clone(),
+        "model" => s.model.clone(),
+        "auxiliary_model" => s.auxiliary_model.clone(),
+        "max_steps" => std.text.show(s.max_steps),
+        "shell_timeout_ms" => std.text.show(s.shell_timeout_ms),
+        "max_output_bytes" => std.text.show(s.max_output_bytes),
+        "stream.stall_timeout_sec" => std.text.show(s.stream_stall_timeout_sec),
+        "display.no_color" => if s.no_color { "true" } else { "false" },
+        "display.replay_limit" => std.text.show(s.replay_limit),
+        "memory.reflect" => if s.memory_reflect { "true" } else { "false" },
+        "memory.max_chars_user" => std.text.show(s.memory_max_chars_user),
+        "memory.max_chars_memory" => std.text.show(s.memory_max_chars_memory),
+        "compaction.high_water" => std.text.show(s.compaction_high_water),
+        "compaction.low_water" => std.text.show(s.compaction_low_water),
+        "skills.enabled" => std.text.join(s.skills_enabled, ", "),
+        "skills.disabled" => std.text.join(s.skills_disabled, ", "),
+        "instructions" => std.text.join(s.instructions, ", "),
+        "web.search_backend" => s.web_search_backend.clone(),
+        "web.fetch_backend" => s.web_fetch_backend.clone(),
+        "web.searxng_url" => s.searxng_url.clone(),
+        _ => fail bot_err("Unknown setting key '$key'"),
+    }
+}
+
+fn parse_bool_str(key: str, raw: str) -> bool fails { BotError } {
+    let lower = raw.trim().lower()
+    if lower == "true" { true }
+    else if lower == "false" { false }
+    else { fail bot_err("Setting '$key' must be 'true' or 'false' (got '$raw')") }
+}
+
+fn parse_u64_str(key: str, raw: str) -> u64 fails { BotError } {
+    try { std.num.parse_u64(raw.trim())? }
+    catch {
+        std.Malformed { .. } => fail bot_err("Setting '$key' must be a non-negative integer (got '$raw')"),
+        std.Overflow { .. } => fail bot_err("Setting '$key' integer is out of range (got '$raw')"),
+    }
+}
+
+fn parse_csv_list(raw: str) -> std.Vec<str> {
+    let out: std.Vec<str> = []
+    if raw.trim().is_empty() { return out }
+    for part in raw.split(",") {
+        let trimmed = part.trim()
+        if !trimmed.is_empty() { out.push(trimmed) }
+    }
+    out
+}
+
+pub fn apply_setting_kv(mut layer: SettingsLayer, key: str, raw_val: str) fails { BotError } {
+    let k = key.trim()
+    if is_forbidden_secret_key(k) { fail forbidden_secret_err(k) }
+    match k {
+        "provider" => { layer.provider = .Some(raw_val.clone()) },
+        "base_url" => { layer.base_url = .Some(raw_val.clone()) },
+        "model" => { layer.model = .Some(raw_val.clone()) },
+        "auxiliary_model" => { layer.auxiliary_model = .Some(raw_val.clone()) },
+        "max_steps" => { layer.max_steps = .Some(parse_u64_str(k, raw_val)?) },
+        "shell_timeout_ms" => { layer.shell_timeout_ms = .Some(parse_u64_str(k, raw_val)?) },
+        "max_output_bytes" => { layer.max_output_bytes = .Some(parse_u64_str(k, raw_val)?) },
+        "stream.stall_timeout_sec" => { layer.stream_stall_timeout_sec = .Some(parse_u64_str(k, raw_val)?) },
+        "display.no_color" => { layer.no_color = .Some(parse_bool_str(k, raw_val)?) },
+        "display.replay_limit" => { layer.replay_limit = .Some(parse_u64_str(k, raw_val)?) },
+        "memory.reflect" => { layer.memory_reflect = .Some(parse_bool_str(k, raw_val)?) },
+        "memory.max_chars_user" => { layer.memory_max_chars_user = .Some(parse_u64_str(k, raw_val)?) },
+        "memory.max_chars_memory" => { layer.memory_max_chars_memory = .Some(parse_u64_str(k, raw_val)?) },
+        "compaction.high_water" => { layer.compaction_high_water = .Some(parse_u64_str(k, raw_val)?) },
+        "compaction.low_water" => { layer.compaction_low_water = .Some(parse_u64_str(k, raw_val)?) },
+        "skills.enabled" => { layer.skills_enabled = .Some(parse_csv_list(raw_val)) },
+        "skills.disabled" => { layer.skills_disabled = .Some(parse_csv_list(raw_val)) },
+        "instructions" => { layer.instructions = .Some(parse_csv_list(raw_val)) },
+        "web.search_backend" => { layer.web_search_backend = .Some(raw_val.clone()) },
+        "web.fetch_backend" => { layer.web_fetch_backend = .Some(raw_val.clone()) },
+        "web.searxng_url" => { layer.searxng_url = .Some(raw_val.clone()) },
+        _ => fail bot_err("Unknown setting key '$k'"),
+    }
+}
+
+pub fn unset_setting_key(mut layer: SettingsLayer, key: str) fails { BotError } {
+    let k = key.trim()
+    if is_forbidden_secret_key(k) { fail forbidden_secret_err(k) }
+    match k {
+        "provider" => { layer.provider = .None },
+        "base_url" => { layer.base_url = .None },
+        "model" => { layer.model = .None },
+        "auxiliary_model" => { layer.auxiliary_model = .None },
+        "max_steps" => { layer.max_steps = .None },
+        "shell_timeout_ms" => { layer.shell_timeout_ms = .None },
+        "max_output_bytes" => { layer.max_output_bytes = .None },
+        "stream.stall_timeout_sec" => { layer.stream_stall_timeout_sec = .None },
+        "display.no_color" => { layer.no_color = .None },
+        "display.replay_limit" => { layer.replay_limit = .None },
+        "memory.reflect" => { layer.memory_reflect = .None },
+        "memory.max_chars_user" => { layer.memory_max_chars_user = .None },
+        "memory.max_chars_memory" => { layer.memory_max_chars_memory = .None },
+        "compaction.high_water" => { layer.compaction_high_water = .None },
+        "compaction.low_water" => { layer.compaction_low_water = .None },
+        "skills.enabled" => { layer.skills_enabled = .None },
+        "skills.disabled" => { layer.skills_disabled = .None },
+        "instructions" => { layer.instructions = .None },
+        "web.search_backend" => { layer.web_search_backend = .None },
+        "web.fetch_backend" => { layer.web_fetch_backend = .None },
+        "web.searxng_url" => { layer.searxng_url = .None },
+        _ => fail bot_err("Unknown setting key '$k'"),
+    }
+}
+
+pub fn user_settings_path(state_dir: str) -> str {
+    std.path.join(state_dir, "settings.json")
+}
+
+pub fn find_project_settings_path(workspace: str) -> Option<str> needs { std.sys.Fs } {
+    if workspace.trim().is_empty() { return .None }
+    let dirs = walk_dirs_to_git_root(workspace)
+    let i = dirs.len()
+    while i > 0 {
+        i = i - 1
+        let candidate = std.path.join(std.path.join(dirs[i], ".bloodbot"), "settings.json")
+        let found = try { std.sys.Fs.exists(candidate)? } catch { std.sys.IoError { .. } => false }
+        if found { return .Some(candidate) }
+    }
+    .None
+}
+
+pub fn load_settings_file(path: str) -> (SettingsLayer, std.Vec<str>) needs { std.sys.Fs } fails { BotError } {
+    let exists = try { std.sys.Fs.exists(path)? }
+    catch { std.sys.IoError { .. } => fail bot_err("Cannot access settings file '$path'") }
+    if !exists { return (empty_settings_layer(), []) }
+    let text = try { std.sys.Fs.read_text(path)? }
+    catch {
+        std.sys.IoError { .. } => fail bot_err("Cannot read settings file '$path'"),
+        std.Malformed { .. } => fail bot_err("Invalid UTF-8 in settings file '$path'"),
+    }
+    try { parse_settings_layer(text)? }
+    catch { BotError { message } => fail bot_err("Invalid settings file '$path': $message") }
+}
+
+fn split_parent_and_name(path: str) -> (str, str) {
+    let clean = path.clone()
+    while clean.len() > 1 && clean.ends_with("/") {
+        clean = clean[0..clean.len() - 1].clone()
+    }
+    let parts = clean.split("/")
+    if parts.len() <= 1 { return (".", clean) }
+    let name = parts[parts.len() - 1].clone()
+    let kept: std.Vec<str> = []
+    let i: u64 = 0
+    while i < parts.len() - 1 {
+        kept.push(parts[i].clone())
+        i = i + 1
+    }
+    let dir = std.text.join(kept, "/")
+    if dir.is_empty() && clean.starts_with("/") { dir = "/" }
+    if dir.is_empty() { dir = "." }
+    (dir, name)
+}
+
+pub fn save_settings_file(path: str, layer: SettingsLayer) needs { std.sys.Fs } fails { BotError } {
+    let (dir, name) = split_parent_and_name(path)
+    if name.is_empty() || name == "/" || name == "." || name == ".." {
+        fail bot_err("Invalid settings file path '$path'")
+    }
+    let content = encode_settings_layer(layer)
+    try { write_atomic_file(dir, name, content, 420)? }
+    catch { std.sys.IoError { .. } => fail bot_err("Cannot write settings file '$path'") }
+}
+
+fn load_legacy_settings_layer(state_dir: str) -> SettingsLayer needs { std.sys.Fs } {
+    let layer = empty_settings_layer()
+    if state_dir.trim().is_empty() { return layer }
+    if load_provider_state(state_dir) is .Some(ps) {
+        if !ps.provider_id.is_empty() { layer.provider = .Some(ps.provider_id.clone()) }
+        if !ps.model.is_empty() { layer.model = .Some(ps.model.clone()) }
+        if !ps.base_url.is_empty() { layer.base_url = .Some(ps.base_url.clone()) }
+    }
+    let web = load_web_config(state_dir)
+    if !web.search_backend.is_empty() { layer.web_search_backend = .Some(web.search_backend.clone()) }
+    if !web.fetch_backend.is_empty() { layer.web_fetch_backend = .Some(web.fetch_backend.clone()) }
+    if !web.searxng_url.is_empty() { layer.searxng_url = .Some(web.searxng_url.clone()) }
+    layer
+}
+
+fn record_layer_origins(mut origins: std.Map<str, ConfigOrigin>, layer: SettingsLayer, origin: ConfigOrigin) {
+    if layer.provider.is_some() { origins.insert("provider", origin) }
+    if layer.base_url.is_some() { origins.insert("base_url", origin) }
+    if layer.model.is_some() { origins.insert("model", origin) }
+    if layer.auxiliary_model.is_some() { origins.insert("auxiliary_model", origin) }
+    if layer.max_steps.is_some() { origins.insert("max_steps", origin) }
+    if layer.shell_timeout_ms.is_some() { origins.insert("shell_timeout_ms", origin) }
+    if layer.max_output_bytes.is_some() { origins.insert("max_output_bytes", origin) }
+    if layer.stream_stall_timeout_sec.is_some() { origins.insert("stream.stall_timeout_sec", origin) }
+    if layer.no_color.is_some() { origins.insert("display.no_color", origin) }
+    if layer.replay_limit.is_some() { origins.insert("display.replay_limit", origin) }
+    if layer.memory_reflect.is_some() { origins.insert("memory.reflect", origin) }
+    if layer.memory_max_chars_user.is_some() { origins.insert("memory.max_chars_user", origin) }
+    if layer.memory_max_chars_memory.is_some() { origins.insert("memory.max_chars_memory", origin) }
+    if layer.compaction_high_water.is_some() { origins.insert("compaction.high_water", origin) }
+    if layer.compaction_low_water.is_some() { origins.insert("compaction.low_water", origin) }
+    if layer.skills_enabled.is_some() { origins.insert("skills.enabled", origin) }
+    if layer.skills_disabled.is_some() { origins.insert("skills.disabled", origin) }
+    if layer.instructions.is_some() { origins.insert("instructions", origin) }
+    if layer.web_search_backend.is_some() { origins.insert("web.search_backend", origin) }
+    if layer.web_fetch_backend.is_some() { origins.insert("web.fetch_backend", origin) }
+    if layer.searxng_url.is_some() { origins.insert("web.searxng_url", origin) }
+}
+
+pub fn resolve_effective_settings(
+    workspace: str,
+    state_dir: str,
+    explicit_user_path: str,
+    env_layer: SettingsLayer,
+    cli_layer: SettingsLayer,
+) -> ResolvedSettings needs { std.sys.Fs } fails { BotError } {
+    let settings = default_settings()
+    let warnings: std.Vec<str> = []
+    let origins: std.Map<str, ConfigOrigin> = std.Map.new()
+    for key in all_setting_keys() {
+        origins.insert(key.clone(), ConfigOrigin.Default)
+    }
+
+    let legacy = load_legacy_settings_layer(state_dir)
+    settings = merge_settings_layer(settings, legacy)
+    record_layer_origins(mut origins, legacy, ConfigOrigin.Legacy)
+
+    let user_path = if !explicit_user_path.trim().is_empty() {
+        explicit_user_path.trim()
+    } else if !state_dir.trim().is_empty() {
+        user_settings_path(state_dir)
+    } else {
+        ""
+    }
+    if !user_path.is_empty() {
+        let (user_layer, user_warnings) = load_settings_file(user_path)?
+        for w in user_warnings { warnings.push("$user_path: $w") }
+        settings = merge_settings_layer(settings, user_layer)
+        record_layer_origins(mut origins, user_layer, ConfigOrigin.User)
+    }
+
+    if find_project_settings_path(workspace) is .Some(proj_path) {
+        let (proj_layer, proj_warnings) = load_settings_file(proj_path)?
+        for w in proj_warnings { warnings.push("$proj_path: $w") }
+        settings = merge_settings_layer(settings, proj_layer)
+        record_layer_origins(mut origins, proj_layer, ConfigOrigin.Project)
+    }
+
+    settings = merge_settings_layer(settings, env_layer)
+    record_layer_origins(mut origins, env_layer, ConfigOrigin.Env)
+
+    settings = merge_settings_layer(settings, cli_layer)
+    record_layer_origins(mut origins, cli_layer, ConfigOrigin.Cli)
+
+    validate_settings(settings)?
+
+    let reports: std.Vec<SettingReport> = []
+    for key in all_setting_keys() {
+        let value = get_setting_value(settings, key)?
+        let origin = origins.lookup(key) ?? ConfigOrigin.Default
+        reports.push(SettingReport { key: key.clone(), value, origin })
+    }
+    ResolvedSettings { settings, reports, warnings }
+}
+
+pub fn format_settings_report(resolved: ResolvedSettings, show_origin: bool) -> str {
+    let out = ""
+    for report in resolved.reports {
+        if show_origin {
+            out.push("${report.key} = ${report.value} (${origin_label(report.origin)})\n")
+        } else {
+            out.push("${report.key} = ${report.value}\n")
+        }
+    }
+    if !resolved.warnings.is_empty() {
+        out.push("Warnings:\n")
+        for w in resolved.warnings {
+            out.push("  - $w\n")
+        }
+    }
+    out
+}

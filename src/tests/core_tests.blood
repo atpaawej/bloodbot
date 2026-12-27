@@ -127,3 +127,218 @@ test "message JSON escapes content and round trips all roles" {
         assert std.json.decode<Message>(std.json.encode(msg))? == msg
     }
 }
+
+test "parse_settings_layer and encode_settings_layer round trip all fields" {
+    let raw = r#"{
+  "$schema": "https://example.com/bloodbot-settings.schema.json",
+  "provider": "openai",
+  "base_url": "https://api.openai.com/v1",
+  "model": "gpt-4.1",
+  "auxiliary_model": "gpt-4o-mini",
+  "max_steps": 30,
+  "shell_timeout_ms": 120000,
+  "max_output_bytes": 65536,
+  "instructions": ["a.md", "b.md"],
+  "display": { "no_color": true, "replay_limit": 24 },
+  "memory": { "reflect": false, "max_chars_user": 2000, "max_chars_memory": 4000 },
+  "compaction": { "high_water": 180, "low_water": 120 },
+  "skills": { "enabled": ["alpha"], "disabled": ["beta"] },
+  "stream": { "stall_timeout_sec": 45 },
+  "web": { "search_backend": "exa", "fetch_backend": "tavily", "searxng_url": "http://127.0.0.1:8080" }
+}"#
+    let (layer, warnings) = parse_settings_layer(raw)?
+    assert warnings.is_empty()
+    let encoded = encode_settings_layer(layer)
+    assert encoded.ends_with("\n")
+    let (reparsed, warnings2) = parse_settings_layer(encoded)?
+    assert warnings2.is_empty()
+    assert reparsed == layer
+    assert layer.provider == .Some("openai")
+    assert layer.no_color == .Some(true)
+    assert layer.memory_reflect == .Some(false)
+    assert layer.stream_stall_timeout_sec == .Some(45)
+    assert layer.searxng_url == .Some("http://127.0.0.1:8080")
+}
+
+test "parse_settings_layer rejects forbidden secret keys and invalid roots" {
+    let bad_inputs = [
+        r#"{"api_key": "sk-123"}"#,
+        r#"{"OPENAI_API_KEY": "sk-123"}"#,
+        r#"{"token": "abc"}"#,
+        r#"{"password": "pw"}"#,
+        r#"{"web": {"api_key": "sk-web"}}"#,
+    ]
+    for input in bad_inputs {
+        let rejected = try { let _ = parse_settings_layer(input)?; false }
+            catch { BotError { message } => message.contains("auth.json") && message.contains("/login") }
+        assert rejected
+    }
+    let non_obj = try { let _ = parse_settings_layer("[1, 2, 3]")?; false }
+        catch { BotError { message } => message.contains("object") }
+    assert non_obj
+    let trailing = try { let _ = parse_settings_layer(r#"{"max_steps": 5} {"model": "x"}"#)?; false }
+        catch { BotError { message } => message.contains("trailing") }
+    assert trailing
+    let malformed = try { let _ = parse_settings_layer("{bad")?; false }
+        catch { BotError { .. } => true }
+    assert malformed
+}
+
+test "parse_settings_layer records unknown keys as non-fatal warnings" {
+    let (layer, warnings) = parse_settings_layer(r#"{"model": "custom", "unknown_top": 1, "display": {"no_color": true, "mystery": "x"}}"#)?
+    assert layer.model == .Some("custom")
+    assert layer.no_color == .Some(true)
+    assert warnings.len() == 2
+    assert warnings[0].contains("unknown_top")
+    assert warnings[1].contains("display.mystery")
+}
+
+test "merge_settings_layer preserves unset fields" {
+    let base = default_settings()
+    let layer = empty_settings_layer()
+    layer.model = .Some("my-model")
+    layer.no_color = .Some(true)
+    let merged = merge_settings_layer(base, layer)
+    assert merged.model == "my-model"
+    assert merged.no_color == true
+    assert merged.max_steps == base.max_steps
+    assert merged.base_url == base.base_url
+    assert merged.memory_reflect == base.memory_reflect
+    assert merged.compaction_high_water == base.compaction_high_water
+}
+
+test "validate_settings catches out of range values and invalid URLs" {
+    validate_settings(default_settings())?
+
+    let bad_steps = default_settings()
+    bad_steps.max_steps = 0
+    assert try { validate_settings(bad_steps)?; false } catch { BotError { .. } => true }
+
+    let bad_steps_hi = default_settings()
+    bad_steps_hi.max_steps = 201
+    assert try { validate_settings(bad_steps_hi)?; false } catch { BotError { .. } => true }
+
+    let bad_timeout = default_settings()
+    bad_timeout.shell_timeout_ms = 500
+    assert try { validate_settings(bad_timeout)?; false } catch { BotError { .. } => true }
+
+    let bad_output = default_settings()
+    bad_output.max_output_bytes = 100
+    assert try { validate_settings(bad_output)?; false } catch { BotError { .. } => true }
+
+    let bad_stall = default_settings()
+    bad_stall.stream_stall_timeout_sec = 4
+    assert try { validate_settings(bad_stall)?; false } catch { BotError { .. } => true }
+
+    let bad_replay = default_settings()
+    bad_replay.replay_limit = 1001
+    assert try { validate_settings(bad_replay)?; false } catch { BotError { .. } => true }
+
+    let bad_mem_u = default_settings()
+    bad_mem_u.memory_max_chars_user = 50
+    assert try { validate_settings(bad_mem_u)?; false } catch { BotError { .. } => true }
+
+    let bad_mem_m = default_settings()
+    bad_mem_m.memory_max_chars_memory = 50000
+    assert try { validate_settings(bad_mem_m)?; false } catch { BotError { .. } => true }
+
+    let bad_hi = default_settings()
+    bad_hi.compaction_high_water = 5
+    assert try { validate_settings(bad_hi)?; false } catch { BotError { .. } => true }
+
+    let bad_lo = default_settings()
+    bad_lo.compaction_high_water = 50
+    bad_lo.compaction_low_water = 60
+    assert try { validate_settings(bad_lo)?; false } catch { BotError { .. } => true }
+
+    let bad_url = default_settings()
+    bad_url.base_url = "ftp://example.com"
+    assert try { validate_settings(bad_url)?; false } catch { BotError { message } => message.contains("http://") }
+
+    let bad_searx = default_settings()
+    bad_searx.searxng_url = "localhost:8080"
+    assert try { validate_settings(bad_searx)?; false } catch { BotError { message } => message.contains("searxng_url") }
+}
+
+test "apply_setting_kv unset_setting_key and get_setting_value" {
+    let layer = empty_settings_layer()
+    apply_setting_kv(mut layer, "display.no_color", "true")?
+    apply_setting_kv(mut layer, "max_steps", "42")?
+    apply_setting_kv(mut layer, "skills.enabled", "one, two, ")?
+    let merged = merge_settings_layer(default_settings(), layer)
+    assert get_setting_value(merged, "display.no_color")? == "true"
+    assert get_setting_value(merged, "max_steps")? == "42"
+    assert get_setting_value(merged, "skills.enabled")? == "one, two"
+
+    unset_setting_key(mut layer, "max_steps")?
+    let merged2 = merge_settings_layer(default_settings(), layer)
+    assert get_setting_value(merged2, "max_steps")? == "20"
+
+    assert try { apply_setting_kv(mut layer, "api_key", "secret")?; false }
+        catch { BotError { message } => message.contains("auth.json") }
+    assert try { apply_setting_kv(mut layer, "does.not.exist", "1")?; false }
+        catch { BotError { message } => message.contains("Unknown") }
+    assert try { apply_setting_kv(mut layer, "display.no_color", "maybe")?; false }
+        catch { BotError { .. } => true }
+    assert try { apply_setting_kv(mut layer, "max_steps", "abc")?; false }
+        catch { BotError { .. } => true }
+    assert try { let _ = get_setting_value(merged2, "nope")?; false }
+        catch { BotError { .. } => true }
+    assert try { unset_setting_key(mut layer, "nope")?; false }
+        catch { BotError { .. } => true }
+}
+
+test "resolve_effective_settings honors precedence and tracks origins" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/state")?
+        std.sys.Fs.make_dir_all("/repo/.git")?
+        std.sys.Fs.make_dir_all("/repo/.bloodbot")?
+        std.sys.Fs.make_dir_all("/repo/sub")?
+        std.sys.write_text("/state/provider.json", r#"{"provider_id":"openrouter","model":"legacy-model","base_url":"https://legacy.example/v1"}"#)?
+        std.sys.write_text("/state/settings.json", r#"{"model":"user-model","max_steps":25,"display":{"no_color":true}}"#)?
+        std.sys.write_text("/repo/.bloodbot/settings.json", r#"{"model":"project-model","max_steps":30}"#)?
+
+        let env_layer = empty_settings_layer()
+        env_layer.model = .Some("env-model")
+        let cli_layer = empty_settings_layer()
+        cli_layer.max_steps = .Some(40)
+
+        let resolved = resolve_effective_settings("/repo/sub", "/state", "", env_layer, cli_layer)?
+        assert resolved.settings.provider == "openrouter"
+        assert resolved.settings.base_url == "https://legacy.example/v1"
+        assert resolved.settings.model == "env-model"
+        assert resolved.settings.max_steps == 40
+        assert resolved.settings.no_color == true
+        assert resolved.settings.replay_limit == 12
+
+        let report_text = format_settings_report(resolved, true)
+        assert report_text.contains("provider = openrouter (legacy)")
+        assert report_text.contains("base_url = https://legacy.example/v1 (legacy)")
+        assert report_text.contains("display.no_color = true (user)")
+        assert report_text.contains("model = env-model (env)")
+        assert report_text.contains("max_steps = 40 (cli)")
+        assert report_text.contains("display.replay_limit = 12 (default)")
+    }
+}
+
+test "load_settings_file returns BotError on corrupt settings.json" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/state")?
+        std.sys.write_text("/state/settings.json", "{corrupt")?
+        let failed = try {
+            let _ = load_settings_file("/state/settings.json")?
+            false
+        } catch {
+            BotError { message } => message.contains("/state/settings.json")
+        }
+        assert failed
+
+        let failed_resolve = try {
+            let _ = resolve_effective_settings("", "/state", "", empty_settings_layer(), empty_settings_layer())?
+            false
+        } catch {
+            BotError { message } => message.contains("/state/settings.json")
+        }
+        assert failed_resolve
+    }
+}

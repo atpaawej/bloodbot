@@ -180,20 +180,28 @@ priv fn cleanup_auth_temp(path: str) needs { std.sys.Fs } {
     try { std.sys.Fs.remove_tree(path)? } catch { std.sys.IoError { .. } => {} }
 }
 
-priv fn write_auth_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 384)?
+priv fn write_file_mode(path: str, text: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, mode)?
     defer { try { std.sys.Fs.close(move fd)? } catch { std.sys.IoError { .. } => {} } }
     std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
 }
 
+priv fn write_auth_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_file_mode(path, text, 384)?
+}
+
+pub fn write_atomic_file(dir: str, filename: str, content: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let tmp_dir = auth_temp_dir(dir)?
+    defer cleanup_auth_temp(tmp_dir)
+    let tmp_path = std.path.join(tmp_dir, filename)
+    write_file_mode(tmp_path, content, mode)?
+    std.sys.Fs.rename(tmp_path, std.path.join(dir, filename))?
+}
+
 pub fn save_auth_entries(state_dir: str, entries: std.Vec<AuthEntry>) needs { std.sys.Fs } fails { BotError } {
     try {
-        std.sys.Fs.make_dir_all(state_dir)?
-        let dir = auth_temp_dir(state_dir)?
-        defer cleanup_auth_temp(dir)
-        let path = std.path.join(dir, "auth.json")
-        write_auth_private(path, std.json.encode(entries))?
-        std.sys.Fs.rename(path, auth_path(state_dir))?
+        write_atomic_file(state_dir, "auth.json", std.json.encode(entries), 384)?
     } catch { std.sys.IoError { .. } => fail bot_err("Cannot save credentials") }
 }
 

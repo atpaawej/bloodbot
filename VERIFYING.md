@@ -1834,3 +1834,26 @@ PASS: memory_loop
 ```
 
 Note: `~/.local/share/bloodbot/skills` was left untouched; for local dev, install with `mkdir -p ~/.local/share/bloodbot && cp -a /home/aawej/bloodbot/skills ~/.local/share/bloodbot/skills`. No commits or pushes performed.
+
+## Config CLI & TUI integration (Phase 2) — 2026-12-27
+
+Wired `settings.json` config core into `src/main.blood`, `src/tui/commands.blood`, and `src/app.blood`:
+- `src/main.blood`: added `--config <PATH>` and `has_replay_limit` to `CliArgs`, `build_env_settings_layer()` (with `env_u64_opt`), `build_cli_settings_layer()`, `run_config_cli()` (`path`, `list`, `get`, `set`, `unset` with `--global`/`--local`/`--show-origin`, corrupt-file refusal, validation, atomic save), and effective-settings resolution + application before REPL / one-shot turns.
+- `src/tui/commands.blood`: added `SlashAction.Config`, `/config` entry in `builtin_commands()`, and `"/config" => .Config` in `parse_slash_input()`.
+- `src/app.blood`: wired `.Config` slash handler to `format_settings_report(resolved, true)` and updated `cli_turn_owned` to honor `memory_reflect`, `compaction_high_water`, and `compaction_low_water` (falling back to defaults on error).
+
+Exact observed results:
+- `blood check && blood build bloodbot.main -o build/bloodbot`: exited **0** (`ok: check`, `ok: built bloodbot.main -> build/bloodbot`).
+- `python3 tools/ci/bloodbot_e2e.py --binary build/bloodbot`: exited **0** (**15/15 scenarios passed**).
+- Temp-dir `config` CLI smoke test (`path`, `path --local`, `set`/`get` global & local, `list --show-origin`, `unset`, secret key rejection, corrupt JSON refusal): all passed.
+- `bash tools/ci/verify.sh`: exited **1** due solely to 4 pre-existing assertions in unowned test files expecting 18 builtin slash commands (now 19 with `/config`):
+  - `check_skills: OK (10 skills, 10 manifest entries, 10 core, 0 scripts checked)`
+  - `ok: check`
+  - `2/2 scenarios passed` (harness self-test)
+  - `listed=0 picked=265 executed=265 passed=261 failed=4 skipped=0 refused=0`
+    - `src/tests/commands_tests.blood:82` (`19 != 18`)
+    - `src/tests/commands_tests.blood:123` (`19 != 18`)
+    - `src/tests/tui_tests.blood:229` (`↓ 10 more` vs `↓ 11 more`)
+    - `src/tests/tui_tests.blood:458` (`↓ 10 more` vs `↓ 11 more`)
+
+No commits or pushes performed.

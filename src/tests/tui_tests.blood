@@ -226,7 +226,7 @@ test "live composer hairlines menu truncation and dirty gate" {
     assert frame.starts_with("──")
     assert frame.contains("❯ /")
     assert frame.contains("› /help")
-    assert frame.contains("↓ 10 more")
+    assert frame.contains("↓ 11 more")
     assert !frame.contains("/quit")
     assert !frame.contains("\x1b[?1049")
     let gate = new_frame_gate()
@@ -455,7 +455,7 @@ test "tui status colors and wide composer rules" {
     assert !rendered_menu.contains("\x1b[48;2;46;21;26m")
     assert rendered_menu.contains("\x1b[1;38;2;255;66;88m›\x1b[0m ")
     assert rendered_menu.contains("\x1b[38;2;255;147;174m/help\x1b[0m")
-    assert rendered_menu.contains("\x1b[2m↓ 10 more\x1b[0m")
+    assert rendered_menu.contains("\x1b[2m↓ 11 more\x1b[0m")
     caps.width = 240
     caps.color = false
     let frame = render_composer("", SlashMenuState { open: false, selected: 0, dismissed: false, items: [] }, caps)
