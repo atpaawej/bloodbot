@@ -756,7 +756,49 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                 },
                 .Status => {
                     let label = if cfg.session_id.is_empty() { "new session (unsaved draft)" } else { cfg.session_id.clone() }
-                    cli_commit_out(mut screen, "Provider: ${active_provider_id(cfg)}\nModel: ${cfg.model}\nWeb: ${if active_web_config(cfg.state_dir).search_backend.is_empty() { "(none)" } else { active_web_config(cfg.state_dir).search_backend }}\nSession: $label\nWorkspace: ${cfg.workspace}\nAuth: ${mask_secret(cfg.api_key)}\n", live_caps, raw_ok)?
+                    let pid = active_provider_id(cfg)
+                    let now_ms = cli_now_ms()
+                    let auth_entries = try { load_auth_entries(cfg.state_dir)? } catch { BotError { .. } => [] }
+                    let auth_label = mask_secret(cfg.api_key)
+                    if find_auth_entry(auth_entries, pid) is .Some(entry) {
+                        if entry.kind == "oauth" && token_needs_refresh(entry, now_ms) {
+                            auth_label = if entry.refresh_token.is_empty() {
+                                "expired (run /login)"
+                            } else {
+                                "expired (will refresh on next turn, or run /login)"
+                            }
+                        }
+                    }
+                    let web_cfg = active_web_config(cfg.state_dir)
+                    let web_label = if web_cfg.search_backend.is_empty() {
+                        "(none)"
+                    } else if web_cfg.search_backend != "searxng" && web_key(cfg.state_dir, web_cfg.search_backend).is_empty() {
+                        "${web_cfg.search_backend} (missing key)"
+                    } else {
+                        web_cfg.search_backend.clone()
+                    }
+                    let out = "Provider: $pid\nModel: ${cfg.model}\nWeb: $web_label\nSession: $label\nWorkspace: ${cfg.workspace}\nAuth: $auth_label\n"
+                    let mcp_servers = try { load_mcp_servers(cfg.state_dir)? } catch { BotError { .. } => [] }
+                    if !mcp_servers.is_empty() {
+                        let mcp_cache = try { load_mcp_cache(cfg.state_dir)? } catch { BotError { .. } => [] }
+                        let connected: u64 = 0
+                        let needs_auth: u64 = 0
+                        let disabled: u64 = 0
+                        for srv in mcp_servers {
+                            match cli_mcp_live_status(srv, mcp_cache, auth_entries, now_ms) {
+                                .Connected(_) => connected = connected + 1,
+                                .NeedsAuth => needs_auth = needs_auth + 1,
+                                .Disabled => disabled = disabled + 1,
+                                _ => {},
+                            }
+                        }
+                        let parts: std.Vec<str> = []
+                        if connected > 0 { parts.push("$connected connected") }
+                        if needs_auth > 0 { parts.push("$needs_auth needs auth") }
+                        if disabled > 0 { parts.push("$disabled disabled") }
+                        if !parts.is_empty() { out.push("MCP: ${std.text.join(parts, ", ")}\n") }
+                    }
+                    cli_commit_out(mut screen, out, live_caps, raw_ok)?
                 },
                 .Compact(focus) => {
                     if raw_ok {
@@ -1113,6 +1155,24 @@ priv fn cli_mcp_oauth_and_connect(state_dir: str, server: McpServer, caps: TermC
     if error.is_empty() { mcp_connect_and_cache(state_dir, server, cli_now_ms()) } else { McpStatus.NeedsAuth }
 }
 
+priv fn cli_mcp_auth_expired(auth_entries: std.Vec<AuthEntry>, name: str, now_ms: u64) -> bool {
+    if find_auth_entry(auth_entries, "mcp:$name") is .Some(entry) {
+        entry.kind == "oauth" && token_needs_refresh(entry, now_ms)
+    } else { false }
+}
+
+priv fn cli_mcp_live_status(server: McpServer, cache: std.Vec<McpServerCache>, auth_entries: std.Vec<AuthEntry>, now_ms: u64) -> McpStatus {
+    if server.disabled { return McpStatus.Disabled }
+    if server.transport == "http" && cli_mcp_auth_expired(auth_entries, server.name, now_ms) {
+        return McpStatus.NeedsAuth
+    }
+    if find_mcp_cache(cache, server.name) is .Some(entry) {
+        McpStatus.Connected(entry.tools.len())
+    } else {
+        McpStatus.Idle
+    }
+}
+
 priv fn cli_mcp_manager(state_dir: str, caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool, raw_ok: bool)
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, C } fails { BotError, std.sys.IoError, std.Malformed } {
     if !raw_ok { cli_print("Use bloodbot mcp list/add/enable/disable/remove.\n")?; return }
@@ -1120,10 +1180,15 @@ priv fn cli_mcp_manager(state_dir: str, caps: TermCaps, mut screen: ScreenState,
     while true {
         let servers = load_mcp_servers(state_dir)?
         let cache = load_mcp_cache(state_dir)?
+        let auth_entries = load_auth_entries(state_dir)?
+        let now_ms = cli_now_ms()
         let items: std.Vec<PickerItem> = []
         for server in servers {
-            let status = if server.disabled { McpStatus.Disabled } else if find_mcp_cache(cache, server.name) is .Some(entry) { McpStatus.Connected(entry.tools.len()) } else { McpStatus.Idle }
+            let status = cli_mcp_live_status(server, cache, auth_entries, now_ms)
             for (name, live) in statuses { if name == server.name { status = live.clone() } }
+            if !server.disabled && server.transport == "http" && cli_mcp_auth_expired(auth_entries, server.name, now_ms) {
+                status = McpStatus.NeedsAuth
+            }
             items.push(PickerItem { value: server.name.clone(), label: server.name.clone(), detail: mcp_status_label(status) })
         }
         items.push(PickerItem { value: "+", label: "+ Add MCP server", detail: "" })
@@ -1143,16 +1208,20 @@ priv fn cli_mcp_manager(state_dir: str, caps: TermCaps, mut screen: ScreenState,
                     if token.is_empty() && status is .NeedsAuth { status = cli_mcp_oauth_and_connect(state_dir, server, caps, mut screen, raw_ok)? }
                     statuses.push((name.clone(), status))
                 } else if find_mcp_server(servers, name) is .Some(initial_server) {
-                    let status = if initial_server.disabled { McpStatus.Disabled } else if find_mcp_cache(cache, name) is .Some(entry) { McpStatus.Connected(entry.tools.len()) } else { McpStatus.Idle }
+                    let status = cli_mcp_live_status(initial_server, cache, auth_entries, now_ms)
                     for (key, live) in statuses { if key == name { status = live.clone() } }
                     while true {
                         let .Some(server) = find_mcp_server(load_mcp_servers(state_dir)?, name) else { break }
+                        let cur_auth = load_auth_entries(state_dir)?
+                        let cur_now = cli_now_ms()
+                        let auth_expired = server.transport == "http" && cli_mcp_auth_expired(cur_auth, name, cur_now)
+                        if !server.disabled && auth_expired { status = McpStatus.NeedsAuth }
                         let actions: std.Vec<PickerItem> = []
                         actions.push(PickerItem { value: "connect", label: "Reconnect / Restart", detail: "" })
                         actions.push(PickerItem { value: "toggle", label: if server.disabled { "Enable" } else { "Disable" }, detail: "" })
                         if server.transport == "http" {
-                            let has_auth = if find_auth_entry(load_auth_entries(state_dir)?, "mcp:$name") is .Some(entry) { !entry.access_token.is_empty() } else { false }
-                            let authenticated = has_auth && !(status is .NeedsAuth)
+                            let has_auth = if find_auth_entry(cur_auth, "mcp:$name") is .Some(entry) { !entry.access_token.is_empty() } else { false }
+                            let authenticated = has_auth && !auth_expired && !(status is .NeedsAuth)
                             actions.push(PickerItem { value: "auth", label: if authenticated { "Already authenticated" } else { "Authenticate" }, detail: if authenticated { "Press Enter to re-authenticate" } else { "" } })
                             actions.push(PickerItem { value: "token", label: "Set bearer token", detail: "" })
                             if has_auth { actions.push(PickerItem { value: "clear", label: "Clear auth", detail: "" }) }

@@ -1443,3 +1443,52 @@ Remaining unverified / failing:
   - Binary build: `ok: built bloodbot.main -> build/bloodbot`
   - Real CLI/PTY E2E: **15/15 scenarios passed** (`help`, `tools`, `error`, `codex_responses`, `anthropic_messages`, `pty`, `sessions`, `login_wizard`, `slash_menu`, `codex_oauth`, `visual_streaming`, `tui_reliability`, `mcp`, `web_tools`, `memory_loop`)
   - Single-writer `C.term_write` guard passed (only `app.blood`, `http.blood`, `term.blood`).
+
+## MCP OAuth refresh & status-display truth audit — 2026-12-27
+
+Target: `build/bloodbot` (Linux x86_64, Clang 21.1.8 + Blood 0.0.19) inside temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR` with local HTTP/OAuth stand-ins only.
+
+Changes (owned files only: `auth.blood`, `auth_tests.blood`, `mcp_transport.blood`, `app.blood`, `tools/ci/bloodbot_e2e.py`, `VERIFYING.md`):
+- **`auth.blood`**: Added optional `AuthEntry` fields `client_id: str = ""` and `token_url: str = ""` (backwards-compatible with legacy `auth.json`). Persisted both during `run_oauth_login_metadata`. Added `build_mcp_refresh_body`, `apply_mcp_refresh`, `discover_mcp_token_url`, and `refresh_mcp_oauth` (discovers `token_endpoint` via RFC 9728 + `.well-known/oauth-authorization-server` when `entry.token_url` is empty, POSTs `grant_type=refresh_token`, preserves existing `refresh_token`/`client_id`/`token_url`/`account_id` when omitted, and saves atomically with mode `0600`).
+- **`auth_tests.blood`**: Added 3 unit tests covering legacy `AuthEntry` JSON decoding without `client_id`/`token_url`, `build_mcp_refresh_body` with/without `client_id`, and `apply_mcp_refresh` preservation & rotation.
+- **`mcp_transport.blood`**:
+  - `mcp_request`: checks `token_needs_refresh` for `oauth` entries with a non-empty `refresh_token`, silently refreshes via `refresh_mcp_oauth`, and uses the fresh `access_token` (falling through cleanly on refresh error so callers see `Needs auth`).
+  - `mcp_call_tool`: extracted `mcp_call_http_once`; on HTTP `401` with an OAuth `refresh_token`, attempts `refresh_mcp_oauth` once and retries cleanly (returning `(false, "Needs auth")` if refresh fails).
+- **`app.blood` (status-display audit findings fixed)**:
+  - `/mcp`: added `cli_mcp_auth_expired` and `cli_mcp_live_status`; expired OAuth entries now display `Needs auth` (never stale `Connected (N tools)` from `mcp-cache.json`) and `Authenticate` (never stale `Already authenticated`).
+  - `/status`: checks `token_needs_refresh` on the active provider's saved OAuth credential and reports `Auth: expired (run /login)` or `Auth: expired (will refresh on next turn, or run /login)` instead of a masked expired token; reports `${backend} (missing key)` when a non-SearXNG web backend has no saved key; appends `MCP:` summary (`N connected, M needs auth, K disabled`) when servers are configured.
+  - Audited `/providers`, `/login`, `/models`, `/sessions`, `/memory`, and `/skills` — no false `Connected` or `Already authenticated` states found.
+  - **Outside owned files (not edited):** `main.blood:320` (`bloodbot mcp list`) still derives status solely from `mcp-cache.json` without checking `token_needs_refresh`.
+- **`tools/ci/bloodbot_e2e.py`**: Extended `/oauth/token` stand-in to handle `grant_type=refresh_token` (omitting `refresh_token` in response to prove preservation). Extended `mcp` scenario to prove:
+  - Login persists `client_id` and `token_url` in mode-`0600` `auth.json`.
+  - Expired `mcp:demo` OAuth token **with** `refresh_token` silently refreshes, preserves `refresh_token`, updates `expires_at_ms`, and succeeds in a real tool call.
+  - Expired `mcp:demo` OAuth token **without** `refresh_token` honestly shows `MCP: 1 needs auth` in `/status`, and `Needs auth` / `Authenticate` (not `Connected (1 tools)` / `Already authenticated`) in real-PTY `/mcp`.
+
+Exact `bash tools/ci/verify.sh` output (**exit 0**, 27s):
+
+```text
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=225 executed=22 passed=225 failed=0 skipped=0 refused=0 cached=203
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+PASS: mcp
+PASS: web_tools
+PASS: memory_loop
+15/15 scenarios passed
+```
+
+Earlier run exited 1 (`14/15`, `mcp` only) because the new E2E sub-scenario sent `b'\x1b\x1b'` together instead of two separate Esc presses (`submenu -> list -> composer`); fixed and re-verified. No commits or pushes performed; `bloodbot-launch.mp4` and `tools/ci/__pycache__` remain unstaged.

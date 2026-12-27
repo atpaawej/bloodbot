@@ -43,6 +43,10 @@ def server(error=False, tools=False, mcp=False):
                 import urllib.parse
                 form=urllib.parse.parse_qs(self.rfile.read(int(self.headers['Content-Length'])).decode())
                 requests.append((self.path,form))
+                if form.get('grant_type') == ['refresh_token']:
+                    assert form.get('refresh_token') == ['proof-refresh'], form
+                    payload=json.dumps({'access_token':'mcp-test-secret','expires_in':3600}).encode()
+                    self.send_response(200); self.send_header('Content-Length',str(len(payload))); self.end_headers(); self.wfile.write(payload); return
                 assert form['code']==['proof-code'] and len(form['code_verifier'][0])>=43
                 payload=json.dumps({'access_token':'mcp-test-secret','refresh_token':'proof-refresh','expires_in':3600}).encode()
                 self.send_response(200); self.send_header('Content-Length',str(len(payload))); self.end_headers(); self.wfile.write(payload); return
@@ -250,6 +254,7 @@ def scenario(binary, kind):
                 assert login.returncode==0,out
                 entry=json.loads((state/'auth.json').read_text())[0]
                 assert entry['provider_id']=='mcp:demo' and entry['access_token']=='mcp-test-secret'
+                assert entry['client_id']=='dynamic-proof-client' and entry['token_url']==url.removesuffix('/v1')+'/oauth/token', entry
                 assert stat.S_IMODE((state/'auth.json').stat().st_mode)==0o600
                 form=next(b for path,b in requests if path=='/oauth/token')
                 challenge=base64.urlsafe_b64encode(hashlib.sha256(form['code_verifier'][0].encode()).digest()).decode().rstrip('=')
@@ -261,6 +266,72 @@ def scenario(binary, kind):
             assert code==0 and 'Connected (1 tools)' in out, out
             assert stat.S_IMODE((state/'mcp.json').stat().st_mode)==0o600
             code,out=run(binary,env,'mcp','list'); assert code==0 and 'demo' in out and '1 tool' in out, out
+            # Expired OAuth token WITH refresh_token silently refreshes and succeeds.
+            token_url = url.removesuffix('/v1') + '/oauth/token'
+            entries = json.loads((state/'auth.json').read_text())
+            for e in entries:
+                if e['provider_id'] == 'mcp:demo':
+                    e['access_token'] = 'expired-tok'
+                    e['expires_at_ms'] = 1000
+            (state/'auth.json').write_text(json.dumps(entries))
+            os.chmod(state/'auth.json', 0o600)
+            refresh_before = sum(path == '/oauth/token' and b.get('grant_type') == ['refresh_token'] for path, b in requests)
+            code,out=run(binary,env,'--session','mcp-refresh-proof','MCP refresh proof')
+            assert code==0 and 'E2E_FINAL_REPLY' in out, out
+            refresh_after = sum(path == '/oauth/token' and b.get('grant_type') == ['refresh_token'] for path, b in requests)
+            assert refresh_after == refresh_before + 1, (refresh_before, refresh_after)
+            refreshed = next(e for e in json.loads((state/'auth.json').read_text()) if e['provider_id'] == 'mcp:demo')
+            assert refreshed['access_token'] == 'mcp-test-secret', refreshed
+            assert refreshed['refresh_token'] == 'proof-refresh', refreshed
+            assert refreshed['client_id'] == 'dynamic-proof-client' and refreshed['token_url'] == token_url, refreshed
+            assert refreshed['expires_at_ms'] > 1000, refreshed
+            assert stat.S_IMODE((state/'auth.json').stat().st_mode)==0o600
+            assert any(m.get('role')=='tool' and 'MCP_ECHO_OK:proof' in m.get('content','') for _,b in requests for m in b.get('messages',[]))
+            # Expired OAuth token with NO refresh_token honestly shows Needs auth and Authenticate in /mcp.
+            expired_entries = json.loads((state/'auth.json').read_text())
+            for e in expired_entries:
+                if e['provider_id'] == 'mcp:demo':
+                    e['access_token'] = 'expired-no-ref'
+                    e['refresh_token'] = ''
+                    e['expires_at_ms'] = 1000
+            (state/'auth.json').write_text(json.dumps(expired_entries))
+            os.chmod(state/'auth.json', 0o600)
+            code,out=run(binary,env,input='/status\n/quit\n')
+            assert code==0 and 'MCP: 1 needs auth' in out, out
+            em, es = pty.openpty(); ea = termios.tcgetattr(es)
+            fcntl.ioctl(es, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 160, 0, 0))
+            echild = subprocess.Popen([binary, '--no-color'], env=env, stdin=es, stdout=es, stderr=es)
+            escreen = Screen(40, 120); eraw = bytearray()
+            def eexpect(text):
+                deadline = time.monotonic() + 10
+                while text.encode() not in eraw:
+                    assert time.monotonic() < deadline, (text, eraw.decode(errors='replace'))
+                    if select.select([em], [], [], 0.1)[0]:
+                        data = os.read(em, 65536); eraw.extend(data); escreen.feed(data)
+            try:
+                eexpect('❯'); eraw.clear(); os.write(em, b'/mcp\r'); eexpect('+ Add MCP server')
+                list_text = eraw.decode(errors='replace')
+                assert 'Needs auth' in list_text and 'Connected (1 tools)' not in list_text, list_text
+                eraw.clear(); os.write(em, b'\r'); eexpect('Authenticate')
+                sub_text = eraw.decode(errors='replace')
+                assert 'Already authenticated' not in sub_text and 'Needs auth' in sub_text, sub_text
+                eraw.clear(); os.write(em, b'\x1b'); eexpect('Enter manage')
+                eraw.clear(); os.write(em, b'\x1b'); eexpect('\x1b[?2004h'); eexpect('❯')
+                os.write(em, b'/quit\r'); eexpect('Goodbye.')
+                assert echild.wait(timeout=5) == 0
+                assert termios.tcgetattr(es) == ea
+                assert not escreen.saw_alt_screen
+            finally:
+                stop(echild); os.close(em); os.close(es)
+            # Restore valid token for remaining manager assertions.
+            valid_entries = json.loads((state/'auth.json').read_text())
+            for e in valid_entries:
+                if e['provider_id'] == 'mcp:demo':
+                    e['access_token'] = 'mcp-test-secret'
+                    e['refresh_token'] = 'proof-refresh'
+                    e['expires_at_ms'] = int(time.time() * 1000) + 3600000
+            (state/'auth.json').write_text(json.dumps(valid_entries))
+            os.chmod(state/'auth.json', 0o600)
             code,out=run(binary,env,'MCP proof'); assert code==0 and 'E2E_FINAL_REPLY' in out, out
             assert any(b.get('method')=='tools/call' for _,b in requests)
             assert any(m.get('role')=='tool' and 'MCP_ECHO_OK:proof' in m.get('content','') for _,b in requests for m in b.get('messages',[]))

@@ -164,3 +164,39 @@ test "MCP dynamic registration JSON and client id" {
         assert (try { parse_dcr_client_id(invalid)?; false } catch { BotError { .. } => true })
     }
 }
+
+test "auth decodes legacy AuthEntry JSON without client_id and token_url" {
+    let legacy = r#"{"provider_id":"mcp:demo","kind":"oauth","access_token":"old-tok","refresh_token":"old-ref","expires_at_ms":1000,"account_id":""}"#
+    let entry = std.json.decode<AuthEntry>(legacy)?
+    assert entry.provider_id == "mcp:demo"
+    assert entry.kind == "oauth"
+    assert entry.access_token == "old-tok"
+    assert entry.refresh_token == "old-ref"
+    assert entry.client_id == ""
+    assert entry.token_url == ""
+}
+
+test "auth builds MCP refresh body with and without client_id" {
+    assert build_mcp_refresh_body("dyn-client", "ref &=+") ==
+        "grant_type=refresh_token&client_id=dyn-client&refresh_token=ref%20%26%3D%2B"
+    assert build_mcp_refresh_body("", "ref-only") ==
+        "grant_type=refresh_token&refresh_token=ref-only"
+}
+
+test "auth apply_mcp_refresh preserves refresh_token client_id token_url and account_id when omitted" {
+    let old = AuthEntry {
+        provider_id: "mcp:demo", kind: "oauth", access_token: "expired",
+        refresh_token: "keep-ref", expires_at_ms: 1000, account_id: "acct",
+        client_id: "keep-client", token_url: "https://auth.example/token",
+    }
+    let minimal = parse_oauth_token_json("mcp:demo", r#"{"access_token":"fresh","expires_in":3600}"#, 5000)?
+    let merged = apply_mcp_refresh(old, minimal)
+    assert merged.access_token == "fresh"
+    assert merged.refresh_token == "keep-ref"
+    assert merged.account_id == "acct"
+    assert merged.client_id == "keep-client"
+    assert merged.token_url == "https://auth.example/token"
+    assert merged.expires_at_ms == 3605000
+    let rotated = parse_oauth_token_json("mcp:demo", r#"{"access_token":"fresh2","refresh_token":"new-ref","expires_in":3600}"#, 5000)?
+    assert apply_mcp_refresh(old, rotated).refresh_token == "new-ref"
+}

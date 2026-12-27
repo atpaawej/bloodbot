@@ -26,7 +26,7 @@ priv fn mcp_save(state_dir: str, file: str, body: str) needs { std.sys.Fs } fail
 }
 pub fn save_mcp_servers(state_dir: str, servers: std.Vec<McpServer>) needs { std.sys.Fs } fails { BotError } { mcp_save(state_dir, "mcp.json", std.json.encode(servers))? }
 pub fn save_mcp_cache(state_dir: str, cache: std.Vec<McpServerCache>) needs { std.sys.Fs } fails { BotError } { mcp_save(state_dir, "mcp-cache.json", std.json.encode(cache))? }
-priv fn mcp_request(state_dir: str, server: McpServer, body: str, session: str) -> HttpFullResponse needs { std.sys.Fs, std.sys.Process } fails { BotError } {
+priv fn mcp_request(state_dir: str, server: McpServer, body: str, session: str) -> HttpFullResponse needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { BotError } {
     if server.disabled { fail bot_err("MCP server disabled") }
     if server.transport != "http" { fail bot_err("Unsupported MCP transport") }
     if !(server.url.starts_with("http://") || server.url.starts_with("https://")) { fail bot_err("MCP URL must use HTTP or HTTPS") }
@@ -34,7 +34,12 @@ priv fn mcp_request(state_dir: str, server: McpServer, body: str, session: str) 
     if !session.is_empty() { headers.push("Mcp-Session-Id: $session") }
     headers.push("Accept: application/json, text/event-stream")
     if find_auth_entry(load_auth_entries(state_dir)?, "mcp:${server.name}") is .Some(entry) {
-        headers.push("Authorization: Bearer ${entry.access_token}")
+        let current = entry.clone()
+        let now_ms = cli_now_ms()
+        if current.kind == "oauth" && token_needs_refresh(current, now_ms) && !current.refresh_token.is_empty() {
+            current = try { refresh_mcp_oauth(state_dir, server.name, server.url, current, now_ms)? } catch { BotError { .. } => entry.clone() }
+        }
+        headers.push("Authorization: Bearer ${current.access_token}")
     }
     http_post_json_headers_full(server.url, headers, body, 10000)?
 }
@@ -46,7 +51,7 @@ priv fn mcp_rpc(response: HttpFullResponse, id: str) -> str fails { BotError } {
     if !rpc.ok { fail bot_err(rpc.error_message) }
     rpc.result_json
 }
-pub fn mcp_connect_and_cache(state_dir: str, server: McpServer, now_ms: u64) -> McpStatus needs { std.sys.Fs, std.sys.Process } {
+pub fn mcp_connect_and_cache(state_dir: str, server: McpServer, now_ms: u64) -> McpStatus needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     if server.disabled { return .Disabled }
     try {
         if server.transport == "stdio" {
@@ -68,17 +73,31 @@ pub fn mcp_connect_and_cache(state_dir: str, server: McpServer, now_ms: u64) -> 
         .Connected(tools.len())
     } catch { BotError { message } => .Error(message) }
 }
-pub fn mcp_call_tool(state_dir: str, server: McpServer, tool_name: str, args_json: str) -> (bool, str) needs { std.sys.Fs, std.sys.Process } {
+priv fn mcp_call_http_once(state_dir: str, server: McpServer, body: str) -> HttpFullResponse needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { BotError } {
+    let init = mcp_request(state_dir, server, mcp_encode_initialize("init"), "")?
+    if init.status == 401 { return init }
+    let session = mcp_extract_session_id(init.headers)
+    let _ = mcp_rpc(init, "init")?
+    let notification = mcp_request(state_dir, server, mcp_encode_initialized_notification(), session)?
+    if notification.status == 401 { return notification }
+    if notification.status < 200 || notification.status >= 300 { fail bot_err("MCP initialization notification failed") }
+    mcp_request(state_dir, server, body, session)?
+}
+pub fn mcp_call_tool(state_dir: str, server: McpServer, tool_name: str, args_json: str) -> (bool, str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     try {
         if server.disabled { fail bot_err("MCP server disabled") }
         let body = mcp_encode_tools_call("call", tool_name, args_json)
         if server.transport == "stdio" { return mcp_parse_tool_call_output(mcp_stdio_rpc(server, body, "call")?) }
-        let init = mcp_request(state_dir, server, mcp_encode_initialize("init"), "")?
-        let session = mcp_extract_session_id(init.headers)
-        let _ = mcp_rpc(init, "init")?
-        let notification = mcp_request(state_dir, server, mcp_encode_initialized_notification(), session)?
-        if notification.status < 200 || notification.status >= 300 { fail bot_err("MCP initialization notification failed") }
-        mcp_parse_tool_call_output(mcp_rpc(mcp_request(state_dir, server, body, session)?, "call")?)
+        let resp = mcp_call_http_once(state_dir, server, body)?
+        if resp.status == 401 {
+            if find_auth_entry(load_auth_entries(state_dir)?, "mcp:${server.name}") is .Some(entry) {
+                if entry.kind == "oauth" && !entry.refresh_token.is_empty() {
+                    let _ = try { refresh_mcp_oauth(state_dir, server.name, server.url, entry, cli_now_ms())? } catch { BotError { .. } => fail bot_err("Needs auth") }
+                    resp = mcp_call_http_once(state_dir, server, body)?
+                }
+            }
+        }
+        mcp_parse_tool_call_output(mcp_rpc(resp, "call")?)
     }
     catch { BotError { message } => (false, message) }
 }
@@ -96,7 +115,7 @@ pub fn mcp_cached_schema_entries(state_dir: str) -> std.Vec<str> needs { std.sys
         out
     } catch { BotError { .. } => [] }
 }
-pub fn mcp_call_qualified_tool(state_dir: str, qualified: str, args_json: str) -> (bool, str) needs { std.sys.Fs, std.sys.Process } {
+pub fn mcp_call_qualified_tool(state_dir: str, qualified: str, args_json: str) -> (bool, str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     try {
         if mcp_parse_qualified_name(qualified) is .Some((server_name, tool_name)) {
             if find_mcp_server(load_mcp_servers(state_dir)?, server_name) is .Some(server) { return mcp_call_tool(state_dir, server, tool_name, args_json) }

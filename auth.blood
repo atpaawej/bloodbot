@@ -13,6 +13,8 @@ pub struct AuthEntry {
     refresh_token: str,
     expires_at_ms: u64,
     account_id: str,
+    client_id: str = "",
+    token_url: str = "",
 }
 
 pub fn auth_path(state_dir: str) -> str { std.path.join(state_dir, "auth.json") }
@@ -64,6 +66,23 @@ pub fn build_codex_token_exchange_body(code: str, code_verifier: str) -> str {
 
 pub fn build_codex_refresh_body(refresh_token: str) -> str {
     "grant_type=refresh_token&client_id=${codex_client_id()}&refresh_token=${url_encode_component(refresh_token)}"
+}
+
+pub fn build_mcp_refresh_body(client_id: str, refresh_token: str) -> str {
+    if client_id.is_empty() {
+        "grant_type=refresh_token&refresh_token=${url_encode_component(refresh_token)}"
+    } else {
+        "grant_type=refresh_token&client_id=${url_encode_component(client_id)}&refresh_token=${url_encode_component(refresh_token)}"
+    }
+}
+
+pub fn apply_mcp_refresh(old: AuthEntry, refreshed: AuthEntry) -> AuthEntry {
+    let next = refreshed.clone()
+    if next.refresh_token.is_empty() { next.refresh_token = old.refresh_token.clone() }
+    if next.account_id.is_empty() { next.account_id = old.account_id.clone() }
+    if next.client_id.is_empty() { next.client_id = old.client_id.clone() }
+    if next.token_url.is_empty() { next.token_url = old.token_url.clone() }
+    next
 }
 
 pub fn parse_oauth_token_json(provider_id: str, body: str, now_ms: u64) -> AuthEntry fails { BotError } {
@@ -331,6 +350,8 @@ with http.server.HTTPServer(('127.0.0.1',int(port)),Handler) as server:
         let response = http_post_form(endpoint, form, 60000)?
         if response.status < 200 || response.status >= 300 { fail bot_err("OAuth token HTTP ${response.status}") }
         let entry = parse_oauth_token_json(provider_id, response.body, now_ms)?
+        if entry.client_id.is_empty() && !client_id.is_empty() { entry.client_id = client_id.clone() }
+        if entry.token_url.is_empty() && !endpoint.is_empty() { entry.token_url = endpoint.clone() }
         save_auth_entries(state_dir, upsert_auth_entry(load_auth_entries(state_dir)?, entry))?
         entry
     } catch {
@@ -428,4 +449,40 @@ pub fn run_mcp_oauth_login(state_dir: str, server: McpServer, now_ms: u64) -> Au
     }
     if client.is_empty() { client = "bloodbot" }
     run_oauth_login_metadata(state_dir, now_ms, auth, token, port, env_or("BLOODBOT_NO_BROWSER", "") != "1", 120, "mcp:${server.name}", client, scope, resource)?
+}
+
+priv fn discover_mcp_token_url(server_url: str) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { BotError } {
+    let token = env_or("BLOODBOT_MCP_TOKEN_URL", "")
+    if !token.is_empty() { return token }
+    let parts = server_url.split("/")
+    if parts.len() < 3 { fail bot_err("Invalid MCP origin") }
+    let origin = "${parts[0]}//${parts[2]}"
+    let auth_origin = origin.clone()
+    try {
+        let protected = http_get("$origin/.well-known/oauth-protected-resource", "", 10000)?
+        if protected.status == 200 {
+            let (issuer, _, _) = parse_protected_resource_metadata(protected.body)
+            if !issuer.is_empty() { auth_origin = issuer }
+        }
+    } catch { BotError { .. } => () }
+    let discovery = http_get("$auth_origin/.well-known/oauth-authorization-server", "", 10000)?
+    if discovery.status != 200 { fail bot_err("OAuth discovery failed") }
+    let (_, t, _, _) = parse_oauth_server_metadata(discovery.body)
+    if t.is_empty() { fail bot_err("Invalid OAuth metadata") }
+    t
+}
+
+pub fn refresh_mcp_oauth(state_dir: str, server_name: str, server_url: str, entry: AuthEntry, now_ms: u64) -> AuthEntry
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { BotError } {
+    if entry.kind != "oauth" { fail bot_err("Cannot refresh a non-OAuth credential") }
+    if entry.refresh_token.is_empty() { fail bot_err("OAuth credential has no refresh token; sign in again") }
+    let token_url = if !entry.token_url.is_empty() { entry.token_url.clone() } else { discover_mcp_token_url(server_url)? }
+    let response = http_post_form(token_url, build_mcp_refresh_body(entry.client_id, entry.refresh_token), 15000)?
+    if response.status < 200 || response.status >= 300 { fail bot_err("OAuth refresh HTTP ${response.status}") }
+    let parsed = parse_oauth_token_json("mcp:$server_name", response.body, now_ms)?
+    let refreshed = apply_mcp_refresh(entry, parsed)
+    if refreshed.token_url.is_empty() { refreshed.token_url = token_url }
+    save_auth_entries(state_dir, upsert_auth_entry(load_auth_entries(state_dir)?, refreshed.clone()))?
+    refreshed
 }
