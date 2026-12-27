@@ -1,6 +1,7 @@
 Package {
     name: "bloodbot"
     version: "0.1.0"
+    src: "src"
     entry: "bloodbot.main"
     ffi: Ffi {
         symbols: ["sys_*"]

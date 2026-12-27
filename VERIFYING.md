@@ -1538,3 +1538,51 @@ PASS: memory_loop
 ```
 
 No commits or pushes performed; `bloodbot-launch.mp4` and `tools/ci/__pycache__` remain untouched/unstaged.
+
+## Verification Run: `src/` Layout Reorganization (2026-12-27)
+
+Moved all `.blood` source files and test files under `src/` with zero behavior changes (`namespace bloodbot;` unchanged, no extra manifests):
+
+- **`package.blood`:** added `src: "src"` (kept `entry: "bloodbot.main"` and `ffi:` unchanged).
+- **Test discovery:** Blood excludes root `tests/` when `src: "src"` is set, and rejects `batches:` referencing files outside `src/` (`refused request: package.blood: 'tests' names files outside its package`). Moved `tests/` to `src/tests/` so all 18 `*_tests.blood` files and 225 tests are discovered cleanly with zero `batches:` config.
+- **Final `src/` layout:**
+  - `src/` (6): `main.blood`, `app.blood`, `agent.blood`, `effects.blood`, `config.blood`, `sys.blood`
+  - `src/tui/` (10): `screen.blood`, `renderer.blood`, `term.blood`, `keys.blood`, `md.blood`, `tui.blood`, `commands.blood`, `ui_mcp.blood`, `ui_providers.blood`, `ui_sessions.blood`
+  - `src/net/` (5): `http.blood`, `llm.blood`, `stream.blood`, `stream_loop.blood`, `web.blood`
+  - `src/mcp/` (2): `mcp.blood`, `mcp_transport.blood`
+  - `src/providers/` (2): `providers.blood`, `auth.blood`
+  - `src/session/` (4): `session.blood`, `store.blood`, `memory.blood`, `skills.blood`
+  - `src/tools/` (15): `tools.blood` + all 14 tool files previously in `tools/`
+  - `src/tests/` (18): all `*_tests.blood` files
+- **CI updates:**
+  - `tools/ci/verify.sh`: single-writer `C.term_write` guard now scans `src` with allowed owners `src/(app|net/stream_loop|tui/term).blood`.
+  - `tools/ci/bloodbot_e2e.py`: updated `http.blood` path assertion to `src/net/http.blood`.
+
+Exact `bash tools/ci/verify.sh` output (**exit 0**, 1m39s):
+
+```text
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=225 executed=225 passed=225 failed=0 skipped=0 refused=0
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+PASS: mcp
+PASS: web_tools
+PASS: memory_loop
+15/15 scenarios passed
+```
+
+No commits or pushes performed; `bloodbot-launch.mp4` and `tools/ci/__pycache__` remain untouched/unstaged.

@@ -6,7 +6,7 @@ vm_only=false
 case "${1:-}" in --vm-only) vm_only=true;; '') ;; *) echo 'Usage: verify.sh [--vm-only]' >&2; exit 1;; esac
 failed=0
 # Single-writer guard (ADR-001): C.term_write may only appear in approved terminal-owner files.
-bad_writers=$(grep -rlE 'C\.term_write' --include='*.blood' . | sed 's|^\./||' | grep -vxE '(app|stream_loop|term)\.blood' || true)
+bad_writers=$(grep -rlE 'C\.term_write' --include='*.blood' src | grep -vxE 'src/(app|net/stream_loop|tui/term)\.blood' || true)
 if [ -n "$bad_writers" ]; then
     echo "FAIL: unauthorized C.term_write call(s) in: $bad_writers" >&2
     failed=1

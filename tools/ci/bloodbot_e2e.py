@@ -985,7 +985,7 @@ for line in sys.stdin:
                         # Draft typed mid-stream MUST survive into the post-stream composer!
                         post_prompt_rows = [i for i, row in enumerate(screen.lines) if ''.join(row).startswith('❯ follow up')]
                         assert post_prompt_rows, rendered
-                        assert 'python3' not in (Path(__file__).resolve().parents[2] / 'http.blood').read_text(), 'python3 still present in http.blood'
+                        assert 'python3' not in (Path(__file__).resolve().parents[2] / 'src' / 'net' / 'http.blood').read_text(), 'python3 still present in src/net/http.blood'
                         assert any(g in stream_raw for g in ('·', '✢', '✳', '✶', '✻', '✽')), stream_raw
                         assert '∴ Thought for' in stream_raw, stream_raw
                         # Synchronized output & cursor hide/show wrap every live frame!
