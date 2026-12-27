@@ -1492,3 +1492,49 @@ PASS: memory_loop
 ```
 
 Earlier run exited 1 (`14/15`, `mcp` only) because the new E2E sub-scenario sent `b'\x1b\x1b'` together instead of two separate Esc presses (`submenu -> list -> composer`); fixed and re-verified. No commits or pushes performed; `bloodbot-launch.mp4` and `tools/ci/__pycache__` remain unstaged.
+
+## Native subfolder & module reorganization — 2026-12-27
+
+Target: `build/bloodbot` (Linux x86_64, Blood `0.0.22`), zero behavior changes, same `namespace bloodbot;`, zero extra `package.blood` manifests (`package.blood` untouched).
+
+Before → after layout:
+- **Tools (14 files):** `tool_<name>.blood` → `tools/<name>.blood` (`bash`, `edit`, `ls`, `memory`, `memory_search`, `read`, `search`, `skill_list`, `skill_load`, `skill_patch`, `skill_save`, `web_fetch`, `web_search`, `write`).
+- **Tests (18 files):** `*_tests.blood` → `tests/*_tests.blood` (`agent`, `auth`, `commands`, `core`, `keys`, `llm`, `mcp`, `md`, `memory`, `providers`, `renderer`, `screen`, `session`, `skills`, `stream`, `tools`, `tui`, `web`).
+- **`app.blood` (1,308 lines) split into:**
+  - `app.blood` (741 lines) — REPL coordinator, launch options, turn/handoff wiring, `cli_resume_session`
+  - `ui_mcp.blood` (163 lines) — `McpOAuthOutput`, `cli_mcp_auth_expired`, `cli_mcp_live_status`, `cli_mcp_oauth_attempt`, `cli_mcp_oauth_and_connect`, `cli_mcp_manager`
+  - `ui_providers.blood` (266 lines) — `cli_login`, `cli_fetch_models_for`, `cli_configured_model_items`, `cli_fetch_models`, `cli_login_wizard`, `cli_apply_provider`, `cli_provider_picker_items`, `cli_providers_picker`
+  - `ui_sessions.blood` (148 lines) — `cli_find_unique_session`, `cli_sessions_picker`, `cli_compact_session`
+- **`http.blood` (712 lines) split into:**
+  - `http.blood` (102 lines) — pure HTTP transport helpers (`HttpResponse`, `HttpFullResponse`, `http_request_headers`, `http_get`, `http_get_headers`, `http_post_json`, `http_post_json_headers`, `http_post_json_headers_full`, `http_post_form`)
+  - `stream_loop.blood` (611 lines) — `StreamHandoff`, `StreamResult`, live SSE delta extraction, commit boundary, tool preview, thought viewport, footer framing, `http_post_json_stream`, `http_post_json_live`
+- **Single-writer `C.term_write` guard (`tools/ci/verify.sh`):** updated allowed owner list from `(app|http|term).blood` to `(app|stream_loop|term).blood`. Verified actual callers: `app.blood`, `stream_loop.blood`, `term.blood`.
+
+Exact `bash tools/ci/verify.sh` output (**exit 0**, 1m1s):
+
+```text
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=225 executed=22 passed=225 failed=0 skipped=0 refused=0 cached=203
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+PASS: mcp
+PASS: web_tools
+PASS: memory_loop
+15/15 scenarios passed
+```
+
+No commits or pushes performed; `bloodbot-launch.mp4` and `tools/ci/__pycache__` remain untouched/unstaged.

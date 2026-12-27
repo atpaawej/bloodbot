@@ -1,0 +1,266 @@
+namespace bloodbot;
+
+priv fn cli_login(id: str, state_dir: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BotError } {
+    let .Some(provider) = find_provider(id) else { fail bot_err("Unknown provider: $id") }
+    if provider.id == "openai-codex" {
+        let auth_override = std.sys.Env.var("BLOODBOT_CODEX_AUTH_URL") ?? ""
+        let token_override = std.sys.Env.var("BLOODBOT_CODEX_TOKEN_URL") ?? ""
+        let port = std.num.parse_u64(std.sys.Env.var("BLOODBOT_CODEX_PORT") ?? "1455") ?? 1455
+        let open_browser = (std.sys.Env.var("BLOODBOT_NO_BROWSER") ?? "") != "1"
+        let entry = run_codex_oauth_login(state_dir, cli_now_ms(), auth_override, token_override, port, open_browser, 120)?
+        return "Connected: openai-codex (${mask_secret(entry.access_token)}). \n"
+    }
+    if provider.api_key_env.is_empty() { return "${provider.name} does not require an API key.\n" }
+    "Set BLOODBOT_API_KEY or ${provider.api_key_env} before starting bloodbot.\nSaved provider keys in auth.json can also be created with set_api_key_credential; do not paste keys as prompts.\n"
+}
+
+priv fn cli_fetch_models_for(provider_id: str, base_url: str, api_key: str, wire: WireKind, state_dir: str) -> (std.Vec<str>, str)
+    needs { std.sys.Process, std.sys.Fs } {
+    let now_ms = cli_now_ms()
+    let cache = load_models_cache(state_dir)
+    if find_models_cache(cache, provider_id) is .Some(entry) {
+        if cache_is_fresh(entry, now_ms, 3600000) && !entry.models.is_empty() {
+            return (entry.models.clone(), "cache")
+        }
+    }
+    let ids = try { fetch_models_for_provider(base_url, api_key, wire, 8000)? } catch { BotError { .. } => [] }
+    if !ids.is_empty() {
+        let updated = upsert_models_cache(cache, CachedModels { provider_id: provider_id.clone(), fetched_at_ms: now_ms, models: ids.clone() })
+        try { save_models_cache(state_dir, updated)? } catch { BotError { .. } => {} }
+        return (ids, "live")
+    }
+    let fallback: std.Vec<str> = []
+    if find_provider(provider_id) is .Some(p) { for model in p.models { fallback.push(model.id.clone()) } }
+    (fallback, "catalog")
+}
+
+pub fn cli_configured_model_items(cfg: Config) -> std.Vec<PickerItem>
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let out: std.Vec<PickerItem> = []
+    let active_id = active_provider_id(cfg)
+    let auth_entries = try { load_auth_entries(cfg.state_dir)? } catch { BotError { .. } => [] }
+    let seen_active = false
+    for p in builtin_providers() {
+        let key = ""
+        if p.id == active_id && !cfg.api_key.is_empty() { key = cfg.api_key.clone() }
+        if key.is_empty() {
+            if find_auth_entry(auth_entries, p.id) is .Some(e) { key = e.access_token.clone() }
+        }
+        if key.is_empty() && !p.api_key_env.is_empty() {
+            key = std.sys.Env.var(p.api_key_env) ?? ""
+        }
+        let configured = p.id == active_id || !key.is_empty()
+        if configured {
+            if p.id == active_id { seen_active = true }
+            let (ids, src) = cli_fetch_models_for(p.id, p.base_url, key, p.wire, cfg.state_dir)
+            for id in ids {
+                out.push(PickerItem { value: "${p.id}|$id", label: id.clone(), detail: "${p.id} · $src" })
+            }
+        }
+    }
+    for p in load_custom_providers(cfg.state_dir) {
+        let pid = "custom:${p.id}"
+        let key = if pid == active_id { cfg.api_key.clone() } else { "" }
+        if key.is_empty() { if find_auth_entry(auth_entries, pid) is .Some(e) { key = e.access_token.clone() } }
+        if pid == active_id { seen_active = true }
+        let (ids, src) = cli_fetch_models_for(pid, p.base_url, key, .OpenAiChat, cfg.state_dir)
+        if ids.is_empty() { ids.push(p.default_model.clone()) }
+        for id in ids { out.push(PickerItem { value: "$pid|$id", label: id.clone(), detail: "$pid · $src" }) }
+    }
+    if !seen_active {
+        let (ids, src) = cli_fetch_models_for("custom", cfg.base_url, cfg.api_key, .OpenAiChat, cfg.state_dir)
+        for id in ids {
+            out.push(PickerItem { value: "custom|$id", label: id.clone(), detail: "custom · $src" })
+        }
+    }
+    out
+}
+
+priv fn cli_fetch_models(cfg: Config) -> (std.Vec<str>, bool) needs { std.sys.Process, std.sys.Fs } {
+    let id = active_provider_id(cfg)
+    let wire = if find_provider(id) is .Some(p) { p.wire } else { WireKind.OpenAiChat }
+    let (ids, src) = cli_fetch_models_for(id, cfg.base_url, cfg.api_key, wire, cfg.state_dir)
+    (ids, src == "live" || src == "cache")
+}
+
+pub fn cli_login_wizard(cfg: Config, arg: str, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool, raw_ok: bool) -> Config
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, C }
+    fails { BotError, std.sys.IoError, std.Malformed } {
+    let caps = detect_term_caps(false, std.sys.Env.var("TERM") ?? "", cli_live_size(raw_ok)?.cols)
+    let provider_items: std.Vec<PickerItem> = []
+    let web_cfg = active_web_config(cfg.state_dir)
+    provider_items.push(PickerItem { value: "web", label: "Web search", detail: if web_cfg.search_backend.is_empty() { "not configured" } else { web_cfg.search_backend.clone() } })
+    for item in cli_provider_picker_items(cfg, load_custom_providers(cfg.state_dir)) { provider_items.push(item.clone()) }
+    let id = arg.clone()
+    if id.is_empty() {
+        id = match cli_prompt("Login · Choose provider", "", false, false, provider_items, "No matching providers", caps, mut screen, mut pending, mut eof)? {
+            .Submit(v) | .Pick(v) => v, _ => return cfg.clone(),
+        }
+    }
+    if id == "web" || id == "websearch" {
+        let items: std.Vec<PickerItem> = []
+        for spec in builtin_web_backends() {
+            let configured = if spec.id == "searxng" { !web_cfg.searxng_url.is_empty() } else { !web_key(cfg.state_dir, spec.id).is_empty() }
+            items.push(PickerItem { value: spec.id.clone(), label: spec.name.clone(), detail: if web_cfg.search_backend == spec.id { "active" } else if configured { "configured" } else { "" } })
+        }
+        let selected = match cli_prompt("Web search · Choose backend", "", false, false, items, "", caps, mut screen, mut pending, mut eof)? {
+            .Pick(v) | .Submit(v) => v, _ => return cfg.clone(),
+        }
+        let .Some(spec) = find_web_backend(selected) else { fail bot_err("Unknown web backend") }
+        let next = web_cfg.clone()
+        if selected == "searxng" {
+            let url = match cli_prompt("Web search · SearXNG · Base URL", next.searxng_url, false, false, [], "", caps, mut screen, mut pending, mut eof)? { .Submit(v) => v, _ => return cfg.clone() }
+            if !(url.starts_with("http://") || url.starts_with("https://")) { fail bot_err("Base URL must start with http:// or https://") }
+            next.searxng_url = url
+        } else {
+            let key = match cli_prompt("Web search · ${spec.name} · API key (Enter keeps existing)", "", true, false, [], "", caps, mut screen, mut pending, mut eof)? { .Submit(v) => v, _ => return cfg.clone() }
+            if !key.is_empty() { set_api_key_credential(cfg.state_dir, "web:$selected", key)? }
+            else if web_key(cfg.state_dir, selected).is_empty() { fail bot_err("An API key is required") }
+        }
+        next.search_backend = selected.clone(); next.fetch_backend = selected.clone()
+        save_web_config(cfg.state_dir, next)?
+        cli_commit_out(mut screen, "Web: $selected\n", caps, raw_ok)?
+        return cfg.clone()
+    }
+    if id.starts_with("custom:") {
+        let next = cli_apply_provider(cfg, id, "")?
+        next.api_key = ""
+        next = resolve_credential(next)?
+        save_provider_state(next.state_dir, SavedProviderState { provider_id: id, model: next.model.clone(), base_url: next.base_url.clone() })?
+        cli_commit_out(mut screen, "Provider: ${active_provider_id(next)} / ${next.model}\n", caps, raw_ok)?
+        return next
+    }
+    if id == "openai" || id == "xai" || id == "anthropic" {
+        let options: std.Vec<PickerItem> = []
+        let title = if id == "openai" { "OpenAI" } else if id == "xai" { "xAI · Grok" } else { "Anthropic" }
+        if id == "openai" { options.push(PickerItem { value: "openai-codex", label: "ChatGPT / Codex OAuth", detail: "" }) }
+        let label = if id == "openai" { "OpenAI API key" } else if id == "xai" { "Grok API key" } else { "Anthropic API key" }
+        options.push(PickerItem { value: id.clone(), label, detail: "" })
+        id = match cli_prompt(title, "", false, false, options, "", caps, mut screen, mut pending, mut eof)? {
+            .Pick(v) | .Submit(v) => v, _ => return cfg.clone(),
+        }
+    }
+    if id == "openai-codex" {
+        cli_commit_out(mut screen, cli_login(id, cfg.state_dir)?, caps, raw_ok)?
+        let next = apply_provider(cfg, id, "")?
+        next.api_key = ""
+        next = resolve_credential(next)?
+        let (ids, live) = cli_fetch_models(next)
+        let source = if live { "live" } else { "catalog fallback" }
+        let models: std.Vec<PickerItem> = []
+        for model in ids { models.push(PickerItem { value: model.clone(), label: model.clone(), detail: "" }) }
+        let selection = match cli_prompt("Login · openai-codex · Choose model ($source)", "", false, false, models, "Type a model id and press Enter", caps, mut screen, mut pending, mut eof)? {
+            .Submit(v) | .Pick(v) => v, _ => next.model.clone(),
+        }
+        if !selection.is_empty() { next.model = selection }
+        save_provider_state(next.state_dir, SavedProviderState { provider_id: id.clone(), model: next.model.clone(), base_url: next.base_url.clone() })?
+        cli_commit_out(mut screen, "Connected: openai-codex / ${next.model} (${mask_secret(next.api_key)})\n", caps, raw_ok)?
+        return next
+    }
+    let next = cfg.clone()
+    next.model = ""
+    let needs_key = true
+    if id == "custom" {
+        next.base_url = match cli_prompt("Login · custom · Base URL", "", false, false, [], "", caps, mut screen, mut pending, mut eof)? {
+            .Submit(v) => v, _ => return cfg.clone(),
+        }
+        next.base_url = next.base_url.trim()
+        while next.base_url.ends_with("/") { next.base_url = next.base_url[0..next.base_url.len() - 1].clone() }
+        if !(next.base_url.starts_with("http://") || next.base_url.starts_with("https://")) { fail bot_err("Base URL must start with http:// or https://") }
+    } else {
+        let .Some(p) = find_provider(id) else { fail bot_err("Unknown provider: $id") }
+        next.base_url = p.base_url.clone()
+        next.model = p.default_model.clone()
+        needs_key = p.auth_kind == .ApiKey
+    }
+    next.api_key = ""
+    if needs_key {
+        let key_title = if id == "custom" { "Login · custom · API key (optional)" } else { "Login · $id · API key" }
+        next.api_key = match cli_prompt(key_title, "", true, false, [], "", caps, mut screen, mut pending, mut eof)? {
+            .Submit(v) => v, _ => return cfg.clone(),
+        }
+        if id != "custom" { set_api_key_credential(next.state_dir, id, next.api_key)? }
+    }
+    let (ids, live) = if id == "custom" {
+        let models = try { fetch_models_for_provider(next.base_url, next.api_key, .OpenAiChat, 8000)? } catch { BotError { .. } => [] }
+        (models.clone(), !models.is_empty())
+    } else { cli_fetch_models(next) }
+    let source = if live { "live" } else { "catalog fallback" }
+    let models: std.Vec<PickerItem> = []
+    for model in ids { models.push(PickerItem { value: model.clone(), label: model.clone(), detail: "" }) }
+    let selection = match cli_prompt("Login · $id · Choose model ($source)", "", false, false, models, "Type a model id and press Enter", caps, mut screen, mut pending, mut eof)? {
+        .Submit(v) | .Pick(v) => v, _ => return cfg.clone(),
+    }
+    if !selection.is_empty() { next.model = selection }
+    else if !ids.is_empty() { next.model = ids[0].clone() }
+    if id == "custom" {
+        if next.model.is_empty() { fail bot_err("A model ID is required") }
+        let slug = match cli_prompt("Provider ID", slugify_provider_id(next.base_url), false, false, [], "", caps, mut screen, mut pending, mut eof)? {
+            .Submit(v) => v.trim(), _ => return cfg.clone(),
+        }
+        if slug.is_empty() || slugify_provider_id("https://$slug") != slug { fail bot_err("Provider ID must use lowercase letters, digits and hyphens") }
+        let spec = CustomProviderSpec { id: slug.clone(), name: slug.clone(), base_url: next.base_url.clone(), default_model: next.model.clone() }
+        save_custom_providers(next.state_dir, upsert_custom_provider(load_custom_providers(next.state_dir), spec))?
+        id = "custom:$slug"
+        if !next.api_key.is_empty() { set_api_key_credential(next.state_dir, id, next.api_key)? }
+        else { remove_credential(next.state_dir, id)? }
+    }
+    save_provider_state(next.state_dir, SavedProviderState { provider_id: id.clone(), model: next.model.clone(), base_url: next.base_url.clone() })?
+    cli_commit_out(mut screen, "Connected: $id / ${next.model} (${mask_secret(next.api_key)})\n", caps, raw_ok)?
+    next
+}
+
+pub fn cli_apply_provider(cfg: Config, id: str, model: str) -> Config needs { std.sys.Fs } fails { BotError } {
+    if id.starts_with("custom:") {
+        let .Some(p) = find_custom_provider(load_custom_providers(cfg.state_dir), id[7..id.len()]) else { fail bot_err("Unknown custom provider: $id") }
+        let next = cfg.clone()
+        next.base_url = p.base_url.clone()
+        next.model = if model.is_empty() { p.default_model.clone() } else { model.clone() }
+        return next
+    }
+    apply_provider(cfg, id, model)?
+}
+
+pub fn cli_provider_picker_items(cfg: Config, custom_providers: std.Vec<CustomProviderSpec>) -> std.Vec<PickerItem> needs { std.sys.Fs } {
+    let active = active_provider_id(cfg)
+    let out: std.Vec<PickerItem> = []
+    for p in builtin_providers() {
+        if p.id == "openai-codex" { continue }
+        let selected = active == p.id || (p.id == "openai" && active == "openai-codex")
+        let label = if p.id == "xai" { "xAI · Grok" } else { p.name.clone() }
+        out.push(PickerItem { value: p.id.clone(), label, detail: if selected { "· active" } else { "" } })
+    }
+    for p in custom_providers { out.push(PickerItem { value: "custom:${p.id}", label: p.name.clone(), detail: if active == "custom:${p.id}" { "· active" } else { p.base_url.clone() } }) }
+    out.push(PickerItem { value: "custom", label: "+ Add custom provider", detail: "" })
+    out
+}
+
+pub fn cli_providers_picker(cfg: Config, caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool, raw_ok: bool) -> Config
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, C }
+    fails { BotError, std.sys.IoError, std.Malformed } {
+    if !raw_ok {
+        let listing = format_providers_list(cfg.base_url)
+        for p in load_custom_providers(cfg.state_dir) {
+            let marker = if active_provider_id(cfg) == "custom:${p.id}" { "●" } else { " " }
+            listing.push("$marker custom:${p.id}  ${p.name}  ${p.base_url}\n")
+        }
+        cli_commit_out(mut screen, listing, caps, raw_ok)?
+        return cfg.clone()
+    }
+    let items = cli_provider_picker_items(cfg, load_custom_providers(cfg.state_dir))
+    match cli_action_picker("Providers", "", items, "No matching providers", "↑↓ select · Enter switch · Esc close", caps, mut screen, mut pending, mut eof)? {
+        .Resume(provider_id) => {
+            if provider_id == "openai" || provider_id == "xai" || provider_id == "anthropic" || provider_id == "custom" {
+                cli_login_wizard(cfg, provider_id, mut screen, mut pending, mut eof, raw_ok)?
+            } else {
+                let next = cli_apply_provider(cfg, provider_id, "")?
+                next.api_key = ""
+                let resolved = resolve_credential(next)?
+                save_provider_state(resolved.state_dir, SavedProviderState { provider_id: active_provider_id(resolved), model: resolved.model.clone(), base_url: resolved.base_url.clone() })?
+                cli_commit_out(mut screen, "Provider: ${active_provider_id(resolved)} / ${resolved.model}\n", caps, raw_ok)?
+                resolved
+            }
+        },
+        _ => cfg.clone(),
+    }
+}

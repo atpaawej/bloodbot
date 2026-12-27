@@ -1,0 +1,148 @@
+namespace bloodbot;
+
+pub fn cli_find_unique_session(sessions: std.Vec<SessionInfo>, query: str) -> Option<str> {
+    let q = query.trim().lower()
+    if q.is_empty() { return .None }
+    for info in sessions {
+        if info.id.lower() == q { return .Some(info.id.clone()) }
+    }
+    let exact_title: std.Vec<str> = []
+    for info in sessions {
+        if format_session_label(info).lower() == q { exact_title.push(info.id.clone()) }
+    }
+    if exact_title.len() == 1 { return .Some(exact_title[0].clone()) }
+    let partial: std.Vec<str> = []
+    for info in sessions {
+        if info.id.lower().contains(q) || format_session_label(info).lower().contains(q) {
+            partial.push(info.id.clone())
+        }
+    }
+    if partial.len() == 1 { .Some(partial[0].clone()) } else { .None }
+}
+
+pub fn cli_sessions_picker(mut cfg: Config, query: str, caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool, raw_ok: bool) -> Option<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, C } fails { BotError, std.sys.IoError, std.Malformed } {
+    let q = query.trim()
+    if !raw_ok {
+        let sessions = filter_archived_sessions(list_all_sessions(cfg.state_dir)?, false)
+        let now_ms = cli_now_ms()
+        if sessions.is_empty() { cli_print("No saved sessions.\n")?; return .None }
+        let ql = q.lower()
+        let shown: u64 = 0
+        for info in sessions {
+            let label = format_session_label(info)
+            if ql.is_empty() || info.id.lower().contains(ql) || label.lower().contains(ql) {
+                cli_print("  ${label}  (${format_session_detail(info, now_ms)}) [${info.id}]\n")?
+                shown = shown + 1
+            }
+        }
+        if shown == 0 { cli_print("No matching sessions.\n")? }
+        return .None
+    }
+    let show_archived = false
+    while true {
+        let all_sessions = list_all_sessions(cfg.state_dir)?
+        if all_sessions.is_empty() {
+            cli_commit_out(mut screen, "No saved sessions yet.\n", caps, raw_ok)?
+            return .None
+        }
+        let sessions = filter_archived_sessions(all_sessions, show_archived)
+        let now_ms = cli_now_ms()
+        let items: std.Vec<PickerItem> = []
+        for info in sessions {
+            items.push(PickerItem {
+                value: info.id.clone(),
+                label: format_session_label(info),
+                detail: format_session_detail(info, now_ms),
+            })
+        }
+        let title = if show_archived { "Sessions · resume (incl. archived)" } else { "Sessions · resume" }
+        let empty_hint = if items.is_empty() && !show_archived {
+            "All sessions archived — press Ctrl+S to show"
+        } else {
+            "No matching sessions"
+        }
+        match cli_session_picker(title, q, items, empty_hint, caps, mut screen, mut pending, mut eof)? {
+            .Resume(id) => return if id.is_empty() { .None } else { .Some(id) },
+            .Rename(id) => {
+                let current_title = ""
+                for info in all_sessions {
+                    if info.id == id {
+                        current_title = info.title.clone()
+                        break
+                    }
+                }
+                match cli_prompt("Rename session", current_title, false, false, [], "", caps, mut screen, mut pending, mut eof)? {
+                    .Submit(new_title) => {
+                        let clean = new_title.trim()
+                        if !clean.is_empty() {
+                            let _ = rename_session(cfg.state_dir, id, clean, cli_now_ms())?
+                        }
+                    },
+                    _ => {},
+                }
+            },
+            .ToggleArchive(id) => {
+                for info in all_sessions {
+                    if info.id == id {
+                        let _ = set_session_archived(cfg.state_dir, id, !info.archived, cli_now_ms())?
+                        break
+                    }
+                }
+            },
+            .ToggleShowArchived => {
+                show_archived = !show_archived
+            },
+            .Delete(id) => {
+                delete_session_files(cfg.state_dir, id)?
+                if cfg.session_id == id { cfg.session_id = "" }
+            },
+            .Cancel => return .None,
+        }
+    }
+    .None
+}
+
+pub fn cli_compact_session(cfg: Config, focus: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, Llm } fails { BotError, std.sys.IoError } {
+    if cfg.session_id.is_empty() {
+        cli_print("Nothing to compact yet. Send a message first.\n")?
+        return
+    }
+    let entries = load_session_entries(cfg.state_dir, cfg.session_id)?
+    let info = match load_session_info(cfg.state_dir, cfg.session_id)? {
+        .Some(s) => s,
+        .None => new_session_info(cfg.session_id, "", cfg.session_id, cfg.workspace, cli_now_ms()),
+    }
+    let active = to_llm_messages(entries, info.revert_message_id)
+    if active.len() < 2 {
+        cli_print("Session is already short (${active.len()} messages).\n")?
+        return
+    }
+    let prompt = "Summarize this conversation concisely so we can continue working without losing key decisions, file paths, errors, or next steps."
+    if !focus.trim().is_empty() { prompt.push(" Focus especially on: ${focus.trim()}") }
+    let req: std.Vec<Message> = [msg_system("You are a concise technical summarizer. Preserve exact filenames, decisions, errors, and open tasks.")]
+    for m in active {
+        if m.role != Role.System { req.push(m.clone()) }
+    }
+    req.push(msg_user(prompt))
+    let resp = Llm.complete(req, "", cfg)?
+    let summary = resp.content.trim()
+    if summary.is_empty() { fail bot_err("Compaction returned an empty summary") }
+    let now_ms = cli_now_ms()
+    let checkpoint = SessionMessage {
+        id: "cmp_${now_ms}_${entries.len() + 1}",
+        session_id: cfg.session_id.clone(),
+        role: Role.User,
+        created_ms: now_ms,
+        provider_id: active_provider_id(cfg),
+        model: cfg.model.clone(),
+        parts: [Part.Compaction(summary)],
+    }
+    append_session_entry(cfg.state_dir, cfg.session_id, checkpoint)?
+    info.updated_ms = now_ms
+    info.message_count = entries.len() + 1
+    info.revert_message_id = ""
+    save_session_info(cfg.state_dir, info)?
+    cli_print("Compacted ${active.len()} messages into a non-destructive checkpoint.\n")?
+}

@@ -1,0 +1,163 @@
+namespace bloodbot;
+
+// Route OAuth's URL through the session renderer while its listener waits.
+priv layer McpOAuthOutput(owner: std.sync.Mutex<ScreenState>, caps: TermCaps): std.sys.Stdio needs { std.sys.Stdio } {
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        let text = std.text.from_utf8_lossy(bytes)
+        owner.with { mut screen =>
+            let rows = screen_split_rows(render_composer_footer(caps))
+            let frame = paint_diff(mut screen, [text.trim()], rows, caps.width, 1, 3)
+            if !frame.is_empty() { std.sys.Stdio.write_out(frame)? }
+        }
+    }
+    fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { std.sys.Stdio.read_in(mut into)? }
+    fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } { std.sys.Stdio.write_err_bytes(bytes)? }
+    fn eprintln(s: str) { std.sys.Stdio.eprintln(s) }
+    fn is_tty(fd: i32) -> bool { std.sys.Stdio.is_tty(fd) }
+}
+
+priv fn cli_mcp_oauth_attempt(state_dir: str, server: McpServer, caps: TermCaps, owner: std.sync.Mutex<ScreenState>) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } {
+    provide { McpOAuthOutput(owner, caps) } {
+        try {
+            let _ = run_mcp_oauth_login(state_dir, server, cli_now_ms())?
+            ""
+        } catch { BotError { message } => message.clone() }
+    }
+}
+
+priv fn cli_mcp_oauth_and_connect(state_dir: str, server: McpServer, caps: TermCaps, mut screen: ScreenState, raw_ok: bool) -> McpStatus
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, C } fails { std.sys.IoError } {
+    let owner = std.sync.Mutex.new(move screen)
+    let error = cli_mcp_oauth_attempt(state_dir, server, caps, owner)
+    screen = std.sync.Mutex.into_inner(move owner)
+    if !error.is_empty() { cli_commit_out(mut screen, "MCP OAuth failed: $error\n", caps, raw_ok)? }
+    if error.is_empty() { mcp_connect_and_cache(state_dir, server, cli_now_ms()) } else { McpStatus.NeedsAuth }
+}
+
+priv fn cli_mcp_auth_expired(auth_entries: std.Vec<AuthEntry>, name: str, now_ms: u64) -> bool {
+    if find_auth_entry(auth_entries, "mcp:$name") is .Some(entry) {
+        entry.kind == "oauth" && token_needs_refresh(entry, now_ms)
+    } else { false }
+}
+
+pub fn cli_mcp_live_status(server: McpServer, cache: std.Vec<McpServerCache>, auth_entries: std.Vec<AuthEntry>, now_ms: u64) -> McpStatus {
+    if server.disabled { return McpStatus.Disabled }
+    if server.transport == "http" && cli_mcp_auth_expired(auth_entries, server.name, now_ms) {
+        return McpStatus.NeedsAuth
+    }
+    if find_mcp_cache(cache, server.name) is .Some(entry) {
+        McpStatus.Connected(entry.tools.len())
+    } else {
+        McpStatus.Idle
+    }
+}
+
+pub fn cli_mcp_manager(state_dir: str, caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool, raw_ok: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, C } fails { BotError, std.sys.IoError, std.Malformed } {
+    if !raw_ok { cli_print("Use bloodbot mcp list/add/enable/disable/remove.\n")?; return }
+    let statuses: std.Vec<(str, McpStatus)> = []
+    while true {
+        let servers = load_mcp_servers(state_dir)?
+        let cache = load_mcp_cache(state_dir)?
+        let auth_entries = load_auth_entries(state_dir)?
+        let now_ms = cli_now_ms()
+        let items: std.Vec<PickerItem> = []
+        for server in servers {
+            let status = cli_mcp_live_status(server, cache, auth_entries, now_ms)
+            for (name, live) in statuses { if name == server.name { status = live.clone() } }
+            if !server.disabled && server.transport == "http" && cli_mcp_auth_expired(auth_entries, server.name, now_ms) {
+                status = McpStatus.NeedsAuth
+            }
+            items.push(PickerItem { value: server.name.clone(), label: server.name.clone(), detail: mcp_status_label(status) })
+        }
+        items.push(PickerItem { value: "+", label: "+ Add MCP server", detail: "" })
+        match cli_action_picker("MCP servers", "", items, "No matching servers", "↑↓ select · Enter manage · Ctrl+E toggle · Ctrl+D delete · Esc close", caps, mut screen, mut pending, mut eof)? {
+            .Cancel => return,
+            .Resume(name) => {
+                if name == "+" {
+                    let name = match cli_prompt("MCP · Name", "", false, false, [], "", caps, mut screen, mut pending, mut eof)? { .Submit(value) => value.trim(), _ => continue }
+                    if !mcp_valid_name(name) { cli_commit_out(mut screen, "Invalid MCP name.\n", caps, raw_ok)?; continue }
+                    let url = match cli_prompt("MCP · URL", "", false, false, [], "", caps, mut screen, mut pending, mut eof)? { .Submit(value) => value.trim(), _ => continue }
+                    if !(url.starts_with("http://") || url.starts_with("https://")) { cli_commit_out(mut screen, "MCP URL must use HTTP or HTTPS.\n", caps, raw_ok)?; continue }
+                    let token = match cli_prompt("MCP · Bearer token (optional)", "", true, false, [], "", caps, mut screen, mut pending, mut eof)? { .Submit(value) => value.trim(), _ => continue }
+                    let server = McpServer { name: name.clone(), transport: "http", url, command: [], headers: [], disabled: false }
+                    save_mcp_servers(state_dir, upsert_mcp_server(servers, server.clone()))?
+                    if !token.is_empty() { set_api_key_credential(state_dir, "mcp:$name", token)? }
+                    let status = mcp_connect_and_cache(state_dir, server, cli_now_ms())
+                    if token.is_empty() && status is .NeedsAuth { status = cli_mcp_oauth_and_connect(state_dir, server, caps, mut screen, raw_ok)? }
+                    statuses.push((name.clone(), status))
+                } else if find_mcp_server(servers, name) is .Some(initial_server) {
+                    let status = cli_mcp_live_status(initial_server, cache, auth_entries, now_ms)
+                    for (key, live) in statuses { if key == name { status = live.clone() } }
+                    while true {
+                        let .Some(server) = find_mcp_server(load_mcp_servers(state_dir)?, name) else { break }
+                        let cur_auth = load_auth_entries(state_dir)?
+                        let cur_now = cli_now_ms()
+                        let auth_expired = server.transport == "http" && cli_mcp_auth_expired(cur_auth, name, cur_now)
+                        if !server.disabled && auth_expired { status = McpStatus.NeedsAuth }
+                        let actions: std.Vec<PickerItem> = []
+                        actions.push(PickerItem { value: "connect", label: "Reconnect / Restart", detail: "" })
+                        actions.push(PickerItem { value: "toggle", label: if server.disabled { "Enable" } else { "Disable" }, detail: "" })
+                        if server.transport == "http" {
+                            let has_auth = if find_auth_entry(cur_auth, "mcp:$name") is .Some(entry) { !entry.access_token.is_empty() } else { false }
+                            let authenticated = has_auth && !auth_expired && !(status is .NeedsAuth)
+                            actions.push(PickerItem { value: "auth", label: if authenticated { "Already authenticated" } else { "Authenticate" }, detail: if authenticated { "Press Enter to re-authenticate" } else { "" } })
+                            actions.push(PickerItem { value: "token", label: "Set bearer token", detail: "" })
+                            if has_auth { actions.push(PickerItem { value: "clear", label: "Clear auth", detail: "" }) }
+                        }
+                        if find_mcp_cache(load_mcp_cache(state_dir)?, name) is .Some(entry) {
+                            if !entry.tools.is_empty() { actions.push(PickerItem { value: "tools", label: "View tools", detail: "" }) }
+                        }
+                        actions.push(PickerItem { value: "remove", label: "Remove", detail: "" })
+                        actions.push(PickerItem { value: "back", label: "Back", detail: "" })
+                        let action = match cli_action_picker("MCP · $name · ${mcp_status_label(status)}", "", actions, "No matching actions", "↑↓ select · Enter select · Esc back", caps, mut screen, mut pending, mut eof)? { .Resume(value) => value, .Cancel => break, _ => continue }
+                        if action == "back" { break }
+                        if action == "connect" { status = mcp_connect_and_cache(state_dir, server, cli_now_ms()) }
+                        if action == "toggle" {
+                            save_mcp_servers(state_dir, set_mcp_disabled(load_mcp_servers(state_dir)?, name, !server.disabled))?
+                            let next = server.clone()
+                            next.disabled = !server.disabled
+                            status = mcp_connect_and_cache(state_dir, next, cli_now_ms())
+                        }
+                        if action == "auth" { status = cli_mcp_oauth_and_connect(state_dir, server, caps, mut screen, raw_ok)? }
+                        if action == "token" {
+                            let token = match cli_prompt("MCP · $name · Bearer token (Esc keeps existing auth)", "", true, false, [], "", caps, mut screen, mut pending, mut eof)? { .Submit(value) => value.trim(), _ => continue }
+                            if !token.is_empty() {
+                                set_api_key_credential(state_dir, "mcp:$name", token)?
+                                status = mcp_connect_and_cache(state_dir, server, cli_now_ms())
+                            }
+                        }
+                        if action == "clear" { remove_credential(state_dir, "mcp:$name")?; status = if server.disabled { McpStatus.Disabled } else { McpStatus.NeedsAuth } }
+                        if action == "tools" {
+                            if find_mcp_cache(load_mcp_cache(state_dir)?, name) is .Some(entry) {
+                                let tools: std.Vec<PickerItem> = []
+                                for tool in entry.tools { tools.push(PickerItem { value: tool.name.clone(), label: tool.name.clone(), detail: tool.description.clone() }) }
+                                while true {
+                                    if cli_action_picker("MCP · $name · Tools", "", tools, "No matching tools", "Esc back", caps, mut screen, mut pending, mut eof)? is .Cancel { break }
+                                }
+                            }
+                        }
+                        if action == "remove" {
+                            let choices: std.Vec<PickerItem> = [PickerItem { value: "cancel", label: "Cancel", detail: "" }, PickerItem { value: "yes", label: "Yes, remove", detail: "" }]
+                            if cli_action_picker("Remove MCP · $name?", "", choices, "", "↑↓ select · Enter select · Esc back", caps, mut screen, mut pending, mut eof)? is .Resume(answer) {
+                                if answer == "yes" { mcp_remove(state_dir, name)?; break }
+                            }
+                        }
+                        statuses.push((name.clone(), status.clone()))
+                    }
+                }
+            },
+            .ToggleArchive(name) => {
+                if find_mcp_server(servers, name) is .Some(server) {
+                    save_mcp_servers(state_dir, set_mcp_disabled(servers, name, !server.disabled))?
+                    let next = server.clone()
+                    next.disabled = !server.disabled
+                    statuses.push((name.clone(), mcp_connect_and_cache(state_dir, next, cli_now_ms())))
+                }
+            },
+            .Delete(name) => { if name != "+" { mcp_remove(state_dir, name)? } },
+            _ => {},
+        }
+    }
+}
