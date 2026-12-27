@@ -1647,3 +1647,40 @@ PASS: memory_loop
 ```
 
 No commits or pushes performed.
+
+### ADR-001 single-owner REPL, plain one-shot `InlineTuiUi`, and structural CI guards — 2026-12-27
+
+Target: `build/bloodbot` (Linux x86_64) inside temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR` with local HTTP/OAuth stand-ins only.
+
+- **`src/app.blood`**: Removed all `take_stream_handoff` / `stream_handoff` references; added `cli_commit_live_event` (renders live `draft_bytes` composer rows via `decode_display_utf8` and writes only via `C.term_write`), `cli_turn_owned` (calls `llm_complete_owned` with the session's single `screen`, `draft_bytes`, `queued`, persists history/tools, commits live tool/error/reply events), and `str_to_bytes_vec`; wired `cli_turn_owned` in both skill-slash `.Unknown -> .Some(skill)` and `.Prompt(text)` paths in `cli_repl_with_options`, preserving `next_draft` on cancel while clearing `queued_prompts`. Added `std.sys.Clock` to `cli_repl` / `cli_repl_with_options` effects. Kept `cli_turn` / `cli_turn_with_memory` / `cli_turn_with_context` for non-TTY one-shot CLI turns.
+- **`src/main.blood`**: Stripped `new_screen()`, `seed_screen()`, `paint_diff()`, `consume_streamed_reply()`, `is_tty`, and `state_dir` from `InlineTuiUi`; it now only renders plain text for one-shot non-TTY CLI turns via `std.sys.Stdio.write_out`. Updated `main()` call site to `InlineTuiUi(caps)`.
+- **`tools/ci/verify.sh`**: Kept the `C.term_write` single-writer guard and added 4 hard ADR-001 structural guards (`new_screen(` and `seed_screen(` restricted to `src/app.blood`, `src/tui/screen.blood`, and `src/tests/`; no `paint_diff(` in `src/main.blood`; no `stream_handoff` / `StreamHandoff` in `src/`).
+
+Exact `bash tools/ci/verify.sh` output (**exit 0**, 55s):
+
+```text
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=236 executed=23 passed=236 failed=0 skipped=0 refused=0 cached=213
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+PASS: mcp
+PASS: web_tools
+PASS: memory_loop
+15/15 scenarios passed
+```
+
+No commits or pushes performed.

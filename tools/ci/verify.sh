@@ -11,6 +11,26 @@ if [ -n "$bad_writers" ]; then
     echo "FAIL: unauthorized C.term_write call(s) in: $bad_writers" >&2
     failed=1
 fi
+# ADR-001 structural guards: single ScreenState owner, no fake paint_diff in main.blood, no disk handoff.
+bad_new_screen=$(grep -rlE '\bnew_screen\(' --include='*.blood' src | grep -vxE 'src/(app|tui/screen)\.blood|src/tests/.*' || true)
+if [ -n "$bad_new_screen" ]; then
+    echo "FAIL: ADR-001 violation — new_screen( only allowed in src/app.blood, src/tui/screen.blood, and src/tests/: $bad_new_screen" >&2
+    failed=1
+fi
+bad_seed_screen=$(grep -rlE '\bseed_screen\(' --include='*.blood' src | grep -vxE 'src/(app|tui/screen)\.blood|src/tests/.*' || true)
+if [ -n "$bad_seed_screen" ]; then
+    echo "FAIL: ADR-001 violation — seed_screen( only allowed in src/app.blood, src/tui/screen.blood, and src/tests/: $bad_seed_screen" >&2
+    failed=1
+fi
+if grep -qE '\bpaint_diff\(' src/main.blood; then
+    echo "FAIL: ADR-001 violation — paint_diff( must not appear in src/main.blood" >&2
+    failed=1
+fi
+bad_handoff=$(grep -rnE 'stream_handoff|StreamHandoff' --include='*.blood' src || true)
+if [ -n "$bad_handoff" ]; then
+    echo "FAIL: ADR-001 violation — stream_handoff/StreamHandoff must not appear in src/: $bad_handoff" >&2
+    failed=1
+fi
 blood check || failed=1
 python3 tools/ci/bloodbot_e2e.py --self-test || failed=1
 compiler=${BLOOD_CC:-clang}

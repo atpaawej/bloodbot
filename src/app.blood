@@ -268,14 +268,102 @@ priv fn find_skill_by_name(skills: std.Vec<SkillInfo>, name: str) -> Option<Skil
     .None
 }
 
+priv fn cli_commit_live_event(mut screen: ScreenState, draft_bytes: std.Vec<u8>, line: str, caps: TermCaps, raw_ok: bool)
+    needs { std.sys.Stdio, C } fails { std.sys.IoError } {
+    if !raw_ok {
+        cli_print(line)?
+        return
+    }
+    let clean = if line.ends_with("\n") { line[0..line.len() - 1].clone() } else { line.clone() }
+    let commits: std.Vec<str> = if clean.is_empty() { [] } else { [clean] }
+    let draft_text = decode_display_utf8(draft_bytes)
+    let comp_rows: std.Vec<str> = []
+    let cursor_up: u64 = 1
+    let cursor_col: u64 = 3
+    if draft_text.is_empty() {
+        comp_rows = screen_split_rows(render_composer_footer(caps))
+    } else {
+        let comp = render_prompt_sized(
+            PromptSpec { title: "", input: draft_text.clone(), mask: false, items: [], selected: 0, empty_hint: "" },
+            caps,
+            TermSize { cols: caps.width, rows: 24 },
+        )
+        comp_rows = screen_split_rows(comp)
+        cursor_up = prompt_cursor_up_sized(comp_rows.len(), false, draft_text, caps)
+        cursor_col = prompt_cursor_col(draft_text, caps)
+    }
+    let frame = paint_diff(mut screen, commits, comp_rows, caps.width, cursor_up, cursor_col)
+    if !frame.is_empty() { let _ = C.term_write(frame) }
+}
+
+priv fn cli_turn_owned(
+    text: str,
+    cfg: Config,
+    instructions_block: str,
+    memory_block: str,
+    env_block: str,
+    mut screen: ScreenState,
+    mut draft_bytes: std.Vec<u8>,
+    mut queued: std.Vec<str>,
+    caps: TermCaps,
+    raw_ok: bool,
+) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, C, Store, Tools }
+    fails { BotError, std.sys.IoError } {
+    let history = Store.load_session(cfg.session_id)?
+    let skills_index = format_skills_index(list_all_skills(cfg.workspace, cfg.state_dir))
+    let family = detect_model_family(cfg.base_url, cfg.model)
+    let sys = assemble_system_prompt(family, instructions_block, skills_index, memory_block, env_block)
+    let messages: std.Vec<Message> = [msg_system(sys)]
+    for msg in history {
+        if msg.role != Role.System { messages.push(msg.clone()) }
+    }
+    let user = msg_user(text)
+    Store.append_message(cfg.session_id, user)?
+    messages.push(move user)
+    for step in 0..cfg.max_steps {
+        messages = compact_messages_watermark(messages, 200, 160)
+        let res = llm_complete_owned(messages, Tools.schema(), cfg, mut screen, mut draft_bytes, mut queued, caps, raw_ok)?
+        if res.cancelled { return true }
+        let resp = res.response
+        if resp.tool_calls.is_empty() {
+            Store.append_message(cfg.session_id, msg_assistant(resp.content))?
+            if !resp.content.is_empty() && !res.streamed_reply {
+                cli_commit_live_event(mut screen, draft_bytes, "\n${render_md_block(resp.content, caps)}", caps, raw_ok)?
+            }
+            return false
+        }
+        let assistant = msg_assistant_calls(resp.content, resp.tool_calls)
+        Store.append_message(cfg.session_id, assistant)?
+        messages.push(move assistant)
+        for tc in resp.tool_calls {
+            cli_commit_live_event(mut screen, draft_bytes, render_event_commit(Event.ToolStart(tc.name.clone(), tc.args_json.clone()), caps), caps, raw_ok)?
+            let out = Tools.run(tc.name, tc.args_json, cfg)
+            cli_commit_live_event(mut screen, draft_bytes, render_event_commit(Event.ToolDone(tc.name.clone(), !out.starts_with("Error:"), out.clone()), caps), caps, raw_ok)?
+            let result = msg_tool(tc.id, out)
+            Store.append_message(cfg.session_id, result)?
+            messages.push(move result)
+        }
+    }
+    cli_commit_live_event(mut screen, draft_bytes, render_event_commit(Event.Error("max steps reached"), caps), caps, raw_ok)?
+    fail bot_err("max steps reached")
+}
+
+priv fn str_to_bytes_vec(s: str) -> std.Vec<u8> {
+    let out: std.Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() { out.push(s.byte(i)); i = i + 1 }
+    out
+}
+
 pub fn cli_repl(mut cfg: Config, caps: TermCaps)
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, Llm, Ui, Store, Tools, C }
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, Llm, Ui, Store, Tools, C }
     fails { std.sys.IoError, std.Malformed } {
     cli_repl_with_options(mut cfg, caps, default_launch_options())?
 }
 
 pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOptions)
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, Llm, Ui, Store, Tools, C }
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, Llm, Ui, Store, Tools, C }
     fails { std.sys.IoError, std.Malformed } {
     let is_tty = C.term_is_tty() == 1
     let raw_ok = is_tty && C.term_raw() == 0
@@ -668,18 +756,17 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                             let turn_caps = TermCaps { color: caps.color, unicode: caps.unicode, width: ts.cols }
                             cli_commit_turn_start(mut screen, render_user_block(display, turn_caps), render_waiting_line(turn_step, turn_step, 0, turn_caps), turn_caps, raw_ok)?
                             turn_step = turn_step + 1
+                            let draft_bytes = str_to_bytes_vec(next_draft)
                             try {
                                 let cur_key = "${active_provider_id(cfg)}|${cfg.model}"
                                 if cur_key != env_key {
                                     env_block = format_env_block(detect_env_context(cfg, active_provider_id(cfg)))
                                     env_key = cur_key
                                 }
-                                cli_turn_with_context(injected, cfg, instructions_block, memory_block, env_block)?
-                                let handoff = take_stream_handoff(cfg.state_dir)
-                                if !handoff.draft.is_empty() { next_draft = handoff.draft.clone() }
-                                if !handoff.cancelled { for q in handoff.queued { queued_prompts.push(q.clone()) } }
+                                let cancelled = cli_turn_owned(injected, cfg, instructions_block, memory_block, env_block, mut screen, mut draft_bytes, mut queued_prompts, turn_caps, raw_ok)?
+                                next_draft = decode_display_utf8(draft_bytes)
                                 if raw_ok { cli_sync_screen_composer(mut screen, next_draft, turn_caps, ts.rows) }
-                                if handoff.cancelled {
+                                if cancelled {
                                     queued_prompts.clear()
                                     cli_commit_interrupted(mut screen, turn_caps, raw_ok)?
                                 } else {
@@ -688,11 +775,9 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                                 }
                             } catch {
                                 BotError { message } => {
-                                    let handoff = take_stream_handoff(cfg.state_dir)
-                                    if !handoff.draft.is_empty() { next_draft = handoff.draft.clone() }
-                                    if !(handoff.cancelled || message == "Cancelled") { for q in handoff.queued { queued_prompts.push(q.clone()) } }
+                                    next_draft = decode_display_utf8(draft_bytes)
                                     if raw_ok { cli_sync_screen_composer(mut screen, next_draft, turn_caps, ts.rows) }
-                                    if handoff.cancelled || message == "Cancelled" {
+                                    if message == "Cancelled" {
                                         queued_prompts.clear()
                                         cli_commit_interrupted(mut screen, turn_caps, raw_ok)?
                                     } else {
@@ -714,18 +799,17 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                         let turn_caps = TermCaps { color: caps.color, unicode: caps.unicode, width: ts.cols }
                         cli_commit_turn_start(mut screen, render_user_block(text, turn_caps), render_waiting_line(turn_step, turn_step, 0, turn_caps), turn_caps, raw_ok)?
                         turn_step = turn_step + 1
+                        let draft_bytes = str_to_bytes_vec(next_draft)
                         try {
                             let cur_key = "${active_provider_id(cfg)}|${cfg.model}"
                             if cur_key != env_key {
                                 env_block = format_env_block(detect_env_context(cfg, active_provider_id(cfg)))
                                 env_key = cur_key
                             }
-                            cli_turn_with_context(text, cfg, instructions_block, memory_block, env_block)?
-                            let handoff = take_stream_handoff(cfg.state_dir)
-                            if !handoff.draft.is_empty() { next_draft = handoff.draft.clone() }
-                            if !handoff.cancelled { for q in handoff.queued { queued_prompts.push(q.clone()) } }
+                            let cancelled = cli_turn_owned(text, cfg, instructions_block, memory_block, env_block, mut screen, mut draft_bytes, mut queued_prompts, turn_caps, raw_ok)?
+                            next_draft = decode_display_utf8(draft_bytes)
                             if raw_ok { cli_sync_screen_composer(mut screen, next_draft, turn_caps, ts.rows) }
-                            if handoff.cancelled {
+                            if cancelled {
                                 queued_prompts.clear()
                                 cli_commit_interrupted(mut screen, turn_caps, raw_ok)?
                             } else {
@@ -734,11 +818,9 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                             }
                         } catch {
                             BotError { message } => {
-                                let handoff = take_stream_handoff(cfg.state_dir)
-                                if !handoff.draft.is_empty() { next_draft = handoff.draft.clone() }
-                                if !(handoff.cancelled || message == "Cancelled") { for q in handoff.queued { queued_prompts.push(q.clone()) } }
+                                next_draft = decode_display_utf8(draft_bytes)
                                 if raw_ok { cli_sync_screen_composer(mut screen, next_draft, turn_caps, ts.rows) }
-                                if handoff.cancelled || message == "Cancelled" {
+                                if message == "Cancelled" {
                                     queued_prompts.clear()
                                     cli_commit_interrupted(mut screen, turn_caps, raw_ok)?
                                 } else {

@@ -7,39 +7,12 @@ pub layer DirectTools(state_dir: str): Tools needs { std.sys.Fs, std.sys.Process
     }
 }
 
-pub layer InlineTuiUi(caps: TermCaps, is_tty: bool, state_dir: str): Ui needs { std.sys.Stdio, std.sys.Fs } {
+pub layer InlineTuiUi(caps: TermCaps): Ui needs { std.sys.Stdio } {
     fn emit(ev: Event) {
-        // run_turn always emits Token(content) before Done(content).
-        // When http_post_json_stream already streamed the reply live on a TTY,
-        // skip re-printing Event.Token so the reply appears exactly once.
         let text = match ev {
-            Event.Token(t) => {
-                if is_tty && consume_streamed_reply(state_dir) { "" }
-                else if is_tty {
-                    let comp_rows = screen_split_rows(render_composer_footer(caps))
-                    let sc = new_screen()
-                    seed_screen(mut sc, comp_rows, caps.width, 1, 3)
-                    paint_diff(mut sc, ["\n${render_md_block(t, caps)}"], comp_rows, caps.width, 1, 3)
-                }
-                else { "\n${render_md_block(t, caps)}" }
-            },
-            Event.ToolStart(_, _) | Event.ToolDone(_, _, _) => {
-                if is_tty {
-                    let comp_rows = screen_split_rows(render_composer_footer(caps))
-                    let sc = new_screen()
-                    seed_screen(mut sc, comp_rows, caps.width, 1, 3)
-                    paint_diff(mut sc, [render_event_commit(ev, caps)], comp_rows, caps.width, 1, 3)
-                } else { render_event_commit(ev, caps) }
-            },
-            Event.Done(_) => if is_tty { "" } else { render_event_commit(Event.Done(""), caps) },
-            _ => {
-                if is_tty {
-                    let comp_rows = screen_split_rows(render_composer_footer(caps))
-                    let sc = new_screen()
-                    seed_screen(mut sc, comp_rows, caps.width, 1, 3)
-                    paint_diff(mut sc, [render_event_commit(ev, caps)], comp_rows, caps.width, 1, 3)
-                } else { render_event_commit(ev, caps) }
-            },
+            Event.Token(t) => "\n${render_md_block(t, caps)}",
+            Event.Done(_) => render_event_commit(Event.Done(""), caps),
+            _ => render_event_commit(ev, caps),
         }
         try { std.sys.Stdio.write_out(text)? } catch { std.sys.IoError { .. } => {} }
     }
@@ -227,7 +200,7 @@ pub fn main() fails { BotError } {
                 resume_query: args.resume_query.clone(),
                 replay_limit: args.replay_limit,
             }
-            provide { C, jsonl_store(state_dir.clone()), OpenAiCurlLlm, DirectTools(state_dir.clone()), InlineTuiUi(caps, is_tty, state_dir) } {
+            provide { C, jsonl_store(state_dir.clone()), OpenAiCurlLlm, DirectTools(state_dir.clone()), InlineTuiUi(caps) } {
                 if args.prompt.is_empty() { cli_repl_with_options(mut cfg, caps, opts)? }
                 else { cli_turn(args.prompt, cfg)? }
             }

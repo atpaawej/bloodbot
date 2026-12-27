@@ -1,17 +1,7 @@
 namespace bloodbot;
 
-@derive(std.Json)
-pub struct StreamHandoff {
-    draft: str = "",
-    queued: std.Vec<str> = [],
-    cancelled: bool = false,
-    streamed_reply: bool = false,
-}
-
 pub struct StreamResult {
     response: HttpResponse,
-    draft: str,
-    queued: std.Vec<str>,
     cancelled: bool,
     streamed_reply: bool,
 }
@@ -250,9 +240,19 @@ priv fn stream_request_follows_tool(body: str) -> bool {
     }
 }
 
-// Pure native Blood + sys.C streaming HTTP event loop.
-// Zero Python subprocesses; credentials and payloads pass directly to libcurl.
-pub fn http_post_json_stream(url: str, headers: std.Vec<str>, body: str, timeout_ms: u64) -> StreamResult
+// Single-owner native Blood + sys.C streaming HTTP event loop (ADR-001).
+// Mutates the caller's screen, draft_bytes, and queued directly; zero disk handoff.
+pub fn http_post_json_stream_owned(
+    url: str,
+    headers: std.Vec<str>,
+    body: str,
+    timeout_ms: u64,
+    mut screen: ScreenState,
+    mut draft_bytes: std.Vec<u8>,
+    mut queued: std.Vec<str>,
+    caps: TermCaps,
+    raw_ok: bool,
+) -> StreamResult
     needs { std.sys.Env, std.sys.Clock, C } fails { BotError } {
     let header_text = ""
     let has_content_type = false
@@ -268,25 +268,13 @@ pub fn http_post_json_stream(url: str, headers: std.Vec<str>, body: str, timeout
     let closed = false
     defer { if !closed { C.net_close(h) } }
 
-    let is_tty = C.term_is_tty() == 1
-    let no_color = std.sys.Env.var("NO_COLOR").is_some()
-    let term_env = std.sys.Env.var("TERM") ?? "dumb"
-    let dumb = term_env.is_empty() || term_env == "dumb"
     let size_packed = C.term_size()
     let cols = stream_term_cols(size_packed)
     let rows = stream_term_rows(size_packed)
-    let caps = TermCaps { color: !no_color && !dumb, unicode: !dumb, width: cols }
-    let raw_ok = is_tty
+    let cur_caps = TermCaps { color: caps.color, unicode: caps.unicode, width: cols }
 
-    let screen = new_screen()
     let after_tool = stream_request_follows_tool(body)
     let need_leading_gap = after_tool
-    if raw_ok {
-        let init_rows: std.Vec<str> = []
-        if !after_tool { init_rows.push("__init_waiting__") }
-        for r in screen_split_rows(render_composer_footer(caps)) { init_rows.push(r.clone()) }
-        seed_screen(mut screen, init_rows, cols, 1, 3)
-    }
     let thought_started = false
     let thought_start_ms: u64 = 0
     let collapsed = false
@@ -306,8 +294,6 @@ pub fn http_post_json_stream(url: str, headers: std.Vec<str>, body: str, timeout
     let sse = new_sse_buffer()
     let key_parser = new_key_parser()
     let escape_wait = false
-    let draft_bytes: std.Vec<u8> = []
-    let queued: std.Vec<str> = []
     let verb_idx: u64 = 0
     let verb_bucket_prev: u64 = 0
     let last_frame_idx: u64 = 999999999
@@ -336,12 +322,12 @@ pub fn http_post_json_stream(url: str, headers: std.Vec<str>, body: str, timeout
             }
             let since_render = if elapsed_ms > last_render_ms { elapsed_ms - last_render_ms } else { 0 }
             if force_render || (dirty_render && since_render >= 30) {
-                caps.width = cols
+                cur_caps.width = cols
                 let draft_text = decode_display_utf8(draft_bytes)
                 let live_tail = if committed_len < answer.len() { answer[committed_len..answer.len()].clone() } else { "" }
                 let (next_rows, cursor_up, cursor_col) = stream_build_footer(
                     live_tail, live_tool_name, live_tool_args, thought, collapsed,
-                    queued, draft_text, !answer.is_empty(), verb_idx, elapsed_ms, caps, cols, rows,
+                    queued, draft_text, !answer.is_empty(), verb_idx, elapsed_ms, cur_caps, cols, rows,
                 )
                 let frame = paint_diff(mut screen, [], next_rows, cols, cursor_up, cursor_col)
                 stream_write_tty(frame)
@@ -461,7 +447,7 @@ pub fn http_post_json_stream(url: str, headers: std.Vec<str>, body: str, timeout
                                 let now_ms = std.time.Timer.elapsed_ms(timer)
                                 let t_ms = if now_ms > thought_start_ms { now_ms - thought_start_ms } else { 0 }
                                 let gap = if need_leading_gap { need_leading_gap = false; "\n" } else { "" }
-                                pending_commits.push("${gap}${stream_thought_summary(t_ms, caps)}\n\n")
+                                pending_commits.push("${gap}${stream_thought_summary(t_ms, cur_caps)}\n\n")
                                 collapsed = true
                                 force_render = true
                             }
@@ -479,12 +465,12 @@ pub fn http_post_json_stream(url: str, headers: std.Vec<str>, body: str, timeout
                     if raw_ok && !answer.is_empty() {
                         let boundary = stream_find_commit_boundary(answer)
                         if boundary > committed_len {
-                            caps.width = cols
+                            cur_caps.width = cols
                             let block_raw = answer[committed_len..boundary].clone()
                             committed_len = boundary
                             let block_trimmed = stream_trim_end_newlines(block_raw)
                             if !block_trimmed.trim().is_empty() {
-                                let rendered_block = render_md_block(block_trimmed, caps)
+                                let rendered_block = render_md_block(block_trimmed, cur_caps)
                                 let gap = if need_leading_gap { need_leading_gap = false; "\n" } else { "" }
                                 pending_commits.push("${gap}${rendered_block}\n\n")
                                 did_commit_reply = true
@@ -492,13 +478,13 @@ pub fn http_post_json_stream(url: str, headers: std.Vec<str>, body: str, timeout
                         }
                     }
                     if raw_ok && !pending_commits.is_empty() {
-                        caps.width = cols
+                        cur_caps.width = cols
                         let elapsed_ms = std.time.Timer.elapsed_ms(timer)
                         let draft_text = decode_display_utf8(draft_bytes)
                         let live_tail = if committed_len < answer.len() { answer[committed_len..answer.len()].clone() } else { "" }
                         let (next_rows, cursor_up, cursor_col) = stream_build_footer(
                             live_tail, live_tool_name, live_tool_args, thought, collapsed,
-                            queued, draft_text, !answer.is_empty(), verb_idx, elapsed_ms, caps, cols, rows,
+                            queued, draft_text, !answer.is_empty(), verb_idx, elapsed_ms, cur_caps, cols, rows,
                         )
                         let frame = paint_diff(mut screen, pending_commits, next_rows, cols, cursor_up, cursor_col)
                         stream_write_tty(frame)
@@ -531,17 +517,15 @@ pub fn http_post_json_stream(url: str, headers: std.Vec<str>, body: str, timeout
     if cancelled {
         queued.clear()
         if raw_ok {
-            caps.width = cols
+            cur_caps.width = cols
             let eof_commits: std.Vec<str> = []
             let draft_text = decode_display_utf8(draft_bytes)
-            let (post_rows, post_up, post_col) = stream_build_post_composer(draft_text, caps, cols, rows)
+            let (post_rows, post_up, post_col) = stream_build_post_composer(draft_text, cur_caps, cols, rows)
             let frame = paint_diff(mut screen, eof_commits, post_rows, cols, post_up, post_col)
             stream_write_tty(frame)
         }
         return StreamResult {
             response: HttpResponse { status: 0, body: "" },
-            draft: decode_display_utf8(draft_bytes),
-            queued: move queued,
             cancelled: true,
             streamed_reply: false,
         }
@@ -569,43 +553,34 @@ pub fn http_post_json_stream(url: str, headers: std.Vec<str>, body: str, timeout
     closed = true
     if status <= 0 { fail bot_err("Invalid HTTP status") }
     if raw_ok {
-        caps.width = cols
+        cur_caps.width = cols
         let eof_commits: std.Vec<str> = []
         if thought_started && !collapsed {
             let now_ms = std.time.Timer.elapsed_ms(timer)
             let t_ms = if now_ms > thought_start_ms { now_ms - thought_start_ms } else { 0 }
             let gap = if need_leading_gap { need_leading_gap = false; "\n" } else { "" }
-            eof_commits.push("${gap}${stream_thought_summary(t_ms, caps)}\n\n")
+            eof_commits.push("${gap}${stream_thought_summary(t_ms, cur_caps)}\n\n")
             collapsed = true
         }
         if !answer.is_empty() {
             let rem = if committed_len < answer.len() { stream_trim_end_newlines(answer[committed_len..answer.len()].clone()) } else { "" }
             if !rem.trim().is_empty() {
                 let gap = if need_leading_gap { need_leading_gap = false; "\n" } else { "" }
-                eof_commits.push("${gap}${render_md_block(rem, caps)}\n\n")
+                eof_commits.push("${gap}${render_md_block(rem, cur_caps)}\n\n")
                 streamed_reply = true
             } else if did_commit_reply {
                 streamed_reply = true
             }
         }
         let draft_text = decode_display_utf8(draft_bytes)
-        let (post_rows, post_up, post_col) = stream_build_post_composer(draft_text, caps, cols, rows)
+        let (post_rows, post_up, post_col) = stream_build_post_composer(draft_text, cur_caps, cols, rows)
         let frame = paint_diff(mut screen, eof_commits, post_rows, cols, post_up, post_col)
         stream_write_tty(frame)
     }
     let body_text = std.text.from_utf8_lossy(body_buf.view_of())
     StreamResult {
         response: HttpResponse { status: status.to_u64(), body: body_text },
-        draft: decode_display_utf8(draft_bytes),
-        queued: move queued,
         cancelled: false,
         streamed_reply,
     }
-}
-
-pub fn http_post_json_live(url: str, headers: std.Vec<str>, body: str, timeout_ms: u64) -> HttpResponse
-    needs { std.sys.Env, std.sys.Clock, C } fails { BotError } {
-    let result = http_post_json_stream(url, headers, body, timeout_ms)?
-    if result.cancelled { fail bot_err("Cancelled") }
-    result.response
 }
