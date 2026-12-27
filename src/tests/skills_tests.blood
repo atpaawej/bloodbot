@@ -48,3 +48,202 @@ test "skills delete removes saved skill and returns false when missing" {
         assert bad_name
     }
 }
+
+layer TestSkillsEnv(home: str, xdg: str, bundled: str): std.sys.Env {
+    fn var(name: str) -> Option<str> {
+        if name == "HOME" {
+            if home.is_empty() { .None } else { .Some(home.clone()) }
+        } else if name == "XDG_DATA_HOME" {
+            if xdg.is_empty() { .None } else { .Some(xdg.clone()) }
+        } else if name == "BLOODBOT_BUNDLED_SKILLS_DIR" {
+            if bundled.is_empty() { .None } else { .Some(bundled.clone()) }
+        } else {
+            .None
+        }
+    }
+    fn var_bytes(name: str) -> Option<std.bytes.Bytes> {
+        if name == "HOME" && !home.is_empty() {
+            let b = std.bytes.Bytes.new()
+            b.push_str(home)
+            .Some(b)
+        } else if name == "XDG_DATA_HOME" && !xdg.is_empty() {
+            let b = std.bytes.Bytes.new()
+            b.push_str(xdg)
+            .Some(b)
+        } else if name == "BLOODBOT_BUNDLED_SKILLS_DIR" && !bundled.is_empty() {
+            let b = std.bytes.Bytes.new()
+            b.push_str(bundled)
+            .Some(b)
+        } else {
+            .None
+        }
+    }
+    fn vars_bytes() -> std.Vec<std.sys.EnvEntryBytes> { [] }
+    fn arg(_i: u64) -> Option<str> { .None }
+    fn arg_bytes(_i: u64) -> Option<std.bytes.Bytes> { .None }
+    fn hostname() -> str fails { std.sys.IoError } { "test-host" }
+}
+
+test "skills bundled_skills_root precedence env > xdg > home" {
+    provide { TestSkillsEnv("/home/dev", "/xdg", "/custom/bundled") } {
+        assert bundled_skills_root() == "/custom/bundled"
+    }
+    provide { TestSkillsEnv("/home/dev", "/xdg", "") } {
+        assert bundled_skills_root() == "/xdg/bloodbot/skills"
+    }
+    provide { TestSkillsEnv("/home/dev", "", "") } {
+        assert bundled_skills_root() == "/home/dev/.local/share/bloodbot/skills"
+    }
+    provide { TestSkillsEnv("", "", "") } {
+        assert bundled_skills_root() == ""
+    }
+}
+
+test "skills list_active_skills filters bundled by manifest and overlay while preserving user overrides" {
+    provide { std.sys.MemFs, TestSkillsEnv("/home/dev", "", "/bundled") } {
+        // Bundled skills
+        std.sys.Fs.make_dir_all("/bundled/core-one")?
+        std.sys.write_text("/bundled/core-one/SKILL.md", "---\nname: core-one\ndescription: Core bundled\n---\nCORE_BUNDLED")?
+        std.sys.Fs.make_dir_all("/bundled/opt-off")?
+        std.sys.write_text("/bundled/opt-off/SKILL.md", "---\nname: opt-off\ndescription: Optional off\n---\nOPT_OFF")?
+        std.sys.Fs.make_dir_all("/bundled/opt-on")?
+        std.sys.write_text("/bundled/opt-on/SKILL.md", "---\nname: opt-on\ndescription: Optional enabled\n---\nOPT_ON")?
+        std.sys.Fs.make_dir_all("/bundled/core-disabled")?
+        std.sys.write_text("/bundled/core-disabled/SKILL.md", "---\nname: core-disabled\ndescription: Core but disabled\n---\nCORE_DIS")?
+        std.sys.Fs.make_dir_all("/bundled/overridden")?
+        std.sys.write_text("/bundled/overridden/SKILL.md", "---\nname: overridden\ndescription: from bundled\n---\nBUNDLED_OV")?
+
+        std.sys.write_text("/bundled/manifest.json", r#"{
+            "version": "1.0",
+            "upstream": "test",
+            "skills": [
+                { "name": "core-one", "category": "general", "core": true, "tags": [] },
+                { "name": "opt-off", "category": "extra", "core": false, "tags": [] },
+                { "name": "opt-on", "category": "extra", "core": false, "tags": [] },
+                { "name": "core-disabled", "category": "general", "core": true, "tags": [] },
+                { "name": "overridden", "category": "extra", "core": false, "tags": [] }
+            ]
+        }"#)?
+
+        // User overlay config
+        std.sys.Fs.make_dir_all("/state")?
+        std.sys.write_text("/state/skills.json", r#"{
+            "enabled": ["opt-on"],
+            "disabled": ["core-disabled"]
+        }"#)?
+
+        // User override in state_dir (non-core in manifest, still included because user-owned!)
+        save_skill("/state", "overridden", "from state", "STATE_OV")?
+
+        // User custom skill in workspace
+        std.sys.Fs.make_dir_all("/work/.agents/skills/ws-only")?
+        std.sys.write_text("/work/.agents/skills/ws-only/SKILL.md", "---\nname: ws-only\ndescription: Workspace skill\n---\nWS_BODY")?
+
+        // Tier 2: full catalog has all 6 skills
+        let all = list_all_skills("/work", "/state")
+        assert all.len() == 6
+
+        // Tier 1: active has core-one, opt-on, overridden (from state), ws-only (excludes opt-off and core-disabled)
+        let active = list_active_skills("/work", "/state")
+        assert active.len() == 4
+
+        let saw_core = false
+        let saw_opt_on = false
+        let saw_opt_off = false
+        let saw_core_dis = false
+        let saw_overridden = false
+        let saw_ws = false
+        for s in active {
+            if s.name == "core-one" { saw_core = true }
+            else if s.name == "opt-on" { saw_opt_on = true }
+            else if s.name == "opt-off" { saw_opt_off = true }
+            else if s.name == "core-disabled" { saw_core_dis = true }
+            else if s.name == "overridden" {
+                saw_overridden = true
+                assert s.description == "from state"
+                assert s.path == "/state/skills/overridden/SKILL.md"
+            }
+            else if s.name == "ws-only" { saw_ws = true }
+        }
+        assert saw_core && saw_opt_on && saw_overridden && saw_ws
+        assert !saw_opt_off && !saw_core_dis
+    }
+}
+
+test "skills patch_skill_with_bundled copies on write leaving bundled untouched" {
+    provide { std.sys.MemFs } {
+        let bundled = "/bundled"
+        let state = "/state"
+        std.sys.Fs.make_dir_all("/bundled/greet")?
+        let bundled_path = "/bundled/greet/SKILL.md"
+        let original = "---\nname: greet\ndescription: Greeter\n---\nHello world\n"
+        std.sys.write_text(bundled_path, original)?
+
+        // Failed patch does not modify bundled or create user copy
+        let bad = try { patch_skill_with_bundled(state, bundled, "greet", "missing", "x")?; false } catch { BotError { .. } => true }
+        assert bad
+        assert std.sys.Fs.read_text(bundled_path)? == original
+        assert !std.sys.Fs.exists("/state/skills/greet/SKILL.md")?
+
+        // Valid patch creates user copy and leaves bundled untouched
+        let msg = patch_skill_with_bundled(state, bundled, "greet", "world", "bloodbot")?
+        assert msg.contains("greet")
+        assert std.sys.Fs.read_text(bundled_path)? == original
+        let user_copy = load_skill(state, "greet")?
+        assert user_copy == "---\nname: greet\ndescription: Greeter\n---\nHello bloodbot\n"
+    }
+}
+
+test "skills load_skill_any appends supporting files hint when references or scripts exist" {
+    provide { std.sys.MemFs, TestSkillsEnv("", "", "/bundled") } {
+        std.sys.Fs.make_dir_all("/bundled/guide/references")?
+        std.sys.Fs.make_dir_all("/bundled/guide/scripts")?
+        std.sys.write_text("/bundled/guide/SKILL.md", "---\nname: guide\ndescription: Guide\n---\nMAIN_BODY")?
+        std.sys.write_text("/bundled/guide/references/b.md", "ref b")?
+        std.sys.write_text("/bundled/guide/references/a.md", "ref a")?
+        std.sys.write_text("/bundled/guide/scripts/run.sh", "#!/bin/sh\n")?
+
+        let loaded = load_skill_any("/work", "/state", "guide")?
+        assert loaded.contains("MAIN_BODY")
+        assert loaded.contains("Supporting files in /bundled/guide:")
+        assert loaded.contains("- references/a.md")
+        assert loaded.contains("- references/b.md")
+        assert loaded.contains("- scripts/run.sh")
+
+        // Skill without supporting files has no hint
+        std.sys.Fs.make_dir_all("/bundled/plain")?
+        std.sys.write_text("/bundled/plain/SKILL.md", "PLAIN_BODY")?
+        let plain = load_skill_any("/work", "/state", "plain")?
+        assert plain == "PLAIN_BODY"
+    }
+}
+
+test "skills tool_skill_list filters by case-insensitive query and supports empty args" {
+    provide { std.sys.MemFs, TestSkillsEnv("", "", "/bundled") } {
+        std.sys.Fs.make_dir_all("/bundled/alpha-tool")?
+        std.sys.write_text("/bundled/alpha-tool/SKILL.md", "---\nname: alpha-tool\ndescription: Build Rust binaries\n---\nA")?
+        std.sys.Fs.make_dir_all("/bundled/beta-helper")?
+        std.sys.write_text("/bundled/beta-helper/SKILL.md", "---\nname: beta-helper\ndescription: Write Python tests\n---\nB")?
+
+        let cfg = Config {
+            base_url: "", api_key: "", model: "", state_dir: "/state",
+            workspace: "/work", session_id: "test", max_steps: 1,
+            shell_timeout_ms: 5000, max_output_bytes: 4096,
+        }
+
+        let all = tool_skill_list_run("{}", cfg)
+        assert all.ok
+        assert all.content.contains("alpha-tool")
+        assert all.content.contains("beta-helper")
+
+        let by_desc = tool_skill_list_run(r#"{"query":"RUST"}"#, cfg)
+        assert by_desc.ok
+        assert by_desc.content.contains("alpha-tool")
+        assert !by_desc.content.contains("beta-helper")
+
+        let by_name = tool_skill_list_run(r#"{"query":"BETA"}"#, cfg)
+        assert by_name.ok
+        assert !by_name.content.contains("alpha-tool")
+        assert by_name.content.contains("beta-helper")
+    }
+}

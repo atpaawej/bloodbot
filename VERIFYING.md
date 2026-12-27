@@ -1795,3 +1795,42 @@ PASS: memory_loop
 ```
 
 No commits or pushes performed.
+
+
+## External bundled skills cutover & `check_skills.py` gate — 2026-12-27
+
+Completed the cutover from inline `bundled_skills.blood` seeding to the external `skills/` directory + manifest (`skills/manifest.json`), `tools/check_skills.py` guard in `tools/ci/verify.sh`, active-only system-prompt indexing, and copy-on-write `skill_patch`:
+- Deleted `src/session/bundled_skills.blood` and `src/tests/bundled_skills_tests.blood`.
+- `src/app.blood`: removed `seed_bundled_skills(cfg.state_dir)`; switched `skills_index` in `cli_turn_with_context` and `cli_turn_owned` to `list_active_skills(cfg.workspace, cfg.state_dir)` while preserving `list_all_skills` for `/skills`, autocomplete, and interactive `/skill-name` dispatch.
+- `src/tools/skill_patch.blood`: updated `tool_skill_patch_run` (with `std.sys.Env` added to `needs`) to call `patch_skill_with_bundled(cfg.state_dir, bundled_skills_root(), args.name, args.old_text, args.new_text)?`.
+- `tools/ci/verify.sh`: added `python3 tools/check_skills.py || failed=1` alongside the ADR-001 structural guards.
+
+`bash tools/ci/verify.sh` exited **0** (1m9s):
+
+```text
+check_skills: OK (9 skills, 9 manifest entries, 9 core, 0 scripts checked)
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=257 executed=257 passed=257 failed=0 skipped=0 refused=0
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+PASS: mcp
+PASS: web_tools
+PASS: memory_loop
+15/15 scenarios passed
+```
+
+Note: `~/.local/share/bloodbot/skills` was left untouched; for local dev, install with `mkdir -p ~/.local/share/bloodbot && cp -a /home/aawej/bloodbot/skills ~/.local/share/bloodbot/skills`. No commits or pushes performed.

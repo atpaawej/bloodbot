@@ -31,6 +31,7 @@ if [ -n "$bad_handoff" ]; then
     echo "FAIL: ADR-001 violation — stream_handoff/StreamHandoff must not appear in src/: $bad_handoff" >&2
     failed=1
 fi
+python3 tools/check_skills.py || failed=1
 blood check || failed=1
 python3 tools/ci/bloodbot_e2e.py --self-test || failed=1
 compiler=${BLOOD_CC:-clang}

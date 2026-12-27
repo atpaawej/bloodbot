@@ -1,14 +1,16 @@
 namespace bloodbot;
 
 @derive(std.Json)
-struct EmptyToolArgs {}
+struct SkillListArgs {
+    query: Option<str> = .None,
+}
 
 pub fn tool_skill_list_spec() -> ToolSpec {
     ToolSpec {
         name: "skill_list",
         display_name: "Skills",
-        description: "List available skills; load one to read its full instructions.",
-        parameters_json: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
+        description: "List available skills; optionally filter by case-insensitive query on name or description.",
+        parameters_json: r#"{"type":"object","properties":{"query":{"type":"string","description":"Optional case-insensitive substring filter on skill name or description."}},"additionalProperties":false}"#,
         summary_key: SummaryKey.None,
     }
 }
@@ -16,12 +18,27 @@ pub fn tool_skill_list_spec() -> ToolSpec {
 pub fn tool_skill_list_run(args_json: str, cfg: Config) -> ToolOutput
     needs { std.sys.Fs, std.sys.Env }
 {
-    try {
-        std.json.decode<EmptyToolArgs>(args_json)?
+    let args = try {
+        std.json.decode<SkillListArgs>(args_json)?
     } catch {
         std.json.Bad { .. } => return tool_error_output("invalid arguments for skill_list"),
     }
-    let skills = list_all_skills(cfg.workspace, cfg.state_dir)
+    let all_skills = list_all_skills(cfg.workspace, cfg.state_dir)
+    let skills: std.Vec<SkillInfo> = []
+    if args.query is .Some(q) {
+        let needle = ascii_lower(q.trim())
+        if needle.is_empty() {
+            skills = all_skills
+        } else {
+            for skill in all_skills {
+                if ascii_lower(skill.name).contains(needle) || ascii_lower(skill.description).contains(needle) {
+                    skills.push(skill.clone())
+                }
+            }
+        }
+    } else {
+        skills = all_skills
+    }
     let summary = if skills.is_empty() { "empty".clone() } else { format_count(skills.len(), "skill", "skills") }
     ToolOutput {
         ok: true,

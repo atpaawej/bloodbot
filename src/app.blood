@@ -250,7 +250,7 @@ priv layer FrozenMemoryLlm(instructions_block: str, memory_block: str, env_block
 
 pub fn cli_turn_with_context(text: str, cfg: Config, instructions_block: str, memory_block: str, env_block: str)
     needs { std.sys.Fs, std.sys.Env, Llm, Ui, Store, Tools } fails { BotError } {
-    let skills_index = format_skills_index(list_all_skills(cfg.workspace, cfg.state_dir))
+    let skills_index = format_skills_index(list_active_skills(cfg.workspace, cfg.state_dir))
     provide { FrozenMemoryLlm(instructions_block, memory_block, env_block) } {
         let _ = run_turn(text, cfg, skills_index)?
     }
@@ -333,7 +333,7 @@ priv fn cli_turn_owned(
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, C, Store, Tools }
     fails { BotError, std.sys.IoError } {
     let history = Store.load_session(cfg.session_id)?
-    let skills_index = format_skills_index(list_all_skills(cfg.workspace, cfg.state_dir))
+    let skills_index = format_skills_index(list_active_skills(cfg.workspace, cfg.state_dir))
     let family = detect_model_family(cfg.base_url, cfg.model)
     let sys = assemble_system_prompt(family, instructions_block, skills_index, memory_block, env_block)
     let messages: std.Vec<Message> = [msg_system(sys)]
@@ -404,7 +404,6 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
         }
     }
     let screen = new_screen()
-    let _ = seed_bundled_skills(cfg.state_dir)
     let pending: std.Vec<u8> = []
     let eof = false
     let draft_title = ""

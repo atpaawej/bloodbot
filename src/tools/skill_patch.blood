@@ -14,11 +14,11 @@ pub fn tool_skill_patch_spec() -> ToolSpec {
 }
 
 pub fn tool_skill_patch_run(args_json: str, cfg: Config) -> ToolOutput
-    needs { std.sys.Fs }
+    needs { std.sys.Fs, std.sys.Env }
 {
     let (name, msg) = try {
         let args = std.json.decode<SkillPatchArgs>(args_json)?
-        let patched = patch_skill(cfg.state_dir, args.name, args.old_text, args.new_text)?
+        let patched = patch_skill_with_bundled(cfg.state_dir, bundled_skills_root(), args.name, args.old_text, args.new_text)?
         (args.name, patched)
     } catch {
         std.json.Bad { .. } => return tool_error_output("invalid arguments for skill_patch"),

@@ -81,8 +81,12 @@ jobs:
             echo "::error::Could not determine release tag" >&2
             exit 1
           fi
-          mkdir -p dist
-          tar -C build -czf "dist/bloodbot-${TAG}-${TARGET}.tar.gz" bloodbot
+          mkdir -p dist stage
+          rm -rf stage/bloodbot stage/skills
+          cp build/bloodbot stage/bloodbot
+          cp -a skills stage/skills
+          tar -C stage -czf "dist/bloodbot-${TAG}-${TARGET}.tar.gz" bloodbot skills
+          rm -rf stage
           ls -lh dist/
 
       - name: Upload archive artifact

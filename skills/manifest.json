@@ -1,0 +1,60 @@
+{
+  "version": "1",
+  "upstream": "bloodbot-core (Hermes-inspired)",
+  "skills": [
+    {
+      "name": "web-research",
+      "category": "research",
+      "core": true,
+      "tags": ["research", "web", "citations"]
+    },
+    {
+      "name": "debugging-loop",
+      "category": "engineering",
+      "core": true,
+      "tags": ["debugging", "troubleshooting", "root-cause"]
+    },
+    {
+      "name": "code-review",
+      "category": "engineering",
+      "core": true,
+      "tags": ["review", "quality", "security"]
+    },
+    {
+      "name": "git-workflow",
+      "category": "engineering",
+      "core": true,
+      "tags": ["git", "commits", "branches", "pr"]
+    },
+    {
+      "name": "testing-and-verify",
+      "category": "testing",
+      "core": true,
+      "tags": ["testing", "verification", "e2e"]
+    },
+    {
+      "name": "disk-and-system-diag",
+      "category": "ops",
+      "core": true,
+      "tags": ["system", "diagnostics", "disk", "memory"]
+    },
+    {
+      "name": "security-audit",
+      "category": "security",
+      "core": true,
+      "tags": ["security", "audit", "owasp"]
+    },
+    {
+      "name": "summarize-and-plan",
+      "category": "planning",
+      "core": true,
+      "tags": ["planning", "summary", "tradeoffs"]
+    },
+    {
+      "name": "skill-authoring",
+      "category": "meta",
+      "core": true,
+      "tags": ["skills", "authoring", "yaml"]
+    }
+  ]
+}

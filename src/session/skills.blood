@@ -75,7 +75,24 @@ fn skill_path(state_dir: str, name: str) -> str fails { BotError } {
     resolve_path(resolve_path(resolve_path(state_dir, "skills"), name), "SKILL.md")
 }
 
-fn skill_roots(workspace: str, state_dir: str) -> std.Vec<str> needs { std.sys.Env } {
+pub fn bundled_skills_root() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("BLOODBOT_BUNDLED_SKILLS_DIR") is .Some(dir) {
+        if !dir.is_empty() { return dir }
+    }
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(xdg) {
+        if !xdg.is_empty() {
+            return resolve_path(resolve_path(xdg, "bloodbot"), "skills")
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if !home.is_empty() {
+            return resolve_path(resolve_path(resolve_path(resolve_path(home, ".local"), "share"), "bloodbot"), "skills")
+        }
+    }
+    ""
+}
+
+fn user_skill_roots(workspace: str, state_dir: str) -> std.Vec<str> needs { std.sys.Env } {
     let roots: std.Vec<str> = []
     if !state_dir.is_empty() {
         roots.push(resolve_path(state_dir, "skills"))
@@ -89,6 +106,136 @@ fn skill_roots(workspace: str, state_dir: str) -> std.Vec<str> needs { std.sys.E
         roots.push(resolve_path(resolve_path(workspace, ".agents"), "skills"))
     }
     roots
+}
+
+fn skill_roots(workspace: str, state_dir: str) -> std.Vec<str> needs { std.sys.Env } {
+    let roots: std.Vec<str> = []
+    let bundled = bundled_skills_root()
+    if !bundled.is_empty() {
+        roots.push(bundled)
+    }
+    for root in user_skill_roots(workspace, state_dir) {
+        roots.push(root.clone())
+    }
+    roots
+}
+
+@derive(std.Json)
+pub struct SkillsOverlayConfig {
+    pub enabled: std.Vec<str> = [],
+    pub disabled: std.Vec<str> = [],
+}
+
+@derive(std.Json)
+pub struct ManifestSkillEntry {
+    pub name: str = "",
+    pub category: str = "",
+    pub core: bool = false,
+    pub tags: std.Vec<str> = [],
+}
+
+@derive(std.Json)
+pub struct SkillsManifest {
+    pub version: str = "",
+    pub upstream: str = "",
+    pub skills: std.Vec<ManifestSkillEntry> = [],
+}
+
+fn load_skills_overlay_config(state_dir: str) -> SkillsOverlayConfig needs { std.sys.Fs } {
+    if state_dir.is_empty() { return SkillsOverlayConfig {} }
+    let path = resolve_path(state_dir, "skills.json")
+    try {
+        if !std.sys.Fs.exists(path)? { return SkillsOverlayConfig {} }
+        std.json.decode<SkillsOverlayConfig>(std.sys.Fs.read_text(path)?)?
+    } catch {
+        std.sys.IoError { .. } => SkillsOverlayConfig {},
+        std.Malformed { .. } => SkillsOverlayConfig {},
+        std.json.Bad { .. } => SkillsOverlayConfig {},
+    }
+}
+
+fn load_skills_manifest(bundled_root: str) -> SkillsManifest needs { std.sys.Fs } {
+    if bundled_root.is_empty() { return SkillsManifest {} }
+    let path = resolve_path(bundled_root, "manifest.json")
+    try {
+        if !std.sys.Fs.exists(path)? { return SkillsManifest {} }
+        std.json.decode<SkillsManifest>(std.sys.Fs.read_text(path)?)?
+    } catch {
+        std.sys.IoError { .. } => SkillsManifest {},
+        std.Malformed { .. } => SkillsManifest {},
+        std.json.Bad { .. } => SkillsManifest {},
+    }
+}
+
+fn vec_contains_str(items: std.Vec<str>, target: str) -> bool {
+    for item in items {
+        if item == target { return true }
+    }
+    false
+}
+
+fn manifest_is_core(manifest: SkillsManifest, name: str) -> bool {
+    for entry in manifest.skills {
+        if entry.name == name { return entry.core }
+    }
+    false
+}
+
+fn upsert_skill(mut merged: std.Vec<SkillInfo>, skill: SkillInfo) {
+    let i: u64 = 0
+    while i < merged.len() {
+        if merged[i].name == skill.name {
+            merged[i] = skill.clone()
+            return
+        }
+        i = i + 1
+    }
+    merged.push(skill.clone())
+}
+
+fn skill_dir_from_path(path: str) -> str {
+    let parts = path.split("/")
+    if parts.len() <= 1 { return "" }
+    let dir = ""
+    let i: u64 = 0
+    while i + 1 < parts.len() {
+        if i > 0 { dir.push("/") }
+        dir.push(parts[i])
+        i = i + 1
+    }
+    if dir.is_empty() && path.starts_with("/") { "/" } else { dir }
+}
+
+fn append_supporting_files_hint(content: str, skill_path: str) -> str needs { std.sys.Fs } {
+    let skill_dir = skill_dir_from_path(skill_path)
+    if skill_dir.is_empty() { return content.clone() }
+    let lines: std.Vec<str> = []
+    let subdirs = ["references", "scripts"]
+    for subdir in subdirs {
+        let dir = resolve_path(skill_dir, subdir)
+        try {
+            if std.sys.Fs.exists(dir)? {
+                let entries = std.sys.Fs.list(dir)?
+                let names: std.Vec<str> = []
+                for entry in entries {
+                    if entry.kind != std.sys.FileKind.Dir {
+                        names.push(entry.name.clone())
+                    }
+                }
+                names.sort()
+                for name in names {
+                    lines.push("- $subdir/$name")
+                }
+            }
+        } catch { std.sys.IoError { .. } => () }
+    }
+    if lines.is_empty() { return content.clone() }
+    let out = content.clone()
+    out.push("\n\nSupporting files in $skill_dir:")
+    for line in lines {
+        out.push("\n$line")
+    }
+    out
 }
 
 fn list_skills_in_root(root: str) -> std.Vec<SkillInfo> needs { std.sys.Fs } {
@@ -117,21 +264,38 @@ pub fn list_skills(state_dir: str) -> std.Vec<SkillInfo> needs { std.sys.Fs } {
     list_skills_in_root(resolve_path(state_dir, "skills"))
 }
 
+pub fn list_active_skills(workspace: str, state_dir: str) -> std.Vec<SkillInfo> needs { std.sys.Fs, std.sys.Env } {
+    let bundled_root = bundled_skills_root()
+    let manifest = load_skills_manifest(bundled_root)
+    let overlay = load_skills_overlay_config(state_dir)
+    let active: std.Vec<SkillInfo> = []
+
+    if !bundled_root.is_empty() {
+        for skill in list_skills_in_root(bundled_root) {
+            if vec_contains_str(overlay.disabled, skill.name) { continue }
+            let include = manifest.skills.is_empty() ||
+                manifest_is_core(manifest, skill.name) ||
+                vec_contains_str(overlay.enabled, skill.name)
+            if include {
+                upsert_skill(mut active, skill)
+            }
+        }
+    }
+
+    for root in user_skill_roots(workspace, state_dir) {
+        for skill in list_skills_in_root(root) {
+            if vec_contains_str(overlay.disabled, skill.name) { continue }
+            upsert_skill(mut active, skill)
+        }
+    }
+    active
+}
+
 pub fn list_all_skills(workspace: str, state_dir: str) -> std.Vec<SkillInfo> needs { std.sys.Fs, std.sys.Env } {
     let merged: std.Vec<SkillInfo> = []
     for root in skill_roots(workspace, state_dir) {
         for skill in list_skills_in_root(root) {
-            let replaced = false
-            let i: u64 = 0
-            while i < merged.len() {
-                if merged[i].name == skill.name {
-                    merged[i] = skill.clone()
-                    replaced = true
-                    break
-                }
-                i = i + 1
-            }
-            if !replaced { merged.push(skill.clone()) }
+            upsert_skill(mut merged, skill)
         }
     }
     merged
@@ -154,19 +318,21 @@ pub fn load_skill_any(workspace: str, state_dir: str, name: str) -> str needs { 
         let path = resolve_path(resolve_path(roots[i], name), "SKILL.md")
         let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
         if exists {
-            return try { std.sys.Fs.read_text(path)? } catch {
+            let body = try { std.sys.Fs.read_text(path)? } catch {
                 std.sys.IoError { .. } => fail bot_err("Cannot load skill $name at $path"),
                 std.Malformed { .. } => fail bot_err("Skill $name is not UTF-8"),
             }
+            return append_supporting_files_hint(body, path)
         }
     }
     // Fall back to frontmatter name lookup if directory name differs from declared name.
     for skill in list_all_skills(workspace, state_dir) {
         if skill.name == name {
-            return try { std.sys.Fs.read_text(skill.path)? } catch {
+            let body = try { std.sys.Fs.read_text(skill.path)? } catch {
                 std.sys.IoError { .. } => fail bot_err("Cannot load skill $name at ${skill.path}"),
                 std.Malformed { .. } => fail bot_err("Skill $name is not UTF-8"),
             }
+            return append_supporting_files_hint(body, skill.path)
         }
     }
     fail bot_err("Cannot load skill $name")
@@ -182,22 +348,46 @@ pub fn save_skill(state_dir: str, name: str, description: str, body: str) -> str
     } catch { std.sys.IoError { .. } => fail bot_err("Cannot save skill $name at $path") }
 }
 
-pub fn patch_skill(state_dir: str, name: str, old_text: str, new_text: str) -> str needs { std.sys.Fs } fails { BotError } {
+pub fn patch_skill_with_bundled(state_dir: str, bundled_root: str, name: str, old_text: str, new_text: str) -> str needs { std.sys.Fs } fails { BotError } {
     let path = skill_path(state_dir, name)?
     if old_text.is_empty() { fail bot_err("old_text must not be empty") }
     let exists = try { std.sys.Fs.exists(path)? } catch {
         std.sys.IoError { .. } => fail bot_err("Cannot load skill $name at $path"),
     }
-    if !exists { fail bot_err("Cannot load skill $name at $path") }
-    let content = try { std.sys.Fs.read_text(path)? } catch {
-        std.sys.IoError { .. } => fail bot_err("Cannot load skill $name at $path"),
+    let copied_from_bundled = false
+    let source_path = path.clone()
+    if !exists {
+        if !bundled_root.is_empty() {
+            let bundled_path = resolve_path(resolve_path(bundled_root, name), "SKILL.md")
+            let bundled_exists = try { std.sys.Fs.exists(bundled_path)? } catch {
+                std.sys.IoError { .. } => false,
+            }
+            if bundled_exists {
+                source_path = bundled_path
+                copied_from_bundled = true
+            } else {
+                fail bot_err("Cannot load skill $name at $path")
+            }
+        } else {
+            fail bot_err("Cannot load skill $name at $path")
+        }
+    }
+    let content = try { std.sys.Fs.read_text(source_path)? } catch {
+        std.sys.IoError { .. } => fail bot_err("Cannot load skill $name at $source_path"),
         std.Malformed { .. } => fail bot_err("Skill $name is not UTF-8"),
     }
     let updated = apply_exact_edit(content, old_text, new_text)?
     try {
+        if copied_from_bundled {
+            std.sys.Fs.make_dir_all(resolve_path(resolve_path(state_dir, "skills"), name))?
+        }
         std.sys.write_text(path, updated)?
         "Patched skill $name at $path"
     } catch { std.sys.IoError { .. } => fail bot_err("Cannot save skill $name at $path") }
+}
+
+pub fn patch_skill(state_dir: str, name: str, old_text: str, new_text: str) -> str needs { std.sys.Fs } fails { BotError } {
+    patch_skill_with_bundled(state_dir, "", name, old_text, new_text)?
 }
 
 pub fn delete_skill(state_dir: str, name: str) -> bool needs { std.sys.Fs } fails { BotError } {

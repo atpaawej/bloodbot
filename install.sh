@@ -113,6 +113,19 @@ main() {
 
     printf 'Installed bloodbot %s to %s/bloodbot\n' "$version" "$INSTALL_DIR"
 
+    if [ -d "$tmp/skills" ]; then
+        SKILLS_DIR="${BLOODBOT_BUNDLED_SKILLS_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/bloodbot/skills}"
+        mkdir -p "$(dirname "$SKILLS_DIR")"
+        rm -rf "$SKILLS_DIR.new" "$SKILLS_DIR.old"
+        cp -a "$tmp/skills" "$SKILLS_DIR.new"
+        if [ -e "$SKILLS_DIR" ]; then
+            mv "$SKILLS_DIR" "$SKILLS_DIR.old"
+        fi
+        mv "$SKILLS_DIR.new" "$SKILLS_DIR"
+        rm -rf "$SKILLS_DIR.old"
+        printf 'Installed bundled skills to %s\n' "$SKILLS_DIR"
+    fi
+
     case ":${PATH:-}:" in
         *":${INSTALL_DIR}:"*)
             ;;
