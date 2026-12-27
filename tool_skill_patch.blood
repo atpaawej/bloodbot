@@ -1,0 +1,32 @@
+namespace bloodbot;
+
+@derive(std.Json)
+struct SkillPatchArgs { name: str, old_text: str, new_text: str }
+
+pub fn tool_skill_patch_spec() -> ToolSpec {
+    ToolSpec {
+        name: "skill_patch",
+        display_name: "PatchSkill",
+        description: "Replace the first exact occurrence of old_text in a saved skill's SKILL.md.",
+        parameters_json: r#"{"type":"object","properties":{"name":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"}},"required":["name","old_text","new_text"],"additionalProperties":false}"#,
+        summary_key: SummaryKey.Name,
+    }
+}
+
+pub fn tool_skill_patch_run(args_json: str, cfg: Config) -> ToolOutput
+    needs { std.sys.Fs }
+{
+    let (name, msg) = try {
+        let args = std.json.decode<SkillPatchArgs>(args_json)?
+        let patched = patch_skill(cfg.state_dir, args.name, args.old_text, args.new_text)?
+        (args.name, patched)
+    } catch {
+        std.json.Bad { .. } => return tool_error_output("invalid arguments for skill_patch"),
+        BotError { message } => return tool_error_output(message),
+    }
+    ToolOutput {
+        ok: true,
+        summary: "patched $name",
+        content: truncate_output(std.json.encode(msg), cfg.max_output_bytes),
+    }
+}

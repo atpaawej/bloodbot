@@ -1,0 +1,36 @@
+namespace bloodbot;
+
+@derive(std.Json)
+struct EditArgs { path: str, old_text: str, new_text: str }
+
+pub fn tool_edit_spec() -> ToolSpec {
+    ToolSpec {
+        name: "edit",
+        display_name: "Edit",
+        description: "Replace the first exact occurrence of old_text.",
+        parameters_json: r#"{"type":"object","properties":{"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"}},"required":["path","old_text","new_text"],"additionalProperties":false}"#,
+        summary_key: SummaryKey.Path,
+    }
+}
+
+pub fn tool_edit_run(args_json: str, cfg: Config) -> ToolOutput
+    needs { std.sys.Fs }
+{
+    let (path, added, removed) = try {
+        let args = std.json.decode<EditArgs>(args_json)?
+        let target = resolve_path(cfg.workspace, args.path)
+        let edited = apply_exact_edit(std.sys.Fs.read_text(target)?, args.old_text, args.new_text)?
+        std.sys.write_text(target, edited)?
+        (target, count_text_lines(args.new_text), count_text_lines(args.old_text))
+    } catch {
+        std.json.Bad { .. } => return tool_error_output("invalid arguments for edit"),
+        std.sys.IoError { kind, path, .. } => return tool_error_output("${std.sys.IoKind.message(kind)} ($path)"),
+        std.Malformed { .. } => return tool_error_output("file is not valid UTF-8"),
+        BotError { message } => return tool_error_output(message),
+    }
+    ToolOutput {
+        ok: true,
+        summary: "updated (+$added / -$removed)",
+        content: truncate_output(std.json.encode("Edited $path"), cfg.max_output_bytes),
+    }
+}

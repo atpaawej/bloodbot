@@ -1,0 +1,53 @@
+namespace bloodbot;
+
+@derive(std.Json)
+struct SearchArgs { query: str, path: str }
+
+pub fn tool_search_spec() -> ToolSpec {
+    ToolSpec {
+        name: "search",
+        display_name: "Search",
+        description: "Recursively search UTF-8 files for a literal substring; return path, line and text.",
+        parameters_json: r#"{"type":"object","properties":{"query":{"type":"string"},"path":{"type":"string"}},"required":["query","path"],"additionalProperties":false}"#,
+        summary_key: SummaryKey.Query,
+    }
+}
+
+fn search_files(path: str, query: str, mut hits: std.Vec<SearchHit>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // Fs.list distinguishes directories without following symlink entries recursively.
+    let entries = try { std.sys.Fs.list(path)? } catch { std.sys.IoError { .. } => {
+        let text = try { std.sys.Fs.read_text(path)? } catch { std.Malformed { .. } => return, _ => ? }
+        let line: u64 = 1
+        for value in text.lines() {
+            if value.contains(query) { hits.push(SearchHit { path: path.clone(), line: line, text: value.clone() }) }
+            line = line + 1
+        }
+        return
+    } }
+    for entry in entries {
+        let child = resolve_path(path, entry.name)
+        if entry.kind == std.sys.FileKind.Dir || entry.kind == std.sys.FileKind.File {
+            search_files(child, query, mut hits)?
+        }
+    }
+}
+
+pub fn tool_search_run(args_json: str, cfg: Config) -> ToolOutput
+    needs { std.sys.Fs }
+{
+    let hits = try {
+        let args = std.json.decode<SearchArgs>(args_json)?
+        let found: std.Vec<SearchHit> = []
+        search_files(resolve_path(cfg.workspace, args.path), args.query, mut found)?
+        found
+    } catch {
+        std.json.Bad { .. } => return tool_error_output("invalid arguments for search"),
+        std.sys.IoError { kind, path, .. } => return tool_error_output("${std.sys.IoKind.message(kind)} ($path)"),
+    }
+    let summary = if hits.is_empty() { "no matches".clone() } else { format_count(hits.len(), "match", "matches") }
+    ToolOutput {
+        ok: true,
+        summary: summary,
+        content: truncate_output(std.json.encode(hits), cfg.max_output_bytes),
+    }
+}

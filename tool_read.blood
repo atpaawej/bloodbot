@@ -1,0 +1,30 @@
+namespace bloodbot;
+
+pub fn tool_read_spec() -> ToolSpec {
+    ToolSpec {
+        name: "read",
+        display_name: "Read",
+        description: "Read a UTF-8 file.",
+        parameters_json: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}"#,
+        summary_key: SummaryKey.Path,
+    }
+}
+
+pub fn tool_read_run(args_json: str, cfg: Config) -> ToolOutput
+    needs { std.sys.Fs }
+{
+    let text = try {
+        let args = std.json.decode<PathArgs>(args_json)?
+        std.sys.Fs.read_text(resolve_path(cfg.workspace, args.path))?
+    } catch {
+        std.json.Bad { .. } => return tool_error_output("invalid arguments for read"),
+        std.sys.IoError { kind, path, .. } => return tool_error_output("${std.sys.IoKind.message(kind)} ($path)"),
+        std.Malformed { .. } => return tool_error_output("file is not valid UTF-8"),
+    }
+    let lines = count_text_lines(text)
+    ToolOutput {
+        ok: true,
+        summary: format_count(lines, "line", "lines"),
+        content: truncate_output(text, cfg.max_output_bytes),
+    }
+}

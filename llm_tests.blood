@@ -124,15 +124,21 @@ test "llm native requests preserve roles and schemas" {
     let bytes = std.bytes.of_str(codex)
     let root = std.json.Cursor.new(bytes)
     assert root.field("instructions")?.as_str()? == "rules"
+    assert root.field("reasoning")?.field("summary")?.as_str()? == "auto"
     assert root.field("stream")?.as_bool()?
     assert !root.field("store")?.as_bool()?
     assert root.field("input")?.index(2)?.field("type")?.as_str()? == "function_call"
     assert root.field("input")?.index(3)?.field("type")?.as_str()? == "function_call_output"
     assert root.field("tools")?.index(0)?.field("name")?.as_str()? == "read"
+    let chat = build_chat_request_json(messages, tools, "m")
+    let cb = std.bytes.of_str(chat)
+    let c = std.json.Cursor.new(cb)
+    assert c.get_field("reasoning")?.is_none()
     let native = build_anthropic_request_json(messages, tools, "m")
     let ab = std.bytes.of_str(native)
     let a = std.json.Cursor.new(ab)
     assert a.field("system")?.as_str()? == "rules"
+    assert a.get_field("reasoning")?.is_none()
     assert a.field("max_tokens")?.as_u64()? == 4096
     assert a.field("messages")?.index(1)?.field("content")?.index(1)?.field("type")?.as_str()? == "tool_use"
     assert a.field("messages")?.index(2)?.field("content")?.index(0)?.field("type")?.as_str()? == "tool_result"

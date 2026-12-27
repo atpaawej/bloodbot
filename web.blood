@@ -135,8 +135,9 @@ pub fn parse_web_fetch(id: str, body: str) -> str fails { BotError } {
         if id == "tinyfish" {
             let maybe_rows = try { root.opt_field("results")? } catch { _ => .None }
             if maybe_rows is .Some(rows) {
+                let iter = rows
                 let out = ""
-                while rows.next_elem()? is .Some(row) {
+                while iter.next_elem()? is .Some(row) {
                     let chunk = row.str_or("text", "")?
                     if chunk.is_empty() { chunk = row.str_or("markdown", "")? }
                     if chunk.is_empty() { chunk = row.str_or("content", "")? }

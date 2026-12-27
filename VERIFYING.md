@@ -1393,3 +1393,53 @@ PASS: memory_loop
 ```
 
 Remaining limitations: the macOS `darwin-arm64` binary itself was not compiled or executed locally on Linux and will be verified in the GitHub Actions release workflow run. No commits or pushes performed; `tools/ci/__pycache__` remains unstaged.
+
+## Phase 2: compiler-enforced tool-call UI, streaming prefixes, 5s verb pacing, single-writer guard — 2026-12-27
+
+Changes:
+- `web.blood`: bound `let iter = rows` before `iter.next_elem()` to fix `cannot_mutate_immutable_borrow` in `parse_web_fetch`.
+- `tui.blood`: removed duplicate built-in `tool_display_name` match in favor of `find_tool_spec(name).display_name`, added `parse_mcp_tool_name`, byte-safe `extract_json_string_prefix`, exhaustive `SummaryKey` dispatch in `extract_tool_preview`/`format_tool_arg` (with `.None` returning `""` and non-empty unreadable args showing `…`/`...`, never raw `{`/`}`/`"`), and shared `ToolCallStatus` + `render_tool_call`.
+- `http.blood`: routed `stream_tool_preview` through `render_tool_call(name, args_json, .Running, "", caps)` and slowed rotating activity verbs to `elapsed_ms / 5000`.
+- `tools/ci/verify.sh`: added single-writer guard verifying `C.term_write` only appears in `app.blood`, `http.blood`, and `term.blood`.
+- `tui_tests.blood`: updated tests for typed `SummaryKey`, `extract_json_string_prefix`, `parse_mcp_tool_name`, partial/truncated streaming JSON, `render_tool_call` (`Running`/`Ok`/`Error`, multi-line bash errors, ASCII and no-color fallbacks).
+
+Exact observed results:
+```text
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+bloodbot.tools produce crisp human-readable summaries (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in bloodbot:bloodbot.tools produce crisp human-readable summaries#5e3c825e17f2 (tools_tests.blood:376)
+listed=0 picked=222 executed=222 passed=221 failed=1 skipped=0 refused=0
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+PASS: mcp
+PASS: web_tools
+PASS: memory_loop
+15/15 scenarios passed
+```
+
+Remaining unverified / failing:
+- `bash tools/ci/verify.sh` exited non-zero solely due to the pre-existing `tools_tests.blood:376` (`bloodbot.tools produce crisp human-readable summaries`), which runs `bash` on host filesystem with `cfg.workspace = "/work"` (only created inside `MemFs`). `tools_tests.blood` was outside the owned file list for Phase 2 and was not modified.
+
+### Final verification after `tools_tests.blood` host workspace fix
+- Fixed `tools_tests.blood:376` to run host `bash` assertions with `host_cfg.workspace = "/tmp"` (previously `/work`, which only existed inside `MemFs`).
+- `bash tools/ci/verify.sh` exited **0**:
+  - `ok: check`
+  - Harness self-tests: **2/2 scenarios passed** (`terminal screen`, `HTTP stand-in`)
+  - Native tests: **222/222 passed** (`listed=0 picked=222 executed=29 passed=222 failed=0 skipped=0 refused=0 cached=193`)
+  - Binary build: `ok: built bloodbot.main -> build/bloodbot`
+  - Real CLI/PTY E2E: **15/15 scenarios passed** (`help`, `tools`, `error`, `codex_responses`, `anthropic_messages`, `pty`, `sessions`, `login_wizard`, `slash_menu`, `codex_oauth`, `visual_streaming`, `tui_reliability`, `mcp`, `web_tools`, `memory_loop`)
+  - Single-writer `C.term_write` guard passed (only `app.blood`, `http.blood`, `term.blood`).

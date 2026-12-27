@@ -1,0 +1,28 @@
+namespace bloodbot;
+
+@derive(std.Json)
+struct WebFetchArgs { url: str, max_chars: u64 = 20000 }
+
+pub fn tool_web_fetch_spec() -> ToolSpec {
+    ToolSpec {
+        name: "web_fetch",
+        display_name: "WebFetch",
+        description: "Fetch readable text from a web URL.",
+        parameters_json: r#"{"type":"object","properties":{"url":{"type":"string"},"max_chars":{"type":"integer"}},"required":["url"],"additionalProperties":false}"#,
+        summary_key: SummaryKey.Url,
+    }
+}
+
+pub fn tool_web_fetch_run(args_json: str, cfg: Config) -> ToolOutput
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process }
+{
+    let text = try {
+        let args = std.json.decode<WebFetchArgs>(args_json)?
+        run_web_fetch(cfg.state_dir, args.url, args.max_chars)?
+    } catch {
+        std.json.Bad { .. } => return tool_error_output("invalid arguments for web_fetch"),
+        BotError { message } => return tool_error_output(message),
+    }
+    let summary = if text.is_empty() { "empty".clone() } else { "${text.len()} chars" }
+    ToolOutput { ok: true, summary: summary, content: truncate_output(text, cfg.max_output_bytes) }
+}

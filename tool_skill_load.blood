@@ -1,0 +1,32 @@
+namespace bloodbot;
+
+@derive(std.Json)
+struct SkillNameArgs { name: str }
+
+pub fn tool_skill_load_spec() -> ToolSpec {
+    ToolSpec {
+        name: "skill_load",
+        display_name: "Skill",
+        description: "Read a saved skill.",
+        parameters_json: r#"{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}"#,
+        summary_key: SummaryKey.Name,
+    }
+}
+
+pub fn tool_skill_load_run(args_json: str, cfg: Config) -> ToolOutput
+    needs { std.sys.Fs, std.sys.Env }
+{
+    let (name, body) = try {
+        let args = std.json.decode<SkillNameArgs>(args_json)?
+        let text = load_skill_any(cfg.workspace, cfg.state_dir, args.name)?
+        (args.name, text)
+    } catch {
+        std.json.Bad { .. } => return tool_error_output("invalid arguments for skill_load"),
+        BotError { message } => return tool_error_output(message),
+    }
+    ToolOutput {
+        ok: true,
+        summary: "loaded $name",
+        content: truncate_output(body, cfg.max_output_bytes),
+    }
+}

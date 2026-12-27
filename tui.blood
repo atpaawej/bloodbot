@@ -105,8 +105,8 @@ pub fn spinner_glyph(frame: u64, unicode: bool) -> str {
     }
 }
 
-@derive(std.Json)
-priv struct TuiSummaryArgs { path: str = "", command: str = "", query: str = "", name: str = "" }
+@derive(Copy, std.Eq)
+pub enum ToolCallStatus { Running, Ok, Error }
 
 @derive(std.Json)
 priv struct TuiResultShell { status: str = "", output: str = "", timed_out: bool = false }
@@ -136,38 +136,169 @@ pub fn format_tool_result(name: str, ok: bool, raw: str) -> str {
     clamp_cols(tui_inline(raw.trim()), 100)
 }
 
-priv fn tool_display_name(name: str) -> str {
-    match name {
-        "bash" => "Bash",
-        "read" => "Read",
-        "write" => "Write",
-        "edit" => "Edit",
-        "ls" => "List",
-        "search" => "Search",
-        "skill_list" => "Skills",
-        "skill_load" => "Skill",
-        "skill_save" => "SaveSkill",
-        "memory_search" => "Memory",
-        _ => name.clone(),
+pub fn parse_mcp_tool_name(name: str) -> Option<(str, str)> {
+    if !name.starts_with("mcp__") { return .None }
+    let rest = name[5..name.len()].clone()
+    let split = try { rest.find("__")? } catch { std.NotFound { .. } => return .None }
+    let server = rest[0..split].clone()
+    let tool = rest[split + 2..rest.len()].clone()
+    if server.is_empty() || tool.is_empty() { return .None }
+    .Some((server, tool))
+}
+
+priv fn is_json_ws(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+priv fn unescape_json_prefix_from(args: str, start: u64) -> str {
+    let out = ""
+    let i = start
+    let run = start
+    let n = args.len()
+    while i < n {
+        let b = args.byte(i)
+        if b == 34 {
+            if i > run { out.push(args[run..i]) }
+            return out
+        }
+        if b == 92 {
+            if i > run { out.push(args[run..i]) }
+            i = i + 1
+            if i >= n { return out }
+            let esc = args.byte(i)
+            if esc == 34 { out.push("\"") }
+            else if esc == 92 { out.push("\\") }
+            else if esc == 110 { out.push("\n") }
+            else if esc == 116 { out.push("\t") }
+            else if esc == 114 { out.push("\r") }
+            else if esc == 47 { out.push("/") }
+            i = i + 1
+            run = i
+        } else {
+            i = i + 1
+        }
     }
+    if n > run {
+        let tail = args[run..n].clone()
+        let end = tail.floor_char_boundary(tail.len())
+        if end > 0 { out.push(tail[0..end]) }
+    }
+    out
+}
+
+pub fn extract_json_string_prefix(args: str, key: str) -> str {
+    if args.is_empty() || key.is_empty() { return "" }
+    let needle = "\"${key}\""
+    let n = args.len()
+    let pos: u64 = 0
+    while pos + needle.len() <= n {
+        let found = try { args.find_from(needle, pos)? } catch { std.NotFound { .. } => return "" }
+        let ok_before = found == 0 || args.byte(found - 1) == 123 || args.byte(found - 1) == 44 || is_json_ws(args.byte(found - 1))
+        let i = found + needle.len()
+        if ok_before {
+            while i < n && is_json_ws(args.byte(i)) { i = i + 1 }
+            if i < n && args.byte(i) == 58 {
+                i = i + 1
+                while i < n && is_json_ws(args.byte(i)) { i = i + 1 }
+                if i < n && args.byte(i) == 34 {
+                    return unescape_json_prefix_from(args, i + 1)
+                }
+            }
+        }
+        pos = found + 1
+    }
+    ""
+}
+
+priv fn extract_first_json_string_prefix(args: str) -> str {
+    let n = args.len()
+    let i: u64 = 0
+    while i < n {
+        if args.byte(i) == 34 {
+            let key_start = i + 1
+            let j = key_start
+            while j < n && args.byte(j) != 34 {
+                if args.byte(j) == 92 { j = j + 2 } else { j = j + 1 }
+            }
+            if j < n && args.byte(j) == 34 {
+                let k = j + 1
+                while k < n && is_json_ws(args.byte(k)) { k = k + 1 }
+                if k < n && args.byte(k) == 58 {
+                    k = k + 1
+                    while k < n && is_json_ws(args.byte(k)) { k = k + 1 }
+                    if k < n && args.byte(k) == 34 {
+                        return unescape_json_prefix_from(args, k + 1)
+                    }
+                }
+                i = j + 1
+            } else {
+                return ""
+            }
+        } else {
+            i = i + 1
+        }
+    }
+    ""
+}
+
+priv fn tool_display_name(name: str, unicode: bool) -> str {
+    if find_tool_spec(name) is .Some(spec) {
+        return spec.display_name.clone()
+    }
+    if parse_mcp_tool_name(name) is .Some((server, tool)) {
+        let sep = if unicode { " · " } else { " / " }
+        return "${server}${sep}${tool}"
+    }
+    name.clone()
+}
+
+priv fn extract_tool_preview(name: str, args_json: str, unicode: bool) -> str {
+    if find_tool_spec(name) is .Some(spec) {
+        return match spec.summary_key {
+            .None => "",
+            .Path => extract_json_string_prefix(args_json, "path"),
+            .Command => extract_json_string_prefix(args_json, "command"),
+            .Query => extract_json_string_prefix(args_json, "query"),
+            .Url => extract_json_string_prefix(args_json, "url"),
+            .Name => extract_json_string_prefix(args_json, "name"),
+            .TargetAction => {
+                let target = extract_json_string_prefix(args_json, "target")
+                let action = extract_json_string_prefix(args_json, "action")
+                let sep = if unicode { " · " } else { " / " }
+                if !target.is_empty() && !action.is_empty() { "${target}${sep}${action}" }
+                else if !target.is_empty() { target }
+                else { action }
+            },
+        }
+    }
+    if parse_mcp_tool_name(name) is .Some(_) {
+        for key in ["query", "url", "path", "id", "name"] {
+            let v = extract_json_string_prefix(args_json, key)
+            if !v.is_empty() { return v }
+        }
+        return extract_first_json_string_prefix(args_json)
+    }
+    for key in ["query", "url", "path", "command", "id", "name"] {
+        let v = extract_json_string_prefix(args_json, key)
+        if !v.is_empty() { return v }
+    }
+    extract_first_json_string_prefix(args_json)
 }
 
 priv fn format_tool_arg(name: str, args_json: str, max_cols: u64, unicode: bool) -> str {
-    let preview = try {
-        let args = std.json.decode<TuiSummaryArgs>(args_json)?
-        let key = if find_tool_spec(name) is .Some(spec) { spec.summary_key } else { "" }
-        match key {
-            "path" => args.path,
-            "command" => args.command,
-            "query" => args.query,
-            "name" => args.name,
-            _ => "",
-        }
-    } catch { std.json.Bad { .. } => "" }
-    let detail = tui_inline(if preview.is_empty() { args_json.clone() } else { preview })
+    if find_tool_spec(name) is .Some(spec) {
+        if spec.summary_key == .None { return "" }
+    }
+    let preview = tui_inline(extract_tool_preview(name, args_json, unicode)).trim()
+    let ellipsis = if unicode { "…" } else { "..." }
+    let detail = if !preview.is_empty() {
+        preview
+    } else {
+        let trimmed = args_json.trim()
+        if !trimmed.is_empty() && trimmed != "{}" { ellipsis.clone() } else { "" }
+    }
     if detail.is_empty() || max_cols == 0 { return "" }
     if visible_width(detail) <= max_cols { return detail }
-    let ellipsis = if unicode { "…" } else { "..." }
     let ell_w = visible_width(ellipsis)
     if max_cols <= ell_w { return ellipsis }
     let clipped = clamp_cols(detail, max_cols - ell_w).trim()
@@ -176,8 +307,84 @@ priv fn format_tool_arg(name: str, args_json: str, max_cols: u64, unicode: bool)
 
 pub fn format_tool_summary(name: str, args_json: str) -> str {
     let arg = format_tool_arg(name, args_json, 72, true)
-    let label = tool_display_name(name)
+    let label = tool_display_name(name, true)
     if arg.is_empty() { label } else { "${label}(${arg})" }
+}
+
+priv fn format_error_detail(name: str, result_line: str, caps: TermCaps) -> str {
+    let raw = result_line.trim()
+    if raw.is_empty() { return "" }
+    let body = if raw.starts_with("Error:") { raw[6..raw.len()].trim() } else { raw }
+    if name != "bash" {
+        let first = tui_inline(body).trim()
+        for line in body.split("\n") {
+            let trimmed = tui_inline(line).trim()
+            if !trimmed.is_empty() { first = trimmed; break }
+        }
+        return "Error: ${first}"
+    }
+    let lines: std.Vec<str> = []
+    for line in body.split("\n") {
+        let trimmed = tui_inline(line).trim()
+        if !trimmed.is_empty() { lines.push(trimmed) }
+    }
+    if lines.is_empty() { return "Error:" }
+    if lines.len() == 1 { return "Error: ${lines[0]}" }
+    let more = if lines.len() > 2 { lines.len() - 2 } else { 0 }
+    let ellipsis = if caps.unicode { "…" } else { "..." }
+    if more > 0 {
+        "Error: ${lines[0]}\n${lines[1]}\n${ellipsis} +${more} lines"
+    } else {
+        "Error: ${lines[0]}\n${lines[1]}"
+    }
+}
+
+pub fn render_tool_call(name: str, args_json: str, status: ToolCallStatus, result_line: str, caps: TermCaps) -> str {
+    let mark = if caps.unicode { "●" } else { "*" }
+    let label = tool_display_name(name, caps.unicode)
+    // Reserve: "  ● " (4) + label + "()" (2) + right margin (2)
+    let overhead = 8 + visible_width(label)
+    let budget = if caps.width > overhead { caps.width - overhead } else { 0 }
+    let arg = format_tool_arg(name, args_json, budget, caps.unicode)
+    let header = if !caps.color {
+        let text = if arg.is_empty() { "  ${mark} ${label}" } else { "  ${mark} ${label}(${arg})" }
+        tui_row(text, caps)
+    } else {
+        let bullet_code = match status {
+            .Running => blood_theme().muted,
+            .Ok => "\x1b[32m",
+            .Error => "\x1b[31m",
+        }
+        let styled_mark = tui_style(bullet_code, mark, caps)
+        let styled_label = "\x1b[1m${label}\x1b[22m"
+        let styled_arg = if arg.is_empty() { "" } else { tui_muted("(${arg})", caps) }
+        "  ${styled_mark} ${styled_label}${styled_arg}"
+    }
+    if status == .Running || result_line.trim().is_empty() { return header }
+    let tree = if caps.unicode { "⎿" } else { "|" }
+    if status == .Ok {
+        let row = tui_row("  ${tree}  ${result_line.trim()}", caps)
+        if !caps.color { return "${header}\n${row}" }
+        let prefix = "  ${tree}  "
+        let body = if row.starts_with(prefix) { row[prefix.len()..row.len()].clone() } else { tui_inline(result_line.trim()) }
+        return "${header}\n  ${tui_muted(tree, caps)}  ${tui_muted(body, caps)}"
+    }
+    let formatted = format_error_detail(name, result_line, caps)
+    let out = header
+    let first = true
+    for line in formatted.split("\n") {
+        let prefix = if first { "  ${tree}  " } else { "     " }
+        let row = tui_row("${prefix}${line}", caps)
+        out.push("\n")
+        if !caps.color {
+            out.push(row)
+        } else {
+            let body = if row.starts_with(prefix) { row[prefix.len()..row.len()].clone() } else { line.clone() }
+            out.push(tui_style("\x1b[31m", "${prefix}${body}", caps))
+        }
+        first = false
+    }
+    out
 }
 
 priv fn activity_verbs() -> std.Vec<str> {
@@ -330,20 +537,7 @@ pub fn render_event_commit(ev: Event, caps: TermCaps) -> str {
     match ev {
         Event.Token(text) => text.clone(),
         Event.ToolStart(name, summary) => {
-            let mark = if caps.unicode { "●" } else { "*" }
-            let label = tool_display_name(name)
-            // Reserve: "  ● " (4) + label + "()" (2) + right margin (2)
-            let overhead = 8 + visible_width(label)
-            let budget = if caps.width > overhead { caps.width - overhead } else { 0 }
-            let arg = format_tool_arg(name, summary, budget, caps.unicode)
-            if !caps.color {
-                let text = if arg.is_empty() { "  ${mark} ${label}" } else { "  ${mark} ${label}(${arg})" }
-                return "${tui_row(text, caps)}\n"
-            }
-            let styled_mark = tui_style("\x1b[39m", mark, caps)
-            let styled_label = "\x1b[1m${label}\x1b[22m"
-            let styled_arg = if arg.is_empty() { "" } else { tui_muted("(${arg})", caps) }
-            "  ${styled_mark} ${styled_label}${styled_arg}\n"
+            "${render_tool_call(name, summary, .Running, "", caps)}\n"
         },
         Event.ToolDone(name, ok, summary) => {
             let mark = if caps.unicode { "⎿" } else { "`-" }

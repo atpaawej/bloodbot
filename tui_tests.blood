@@ -107,7 +107,7 @@ test "tui event commits match every Event variant" {
     let caps = tui_plain_caps()
     assert render_user_commit("hello\nworld", caps) == "\n❯ hello\nworld\n"
     assert render_event_commit(Event.Token("hello\n世界"), caps) == "hello\n世界"
-    assert render_event_commit(Event.ToolStart("read", "file.txt"), caps) == "  ● Read(file.txt)\n"
+    assert render_event_commit(Event.ToolStart("read", "{\"path\":\"file.txt\"}"), caps) == "  ● Read(file.txt)\n"
     assert render_event_commit(Event.ToolDone("read", true, "2 lines"), caps) == "  ⎿  2 lines\n"
     assert render_event_commit(Event.ToolDone("read", false, "missing"), caps) == "  ⎿  missing\n"
     assert render_event_commit(Event.Done("hello\nworld"), caps) == "\n\nhello\nworld\n"
@@ -119,7 +119,7 @@ test "tui event commits match every Event variant" {
     caps.color = false
     caps.unicode = false
     assert render_user_commit("hello", caps) == "\n> hello\n"
-    assert render_event_commit(Event.ToolStart("read", "file"), caps) == "  * Read(file)\n"
+    assert render_event_commit(Event.ToolStart("read", "{\"path\":\"file\"}"), caps) == "  * Read(file)\n"
     assert render_event_commit(Event.ToolDone("read", true, "done"), caps) == "  `-  done\n"
 }
 
@@ -260,7 +260,7 @@ test "prompt masking filtering title and cursor" {
     assert format_tool_summary("read", "{\"path\":\"main.blood\"}") == "Read(main.blood)"
     assert format_tool_summary("bash", "{\"command\":\"git status\"}") == "Bash(git status)"
     assert format_tool_summary("search", "{\"query\":\"hello\"}") == "Search(hello)"
-    assert format_tool_summary("read", "bad\njson") == "Read(bad json)"
+    assert format_tool_summary("read", "bad\njson") == "Read(…)"
     assert activity_verb_count() == 56
     assert activity_verb(56) == "Thinking"
     assert activity_verb(55) == "Deliberating"
@@ -324,23 +324,93 @@ test "blood theme uses official blood-lang palette and honors no-color" {
 }
 
 test "tui summaries follow registry summary keys" {
+    let full_args = r#"{"path":"path-value","command":"command-value","query":"query-value","url":"https://example.com","name":"name-value","target":"user","action":"add"}"#
+    let partials = [
+        "{\"url\":\"https://exa",
+        "{\"command\":\"blood ch",
+        "{\"query\":\"hello",
+        "{\"path\":\"app.bl",
+        "{\"name\":\"deploy",
+        "{\"target\":\"user\",\"action\":\"ad",
+    ]
     for spec in builtin_tool_specs() {
-        let args = r#"{"path":"path-value","command":"command-value","query":"query-value","name":"name-value"}"#
-        let expected = if spec.summary_key.is_empty() { args.clone() } else { "${spec.summary_key}-value" }
-        let label = match spec.name {
-            "bash" => "Bash", "read" => "Read", "write" => "Write", "edit" => "Edit",
-            "ls" => "List", "search" => "Search", "skill_list" => "Skills",
-            "skill_load" => "Skill", "skill_save" => "SaveSkill", "memory_search" => "Memory",
-            _ => spec.name.clone(),
+        assert !spec.display_name.is_empty()
+        assert !spec.display_name.contains("_")
+        let full = format_tool_summary(spec.name, full_args)
+        assert !full.contains("{")
+        assert !full.contains("}")
+        assert !full.contains("\"")
+        let expected = match spec.summary_key {
+            .None => spec.display_name.clone(),
+            .Path => "${spec.display_name}(path-value)",
+            .Command => "${spec.display_name}(command-value)",
+            .Query => "${spec.display_name}(query-value)",
+            .Url => "${spec.display_name}(https://example.com)",
+            .Name => "${spec.display_name}(name-value)",
+            .TargetAction => "${spec.display_name}(user · add)",
         }
-        if spec.summary_key.is_empty() {
-            let s = format_tool_summary(spec.name, args)
-            assert s.starts_with("${label}(") && s.ends_with("…)")
-        } else {
-            assert format_tool_summary(spec.name, args) == "${label}(${expected})"
+        assert full == expected
+        for p in partials {
+            let ps = format_tool_summary(spec.name, p)
+            assert !ps.contains("{")
+            assert !ps.contains("}")
+            assert !ps.contains("\"")
         }
     }
-    assert format_tool_summary("unknown", "{}") == "unknown({})"
+    assert format_tool_summary("unknown", "{}") == "unknown"
+    assert format_tool_summary("unknown", "{\"unclosed") == "unknown(…)"
+    assert format_tool_summary("mcp__agentonboard__search", "{\"query\":\"hello\"}") == "agentonboard · search(hello)"
+    assert !format_tool_summary("mcp__agentonboard__search", "{\"query\":\"hello\"}").contains("__")
+    assert format_tool_summary("mcp__agentonboard__echo", "{\"text\":\"proof\"}") == "agentonboard · echo(proof)"
+    assert parse_mcp_tool_name("mcp__agentonboard__search") == .Some(("agentonboard", "search"))
+    assert parse_mcp_tool_name("mcp__missing_tool") == .None
+    assert parse_mcp_tool_name("bash") == .None
+}
+
+test "tui extract_json_string_prefix handles streaming escapes safely" {
+    assert extract_json_string_prefix("{\"command\":\"echo \\\"hi\\\"\\n", "command") == "echo \"hi\"\n"
+    assert extract_json_string_prefix("{\"path\":\"src\\\\main.bl", "path") == "src\\main.bl"
+    assert extract_json_string_prefix("{\"url\":\"https://exa\\", "url") == "https://exa"
+    assert extract_json_string_prefix("{\"other\":\"path\",\"path\":\"ok\"}", "path") == "ok"
+    assert extract_json_string_prefix("{\"a_path\":\"no\",\"path\":\"yes\"}", "path") == "yes"
+    assert extract_json_string_prefix("{\"query\":\"tab\\there\"}", "query") == "tab\there"
+    assert extract_json_string_prefix("{}", "query") == ""
+}
+
+test "tui render_tool_call covers statuses, ascii, and no-color" {
+    let color_caps = TermCaps { color: true, unicode: true, width: 80 }
+    let running = render_tool_call("read", "{\"path\":\"app.blood\"}", .Running, "", color_caps)
+    assert running.contains("\x1b[2m●\x1b[0m")
+    assert running.contains("\x1b[1mRead\x1b[22m")
+    assert running.contains("(app.blood)")
+
+    let ok = render_tool_call("read", "{\"path\":\"app.blood\"}", .Ok, "42 lines", color_caps)
+    assert ok.contains("\x1b[32m●\x1b[0m")
+    assert ok.contains("⎿")
+    assert ok.contains("42 lines")
+
+    let err_single = render_tool_call("read", "{\"path\":\"missing.blood\"}", .Error, "Error: file not found", color_caps)
+    assert err_single.contains("\x1b[31m●\x1b[0m")
+    assert err_single.contains("Error: file not found")
+    assert !err_single.contains("Error: Error:")
+
+    let err_bash = render_tool_call("bash", "{\"command\":\"false\"}", .Error, "line 1\nline 2\nline 3\nline 4", color_caps)
+    assert err_bash.contains("Error: line 1")
+    assert err_bash.contains("line 2")
+    assert err_bash.contains("… +2 lines")
+    assert !err_bash.contains("line 3")
+
+    let plain_caps = TermCaps { color: false, unicode: true, width: 80 }
+    let plain_ok = render_tool_call("mcp__agentonboard__search", "{\"query\":\"hi\"}", .Ok, "3 hits", plain_caps)
+    assert !plain_ok.contains("\x1b[")
+    assert plain_ok == "  ● agentonboard · search(hi)\n  ⎿  3 hits"
+
+    let ascii_caps = TermCaps { color: false, unicode: false, width: 80 }
+    let ascii_ok = render_tool_call("mcp__agentonboard__search", "{\"query\":\"hi\"}", .Ok, "3 hits", ascii_caps)
+    assert !ascii_ok.contains("\x1b[")
+    assert ascii_ok == "  * agentonboard / search(hi)\n  |  3 hits"
+    let ascii_err = render_tool_call("bash", "{\"command\":\"x\"}", .Error, "l1\nl2\nl3", ascii_caps)
+    assert ascii_err.contains("... +1 lines")
 }
 
 test "tui user blocks have padded neutral bands and plain fallbacks" {
@@ -377,7 +447,7 @@ test "tui completed thought is muted with ASCII fallback" {
 
 test "tui status colors and wide composer rules" {
     let caps = default_term_caps()
-    assert render_event_commit(Event.ToolStart("read", "x"), caps).contains("\x1b[39m●")
+    assert render_event_commit(Event.ToolStart("read", "{\"path\":\"x\"}"), caps).contains("\x1b[2m●\x1b[0m")
     assert render_event_commit(Event.ToolDone("read", true, "x"), caps).contains(blood_theme().ok)
     assert render_event_commit(Event.ToolDone("read", false, "x"), caps).contains(blood_theme().primary)
     let menu = SlashMenuState { open: true, selected: 0, dismissed: false, items: complete_slash_commands("/") }

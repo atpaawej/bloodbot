@@ -1,0 +1,32 @@
+namespace bloodbot;
+
+@derive(std.Json)
+struct MemoryArgs { query: str, limit: u64 }
+
+pub fn tool_memory_search_spec() -> ToolSpec {
+    ToolSpec {
+        name: "memory_search",
+        display_name: "MemorySearch",
+        description: "Search stored conversation memory.",
+        parameters_json: r#"{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer","minimum":0}},"required":["query","limit"],"additionalProperties":false}"#,
+        summary_key: SummaryKey.Query,
+    }
+}
+
+pub fn tool_memory_search_run(args_json: str, cfg: Config) -> ToolOutput
+    needs { Store }
+{
+    let hits = try {
+        let args = std.json.decode<MemoryArgs>(args_json)?
+        Store.search_memory(args.query, args.limit)?
+    } catch {
+        std.json.Bad { .. } => return tool_error_output("invalid arguments for memory_search"),
+        BotError { message } => return tool_error_output(message),
+    }
+    let summary = if hits.is_empty() { "no matches".clone() } else { format_count(hits.len(), "match", "matches") }
+    ToolOutput {
+        ok: true,
+        summary: summary,
+        content: truncate_output(std.json.encode(hits), cfg.max_output_bytes),
+    }
+}

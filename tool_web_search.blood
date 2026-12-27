@@ -1,0 +1,49 @@
+namespace bloodbot;
+
+@derive(std.Json)
+struct WebSearchArgs { query: str, max_results: u64 = 5 }
+
+pub fn tool_web_search_spec() -> ToolSpec {
+    ToolSpec {
+        name: "web_search",
+        display_name: "WebSearch",
+        description: "Search the web.",
+        parameters_json: r#"{"type":"object","properties":{"query":{"type":"string"},"max_results":{"type":"integer"}},"required":["query"],"additionalProperties":false}"#,
+        summary_key: SummaryKey.Query,
+    }
+}
+
+fn count_web_results(text: str) -> u64 {
+    let trimmed = text.trim()
+    if trimmed.is_empty() || trimmed == "No results found." { return 0 }
+    let count: u64 = 0
+    for line in trimmed.lines() {
+        let dot = line.find(". [") catch { std.NotFound { .. } => continue }
+        if dot == 0 { continue }
+        let digits = true
+        for i in 0..dot {
+            if !line.is_char_boundary(i) || !line.is_char_boundary(i + 1) {
+                digits = false
+                break
+            }
+            if !"0123456789".contains(line[i..i + 1]) { digits = false; break }
+        }
+        if digits { count = count + 1 }
+    }
+    count
+}
+
+pub fn tool_web_search_run(args_json: str, cfg: Config) -> ToolOutput
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process }
+{
+    let text = try {
+        let args = std.json.decode<WebSearchArgs>(args_json)?
+        run_web_search(cfg.state_dir, args.query, args.max_results)?
+    } catch {
+        std.json.Bad { .. } => return tool_error_output("invalid arguments for web_search"),
+        BotError { message } => return tool_error_output(message),
+    }
+    let count = count_web_results(text)
+    let summary = if count == 0 { "no results".clone() } else { format_count(count, "result", "results") }
+    ToolOutput { ok: true, summary: summary, content: truncate_output(text, cfg.max_output_bytes) }
+}

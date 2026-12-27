@@ -1,0 +1,31 @@
+namespace bloodbot;
+
+@derive(std.Json)
+struct MemoryOpArgs { target: str, action: str, content: str = "", old_text: str = "" }
+
+pub fn tool_memory_spec() -> ToolSpec {
+    ToolSpec {
+        name: "memory",
+        display_name: "Memory",
+        description: "Add, replace, or remove a persistent memory entry. Use target \"user\" for name, role, timezone, preferences, and standing constraints; target \"memory\" for durable cross-session facts, quirks, and gotchas. Do not save secrets, one-off chatter, or workflows (use skill_save/skill_patch for workflows).",
+        parameters_json: r#"{"type":"object","properties":{"target":{"type":"string","enum":["memory","user"]},"action":{"type":"string","enum":["add","replace","remove"]},"content":{"type":"string"},"old_text":{"type":"string"}},"required":["target","action"],"additionalProperties":false}"#,
+        summary_key: SummaryKey.TargetAction,
+    }
+}
+
+pub fn tool_memory_run(args_json: str, cfg: Config) -> ToolOutput
+    needs { std.sys.Fs }
+{
+    let msg = try {
+        let args = std.json.decode<MemoryOpArgs>(args_json)?
+        save_memory_op(cfg.state_dir, args.target, args.action, args.content, args.old_text)?
+    } catch {
+        std.json.Bad { .. } => return tool_error_output("invalid arguments for memory"),
+        BotError { message } => return tool_error_output(message),
+    }
+    ToolOutput {
+        ok: true,
+        summary: msg.clone(),
+        content: truncate_output(std.json.encode(msg), cfg.max_output_bytes),
+    }
+}

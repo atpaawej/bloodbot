@@ -247,7 +247,7 @@ pub fn build_codex_responses_request_json(messages: std.Vec<Message>, tools_json
         }
         if msg.role == Role.Tool { input.push("{\"type\":\"function_call_output\",\"call_id\":${std.json.encode(msg.tool_call_id)},\"output\":$text}") }
     }
-    "{\"model\":${std.json.encode(model)},\"instructions\":${std.json.encode(std.text.join(instructions, "\n"))},\"input\":[${std.text.join(input, ",")}],\"tools\":${native_tools(tools_json, false)},\"store\":false,\"stream\":true}"
+    "{\"model\":${std.json.encode(model)},\"instructions\":${std.json.encode(std.text.join(instructions, "\n"))},\"input\":[${std.text.join(input, ",")}],\"tools\":${native_tools(tools_json, false)},\"reasoning\":{\"summary\":\"auto\"},\"store\":false,\"stream\":true}"
 }
 
 pub fn build_anthropic_request_json(messages: std.Vec<Message>, tools_json: str, model: str) -> str {

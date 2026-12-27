@@ -1,35 +1,88 @@
 namespace bloodbot;
 
+@derive(Copy, std.Eq)
+pub enum SummaryKey { None, Path, Command, Query, Url, Name, TargetAction }
+
+@derive(Copy, std.Eq)
+pub enum ToolId {
+    WebSearch, WebFetch, Read, Write, Edit, Ls, Search, Bash,
+    SkillList, SkillLoad, SkillSave, SkillPatch, Memory, MemorySearch,
+}
+
 @derive(std.Eq)
-pub struct ToolSpec { name: str, description: str, parameters_json: str, summary_key: str }
+pub struct ToolSpec {
+    name: str,
+    display_name: str,
+    description: str,
+    parameters_json: str,
+    summary_key: SummaryKey,
+}
 
 @derive(std.Eq)
 pub struct ToolOutput { ok: bool, summary: str, content: str }
 
-pub fn builtin_tool_specs() -> std.Vec<ToolSpec> {
+pub fn all_tool_ids() -> std.Vec<ToolId> {
     [
-        ToolSpec { name: "web_search", description: "Search the web.", parameters_json: r#"{"type":"object","properties":{"query":{"type":"string"},"max_results":{"type":"integer"}},"required":["query"],"additionalProperties":false}"#, summary_key: "query" },
-        ToolSpec { name: "web_fetch", description: "Fetch readable text from a web URL.", parameters_json: r#"{"type":"object","properties":{"url":{"type":"string"},"max_chars":{"type":"integer"}},"required":["url"],"additionalProperties":false}"#, summary_key: "" },
-        ToolSpec { name: "read", description: "Read a UTF-8 file.", parameters_json: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}"#, summary_key: "path" },
-        ToolSpec { name: "write", description: "Write a UTF-8 file.", parameters_json: r#"{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"],"additionalProperties":false}"#, summary_key: "path" },
-        ToolSpec { name: "edit", description: "Replace the first exact occurrence of old_text.", parameters_json: r#"{"type":"object","properties":{"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"}},"required":["path","old_text","new_text"],"additionalProperties":false}"#, summary_key: "path" },
-        ToolSpec { name: "ls", description: "List directory entries.", parameters_json: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}"#, summary_key: "path" },
-        ToolSpec { name: "search", description: "Recursively search UTF-8 files for a literal substring; return path, line and text.", parameters_json: r#"{"type":"object","properties":{"query":{"type":"string"},"path":{"type":"string"}},"required":["query","path"],"additionalProperties":false}"#, summary_key: "query" },
-        ToolSpec { name: "bash", description: "Run /bin/sh -c in the workspace with the configured timeout.", parameters_json: r#"{"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"additionalProperties":false}"#, summary_key: "command" },
-        ToolSpec { name: "skill_list", description: "List available skills; load one to read its full instructions.", parameters_json: r#"{"type":"object","properties":{},"additionalProperties":false}"#, summary_key: "" },
-        ToolSpec { name: "skill_load", description: "Read a saved skill.", parameters_json: r#"{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}"#, summary_key: "name" },
-        ToolSpec { name: "skill_save", description: "Save a skill with name, description and Markdown body.", parameters_json: r#"{"type":"object","properties":{"name":{"type":"string"},"description":{"type":"string"},"body":{"type":"string"}},"required":["name","description","body"],"additionalProperties":false}"#, summary_key: "name" },
-        ToolSpec { name: "skill_patch", description: "Replace the first exact occurrence of old_text in a saved skill's SKILL.md.", parameters_json: r#"{"type":"object","properties":{"name":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"}},"required":["name","old_text","new_text"],"additionalProperties":false}"#, summary_key: "name" },
-        ToolSpec { name: "memory", description: "Add, replace, or remove a persistent memory entry. Use target \"user\" for name, role, timezone, preferences, and standing constraints; target \"memory\" for durable cross-session facts, quirks, and gotchas. Do not save secrets, one-off chatter, or workflows (use skill_save/skill_patch for workflows).", parameters_json: r#"{"type":"object","properties":{"target":{"type":"string","enum":["memory","user"]},"action":{"type":"string","enum":["add","replace","remove"]},"content":{"type":"string"},"old_text":{"type":"string"}},"required":["target","action"],"additionalProperties":false}"#, summary_key: "" },
-        ToolSpec { name: "memory_search", description: "Search stored conversation memory.", parameters_json: r#"{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer","minimum":0}},"required":["query","limit"],"additionalProperties":false}"#, summary_key: "query" },
+        ToolId.WebSearch, ToolId.WebFetch, ToolId.Read, ToolId.Write,
+        ToolId.Edit, ToolId.Ls, ToolId.Search, ToolId.Bash,
+        ToolId.SkillList, ToolId.SkillLoad, ToolId.SkillSave, ToolId.SkillPatch,
+        ToolId.Memory, ToolId.MemorySearch,
     ]
 }
 
-pub fn find_tool_spec(name: str) -> Option<ToolSpec> {
-    for spec in builtin_tool_specs() {
-        if spec.name == name { return .Some(spec.clone()) }
+pub fn tool_id_from_name(name: str) -> Option<ToolId> {
+    match name {
+        "web_search" => .Some(ToolId.WebSearch),
+        "web_fetch" => .Some(ToolId.WebFetch),
+        "read" => .Some(ToolId.Read),
+        "write" => .Some(ToolId.Write),
+        "edit" => .Some(ToolId.Edit),
+        "ls" => .Some(ToolId.Ls),
+        "search" => .Some(ToolId.Search),
+        "bash" => .Some(ToolId.Bash),
+        "skill_list" => .Some(ToolId.SkillList),
+        "skill_load" => .Some(ToolId.SkillLoad),
+        "skill_save" => .Some(ToolId.SkillSave),
+        "skill_patch" => .Some(ToolId.SkillPatch),
+        "memory" => .Some(ToolId.Memory),
+        "memory_search" => .Some(ToolId.MemorySearch),
+        _ => .None,
     }
-    .None
+}
+
+pub fn tool_spec(id: ToolId) -> ToolSpec {
+    match id {
+        ToolId.WebSearch => tool_web_search_spec(),
+        ToolId.WebFetch => tool_web_fetch_spec(),
+        ToolId.Read => tool_read_spec(),
+        ToolId.Write => tool_write_spec(),
+        ToolId.Edit => tool_edit_spec(),
+        ToolId.Ls => tool_ls_spec(),
+        ToolId.Search => tool_search_spec(),
+        ToolId.Bash => tool_bash_spec(),
+        ToolId.SkillList => tool_skill_list_spec(),
+        ToolId.SkillLoad => tool_skill_load_spec(),
+        ToolId.SkillSave => tool_skill_save_spec(),
+        ToolId.SkillPatch => tool_skill_patch_spec(),
+        ToolId.Memory => tool_memory_spec(),
+        ToolId.MemorySearch => tool_memory_search_spec(),
+    }
+}
+
+pub fn builtin_tool_specs() -> std.Vec<ToolSpec> {
+    let specs: std.Vec<ToolSpec> = []
+    for id in all_tool_ids() {
+        specs.push(tool_spec(id))
+    }
+    specs
+}
+
+pub fn find_tool_spec(name: str) -> Option<ToolSpec> {
+    if tool_id_from_name(name) is .Some(id) {
+        .Some(tool_spec(id))
+    } else {
+        .None
+    }
 }
 
 pub fn tools_schema_json() -> str {
@@ -68,53 +121,50 @@ pub fn resolve_path(workspace: str, path: str) -> str {
     if workspace.ends_with("/") { "$workspace$path" } else { "$workspace/$path" }
 }
 
-@derive(std.Json)
-struct WebSearchArgs { query: str, max_results: u64 = 5 }
-@derive(std.Json)
-struct WebFetchArgs { url: str, max_chars: u64 = 20000 }
+pub fn count_text_lines(text: str) -> u64 {
+    if text.is_empty() { return 0 }
+    let count: u64 = 0
+    for _ in text.lines() { count = count + 1 }
+    count
+}
+
+pub fn format_count(n: u64, singular: str, plural: str) -> str {
+    if n == 1 { "1 $singular" } else { "$n $plural" }
+}
+
+pub fn tool_error_output(message: str) -> ToolOutput {
+    let trimmed = message.trim()
+    let summary = if trimmed.is_empty() { "error".clone() } else { trimmed.clone() }
+    ToolOutput { ok: false, summary: summary, content: "Error: $message" }
+}
+
 @derive(std.Json)
 struct PathArgs { path: str }
 @derive(std.Json)
-struct WriteArgs { path: str, content: str }
-@derive(std.Json)
-struct EditArgs { path: str, old_text: str, new_text: str }
-@derive(std.Json)
-struct SearchArgs { query: str, path: str }
-@derive(std.Json)
 struct ShellArgs { command: str }
 @derive(std.Json)
-struct SkillNameArgs { name: str }
-@derive(std.Json)
-struct SkillSaveArgs { name: str, description: str, body: str }
-@derive(std.Json)
-struct SkillPatchArgs { name: str, old_text: str, new_text: str }
-@derive(std.Json)
-struct MemoryOpArgs { target: str, action: str, content: str = "", old_text: str = "" }
-@derive(std.Json)
-struct MemoryArgs { query: str, limit: u64 }
-@derive(std.Json)
-struct EmptyToolArgs {}
+struct ShellReply { status: str, timed_out: bool, output: str }
 @derive(std.Json)
 struct SearchHit { path: str, line: u64, text: str }
-@derive(std.Json)
-struct ShellReply { status: str, timed_out: bool, output: str }
 
-fn search_files(path: str, query: str, mut hits: std.Vec<SearchHit>) needs { std.sys.Fs } fails { std.sys.IoError } {
-    // Fs.list distinguishes directories without following symlink entries recursively.
-    let entries = try { std.sys.Fs.list(path)? } catch { std.sys.IoError { .. } => {
-        let text = try { std.sys.Fs.read_text(path)? } catch { std.Malformed { .. } => return, _ => ? }
-        let line: u64 = 1
-        for value in text.lines() {
-            if value.contains(query) { hits.push(SearchHit { path: path.clone(), line: line, text: value.clone() }) }
-            line = line + 1
-        }
-        return
-    } }
-    for entry in entries {
-        let child = resolve_path(path, entry.name)
-        if entry.kind == std.sys.FileKind.Dir || entry.kind == std.sys.FileKind.File {
-            search_files(child, query, mut hits)?
-        }
+fn run_builtin_tool(id: ToolId, args_json: str, cfg: Config) -> ToolOutput
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, Store }
+{
+    match id {
+        ToolId.WebSearch => tool_web_search_run(args_json, cfg),
+        ToolId.WebFetch => tool_web_fetch_run(args_json, cfg),
+        ToolId.Read => tool_read_run(args_json, cfg),
+        ToolId.Write => tool_write_run(args_json, cfg),
+        ToolId.Edit => tool_edit_run(args_json, cfg),
+        ToolId.Ls => tool_ls_run(args_json, cfg),
+        ToolId.Search => tool_search_run(args_json, cfg),
+        ToolId.Bash => tool_bash_run(args_json, cfg),
+        ToolId.SkillList => tool_skill_list_run(args_json, cfg),
+        ToolId.SkillLoad => tool_skill_load_run(args_json, cfg),
+        ToolId.SkillSave => tool_skill_save_run(args_json, cfg),
+        ToolId.SkillPatch => tool_skill_patch_run(args_json, cfg),
+        ToolId.Memory => tool_memory_run(args_json, cfg),
+        ToolId.MemorySearch => tool_memory_search_run(args_json, cfg),
     }
 }
 
@@ -123,94 +173,10 @@ pub fn execute_tool_result(name: str, args_json: str, cfg: Config) -> ToolOutput
         let (ok, content) = mcp_call_qualified_tool(cfg.state_dir, name, args_json)
         return ToolOutput { ok, summary: name.clone(), content: truncate_output(content, cfg.max_output_bytes) }
     }
-    let ok = true
-    let already_bounded = false
-    let result = try {
-        match name {
-            "read" => {
-                let args = std.json.decode<PathArgs>(args_json)?
-                truncate_output(std.sys.Fs.read_text(resolve_path(cfg.workspace, args.path))?, cfg.max_output_bytes)
-            },
-            "write" => {
-                let args = std.json.decode<WriteArgs>(args_json)?
-                let path = resolve_path(cfg.workspace, args.path)
-                std.sys.write_text(path, args.content)?
-                std.json.encode("Wrote $path")
-            },
-            "edit" => {
-                let args = std.json.decode<EditArgs>(args_json)?
-                let path = resolve_path(cfg.workspace, args.path)
-                let edited = apply_exact_edit(std.sys.Fs.read_text(path)?, args.old_text, args.new_text)?
-                std.sys.write_text(path, edited)?
-                std.json.encode("Edited $path")
-            },
-            "ls" => {
-                let args = std.json.decode<PathArgs>(args_json)?
-                let names: std.Vec<str> = []
-                for entry in std.sys.Fs.list(resolve_path(cfg.workspace, args.path))? {
-                    names.push(if entry.kind == std.sys.FileKind.Dir { "${entry.name}/" } else { entry.name.clone() })
-                }
-                names.sort()
-                std.json.encode(names)
-            },
-            "search" => {
-                let args = std.json.decode<SearchArgs>(args_json)?
-                let hits: std.Vec<SearchHit> = []
-                search_files(resolve_path(cfg.workspace, args.path), args.query, mut hits)?
-                std.json.encode(hits)
-            },
-            "bash" => {
-                let args = std.json.decode<ShellArgs>(args_json)?
-                let cmd = std.sys.command("/bin/sh")
-                std.sys.arg(mut cmd, "-c")
-                std.sys.arg(mut cmd, args.command)
-                std.sys.in_dir(mut cmd, cfg.workspace)
-                // Saturate conversion rather than overflowing on an untrusted config value.
-                std.sys.timeout(mut cmd, std.num.min(cfg.shell_timeout_ms, 18446744073709) * 1000000)
-                let output = std.sys.Process.run_status(cmd)?
-                let status = std.text.show(output.status)
-                already_bounded = true
-                std.json.encode(ShellReply {
-                    status: status, timed_out: output.timed_out,
-                    output: truncate_output("${output.stdout}${output.stderr}", cfg.max_output_bytes),
-                })
-            },
-            "skill_list" => {
-                std.json.decode<EmptyToolArgs>(args_json)?
-                format_skills_index(list_all_skills(cfg.workspace, cfg.state_dir))
-            },
-            "skill_load" => {
-                let args = std.json.decode<SkillNameArgs>(args_json)?
-                load_skill_any(cfg.workspace, cfg.state_dir, args.name)?
-            },
-            "skill_save" => {
-                let args = std.json.decode<SkillSaveArgs>(args_json)?
-                std.json.encode(save_skill(cfg.state_dir, args.name, args.description, args.body)?)
-            },
-            "skill_patch" => {
-                let args = std.json.decode<SkillPatchArgs>(args_json)?
-                std.json.encode(patch_skill(cfg.state_dir, args.name, args.old_text, args.new_text)?)
-            },
-            "memory" => {
-                let args = std.json.decode<MemoryOpArgs>(args_json)?
-                std.json.encode(save_memory_op(cfg.state_dir, args.target, args.action, args.content, args.old_text)?)
-            },
-            "web_search" => { let args = std.json.decode<WebSearchArgs>(args_json)?; run_web_search(cfg.state_dir, args.query, args.max_results)? },
-            "web_fetch" => { let args = std.json.decode<WebFetchArgs>(args_json)?; run_web_fetch(cfg.state_dir, args.url, args.max_chars)? },
-            "memory_search" => {
-                let args = std.json.decode<MemoryArgs>(args_json)?
-                std.json.encode(Store.search_memory(args.query, args.limit)?)
-            },
-            _ => { ok = false; "Error: unknown tool $name" },
-        }
-    } catch {
-        std.json.Bad { .. } => { ok = false; "Error: invalid arguments for $name" },
-        std.sys.IoError { kind, path, .. } => { ok = false; "Error: ${std.sys.IoKind.message(kind)} ($path)" },
-        std.Malformed { .. } => { ok = false; "Error: file is not valid UTF-8" },
-        BotError { message } => { ok = false; "Error: $message" },
+    match tool_id_from_name(name) {
+        .Some(id) => run_builtin_tool(id, args_json, cfg),
+        .None => tool_error_output("unknown tool $name"),
     }
-    let content = if already_bounded { result } else { truncate_output(result, cfg.max_output_bytes) }
-    ToolOutput { ok: ok, summary: format_tool_summary(name, args_json), content: content }
 }
 
 pub fn execute_tool(name: str, args_json: str, cfg: Config) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, Store } {

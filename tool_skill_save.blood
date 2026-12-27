@@ -1,0 +1,32 @@
+namespace bloodbot;
+
+@derive(std.Json)
+struct SkillSaveArgs { name: str, description: str, body: str }
+
+pub fn tool_skill_save_spec() -> ToolSpec {
+    ToolSpec {
+        name: "skill_save",
+        display_name: "SaveSkill",
+        description: "Save a skill with name, description and Markdown body.",
+        parameters_json: r#"{"type":"object","properties":{"name":{"type":"string"},"description":{"type":"string"},"body":{"type":"string"}},"required":["name","description","body"],"additionalProperties":false}"#,
+        summary_key: SummaryKey.Name,
+    }
+}
+
+pub fn tool_skill_save_run(args_json: str, cfg: Config) -> ToolOutput
+    needs { std.sys.Fs }
+{
+    let (name, path) = try {
+        let args = std.json.decode<SkillSaveArgs>(args_json)?
+        let saved = save_skill(cfg.state_dir, args.name, args.description, args.body)?
+        (args.name, saved)
+    } catch {
+        std.json.Bad { .. } => return tool_error_output("invalid arguments for skill_save"),
+        BotError { message } => return tool_error_output(message),
+    }
+    ToolOutput {
+        ok: true,
+        summary: "saved $name",
+        content: truncate_output(std.json.encode(path), cfg.max_output_bytes),
+    }
+}

@@ -92,8 +92,50 @@ test "tools registry supplies schema and lookup" {
         assert tools_schema_json().contains(spec.parameters_json)
         assert tools_schema_json().contains(std.json.encode(spec.name))
         assert !spec.description.is_empty()
+        assert !spec.display_name.is_empty()
+        assert !spec.display_name.contains("_")
     }
     assert find_tool_spec("missing") == .None
+    assert tool_id_from_name("missing") == .None
+}
+
+test "tools ToolId enum round-trips with display_name and typed SummaryKey" {
+    let ids = all_tool_ids()
+    assert ids.len() == 14
+    for id in ids {
+        let spec = tool_spec(id)
+        assert tool_id_from_name(spec.name) == .Some(id)
+        assert !spec.display_name.is_empty()
+        assert !spec.display_name.contains("_")
+    }
+    assert tool_spec(ToolId.WebSearch).display_name == "WebSearch"
+    assert tool_spec(ToolId.WebSearch).summary_key == SummaryKey.Query
+    assert tool_spec(ToolId.WebFetch).display_name == "WebFetch"
+    assert tool_spec(ToolId.WebFetch).summary_key == SummaryKey.Url
+    assert tool_spec(ToolId.Read).display_name == "Read"
+    assert tool_spec(ToolId.Read).summary_key == SummaryKey.Path
+    assert tool_spec(ToolId.Write).display_name == "Write"
+    assert tool_spec(ToolId.Write).summary_key == SummaryKey.Path
+    assert tool_spec(ToolId.Edit).display_name == "Edit"
+    assert tool_spec(ToolId.Edit).summary_key == SummaryKey.Path
+    assert tool_spec(ToolId.Ls).display_name == "List"
+    assert tool_spec(ToolId.Ls).summary_key == SummaryKey.Path
+    assert tool_spec(ToolId.Search).display_name == "Search"
+    assert tool_spec(ToolId.Search).summary_key == SummaryKey.Query
+    assert tool_spec(ToolId.Bash).display_name == "Bash"
+    assert tool_spec(ToolId.Bash).summary_key == SummaryKey.Command
+    assert tool_spec(ToolId.SkillList).display_name == "Skills"
+    assert tool_spec(ToolId.SkillList).summary_key == SummaryKey.None
+    assert tool_spec(ToolId.SkillLoad).display_name == "Skill"
+    assert tool_spec(ToolId.SkillLoad).summary_key == SummaryKey.Name
+    assert tool_spec(ToolId.SkillSave).display_name == "SaveSkill"
+    assert tool_spec(ToolId.SkillSave).summary_key == SummaryKey.Name
+    assert tool_spec(ToolId.SkillPatch).display_name == "PatchSkill"
+    assert tool_spec(ToolId.SkillPatch).summary_key == SummaryKey.Name
+    assert tool_spec(ToolId.Memory).display_name == "Memory"
+    assert tool_spec(ToolId.Memory).summary_key == SummaryKey.TargetAction
+    assert tool_spec(ToolId.MemorySearch).display_name == "MemorySearch"
+    assert tool_spec(ToolId.MemorySearch).summary_key == SummaryKey.Query
 }
 
 layer TestHomeEnv(home: str): std.sys.Env {
@@ -286,10 +328,57 @@ test "tools dispatch memory and skill_patch via MemFs" {
             let _ = save_skill("/state", "deploy", "Deploy steps", "Step 1: old command\nStep 2: verify")?
             let patched = execute_tool_result("skill_patch", r#"{"name":"deploy","old_text":"old command","new_text":"new command"}"#, cfg)
             assert patched.ok
+            assert patched.summary == "patched deploy"
             assert patched.content.contains("Patched skill deploy")
             let body = load_skill("/state", "deploy")?
             assert body.contains("Step 1: new command")
             assert !body.contains("old command")
         }
     }
+}
+
+test "tools produce crisp human-readable summaries" {
+    let cfg = Config {
+        base_url: "", api_key: "", model: "", state_dir: "/state",
+        workspace: "/work", session_id: "test", max_steps: 1,
+        shell_timeout_ms: 5000, max_output_bytes: 4096,
+    }
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs, TestHomeEnv(""), jsonl_store("/state") } {
+            std.sys.Fs.make_dir_all("/work")?
+            let w = execute_tool_result("write", r#"{"path":"note.txt","content":"alpha\nbeta\ngamma"}"#, cfg)
+            assert w.ok && w.summary == "wrote 3 lines"
+            let r = execute_tool_result("read", r#"{"path":"note.txt"}"#, cfg)
+            assert r.ok && r.summary == "3 lines"
+            let e = execute_tool_result("edit", r#"{"path":"note.txt","old_text":"beta","new_text":"b1\nb2"}"#, cfg)
+            assert e.ok && e.summary == "updated (+2 / -1)"
+            let l = execute_tool_result("ls", r#"{"path":"."}"#, cfg)
+            assert l.ok && l.summary == "1 entry"
+            let s1 = execute_tool_result("search", r#"{"query":"b1","path":"."}"#, cfg)
+            assert s1.ok && s1.summary == "1 match"
+            let s0 = execute_tool_result("search", r#"{"query":"nope","path":"."}"#, cfg)
+            assert s0.ok && s0.summary == "no matches"
+            let saved = execute_tool_result("skill_save", r#"{"name":"ops","description":"Ops","body":"Run it"}"#, cfg)
+            assert saved.ok && saved.summary == "saved ops"
+            let listed = execute_tool_result("skill_list", "{}", cfg)
+            assert listed.ok && listed.summary == "1 skill"
+            let loaded = execute_tool_result("skill_load", r#"{"name":"ops"}"#, cfg)
+            assert loaded.ok && loaded.summary == "loaded ops"
+            let mem = execute_tool_result("memory", r#"{"target":"user","action":"add","content":"Concise"}"#, cfg)
+            assert mem.ok && mem.summary.contains("Updated user memory")
+            let ms = execute_tool_result("memory_search", r#"{"query":"nothing","limit":5}"#, cfg)
+            assert ms.ok && ms.summary == "no matches"
+            let missing = execute_tool_result("does_not_exist", "{}", cfg)
+            assert !missing.ok && missing.content.contains("unknown tool")
+        }
+    }
+    let host_cfg = cfg.clone()
+    host_cfg.workspace = "/tmp"
+    let b_ok = provide { std.sys.Host, jsonl_store("/tmp") } { execute_tool_result("bash", r#"{"command":"printf 'hi\n'"}"#, host_cfg) }
+    assert b_ok.ok && b_ok.summary == "1 line"
+    let b_empty = provide { std.sys.Host, jsonl_store("/tmp") } { execute_tool_result("bash", r#"{"command":"true"}"#, host_cfg) }
+    assert b_empty.ok && b_empty.summary == "done"
+    let b_err = provide { std.sys.Host, jsonl_store("/tmp") } { execute_tool_result("bash", r#"{"command":"printf 'oops\n'; exit 3"}"#, host_cfg) }
+    assert b_err.ok && b_err.summary.starts_with("exit 3")
+    assert b_err.summary.contains("oops")
 }

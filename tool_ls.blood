@@ -1,0 +1,34 @@
+namespace bloodbot;
+
+pub fn tool_ls_spec() -> ToolSpec {
+    ToolSpec {
+        name: "ls",
+        display_name: "List",
+        description: "List directory entries.",
+        parameters_json: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}"#,
+        summary_key: SummaryKey.Path,
+    }
+}
+
+pub fn tool_ls_run(args_json: str, cfg: Config) -> ToolOutput
+    needs { std.sys.Fs }
+{
+    let names = try {
+        let args = std.json.decode<PathArgs>(args_json)?
+        let list: std.Vec<str> = []
+        for entry in std.sys.Fs.list(resolve_path(cfg.workspace, args.path))? {
+            list.push(if entry.kind == std.sys.FileKind.Dir { "${entry.name}/" } else { entry.name.clone() })
+        }
+        list.sort()
+        list
+    } catch {
+        std.json.Bad { .. } => return tool_error_output("invalid arguments for ls"),
+        std.sys.IoError { kind, path, .. } => return tool_error_output("${std.sys.IoKind.message(kind)} ($path)"),
+    }
+    let summary = if names.is_empty() { "empty".clone() } else { format_count(names.len(), "entry", "entries") }
+    ToolOutput {
+        ok: true,
+        summary: summary,
+        content: truncate_output(std.json.encode(names), cfg.max_output_bytes),
+    }
+}

@@ -199,12 +199,7 @@ priv fn stream_trim_end_newlines(s: str) -> str {
 }
 
 priv fn stream_tool_preview(name: str, args_json: str, caps: TermCaps) -> str {
-    let mark = if caps.unicode { "●" } else { "*" }
-    let summary = format_tool_summary(name, args_json)
-    let max_w = if caps.width > 5 { caps.width - 5 } else { 0 }
-    let shown = if max_w == 0 { "" } else { clamp_cols(summary, max_w) }
-    if !caps.color { return "  ${mark} ${shown}" }
-    "  ${tui_style("\x1b[39m", mark, caps)} ${shown}"
+    render_tool_call(name, args_json, .Running, "", caps)
 }
 
 priv fn stream_build_footer(
@@ -391,7 +386,7 @@ pub fn http_post_json_stream(url: str, headers: std.Vec<str>, body: str, timeout
         if raw_ok {
             let elapsed_ms = std.time.Timer.elapsed_ms(timer)
             let frame_idx = elapsed_ms / 125
-            let verb_bucket = elapsed_ms / 2500
+            let verb_bucket = elapsed_ms / 5000
             if frame_idx != last_frame_idx {
                 last_frame_idx = frame_idx
                 force_render = true

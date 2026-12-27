@@ -1,0 +1,34 @@
+namespace bloodbot;
+
+@derive(std.Json)
+struct WriteArgs { path: str, content: str }
+
+pub fn tool_write_spec() -> ToolSpec {
+    ToolSpec {
+        name: "write",
+        display_name: "Write",
+        description: "Write a UTF-8 file.",
+        parameters_json: r#"{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"],"additionalProperties":false}"#,
+        summary_key: SummaryKey.Path,
+    }
+}
+
+pub fn tool_write_run(args_json: str, cfg: Config) -> ToolOutput
+    needs { std.sys.Fs }
+{
+    let (path, lines) = try {
+        let args = std.json.decode<WriteArgs>(args_json)?
+        let target = resolve_path(cfg.workspace, args.path)
+        std.sys.write_text(target, args.content)?
+        (target, count_text_lines(args.content))
+    } catch {
+        std.json.Bad { .. } => return tool_error_output("invalid arguments for write"),
+        std.sys.IoError { kind, path, .. } => return tool_error_output("${std.sys.IoKind.message(kind)} ($path)"),
+    }
+    let summary = "wrote ${format_count(lines, "line", "lines")}"
+    ToolOutput {
+        ok: true,
+        summary: summary,
+        content: truncate_output(std.json.encode("Wrote $path"), cfg.max_output_bytes),
+    }
+}
