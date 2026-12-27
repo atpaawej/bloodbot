@@ -55,6 +55,12 @@
       "category": "meta",
       "core": true,
       "tags": ["skills", "authoring", "yaml"]
+    },
+    {
+      "name": "design-architecture",
+      "category": "meta",
+      "core": true,
+      "tags": ["architecture", "design", "subagent", "production"]
     }
   ]
 }
