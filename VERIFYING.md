@@ -1857,3 +1857,44 @@ Exact observed results:
     - `src/tests/tui_tests.blood:458` (`↓ 10 more` vs `↓ 11 more`)
 
 No commits or pushes performed.
+
+## Unlimited steps (`max_steps = 0`) & graceful final step — 2026-12-27
+
+Updated step-limit semantics to match OpenCode:
+- `src/config.blood`: changed `default_settings().max_steps` from `20` to `0` (unlimited) and updated `validate_settings` to allow `0` (unlimited) or `1..=10000` (rejecting only `> 10000`). Left `default_config().max_steps` at `20`.
+- `src/app.blood`:
+  - In `cli_turn_owned`: replaced `for step in 0..cfg.max_steps` with `let step: u64 = 0; while cfg.max_steps == 0 || step < cfg.max_steps`, passing `tools_json = ""` on the final step (`cfg.max_steps > 0 && step + 1 == cfg.max_steps`) while preserving `Ctrl+C` / `Escape` cancellation (`if res.cancelled { return true }`).
+  - In `cli_turn_with_context`: replaced the `run_turn` call with the same unlimited/graceful-final-step loop (under `FrozenMemoryLlm`) so one-shot CLI invocations honor `max_steps = 0` without modifying `src/agent.blood` or `src/tests/agent_tests.blood`.
+- `src/tests/core_tests.blood`: asserted `default_settings().max_steps == 0`, validated `0` and `10000`, rejected `10001`, and updated the unset `max_steps` expectation from `"20"` to `"0"`.
+
+Initial `bash tools/ci/verify.sh` run exited **1** (`8/15` E2E scenarios passed): all 7 PTY scenarios passed, while all 7 one-shot CLI scenarios (`tools`, `error`, `codex_responses`, `anthropic_messages`, `mcp`, `web_tools`, `memory_loop`) failed with `max steps reached` because `cli_turn_with_context` delegated to `src/agent.blood`'s `run_turn` loop. Fixed in `src/app.blood` and re-ran.
+
+Exact final `bash tools/ci/verify.sh` output (**exit 0**, 41s):
+
+```text
+check_skills: OK (10 skills, 10 manifest entries, 10 core, 0 scripts checked)
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=265 executed=31 passed=265 failed=0 skipped=0 refused=0 cached=234
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+PASS: mcp
+PASS: web_tools
+PASS: memory_loop
+15/15 scenarios passed
+```
+
+No commits or pushes performed.

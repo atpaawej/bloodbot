@@ -252,7 +252,41 @@ pub fn cli_turn_with_context(text: str, cfg: Config, instructions_block: str, me
     needs { std.sys.Fs, std.sys.Env, Llm, Ui, Store, Tools } fails { BotError } {
     let skills_index = format_skills_index(list_active_skills(cfg.workspace, cfg.state_dir))
     provide { FrozenMemoryLlm(instructions_block, memory_block, env_block) } {
-        let _ = run_turn(text, cfg, skills_index)?
+        let history = Store.load_session(cfg.session_id)?
+        let messages: std.Vec<Message> = [msg_system(build_system_prompt(cfg, skills_index))]
+        for msg in history {
+            if msg.role != Role.System { messages.push(msg.clone()) }
+        }
+        let user = msg_user(text)
+        Store.append_message(cfg.session_id, user)?
+        messages.push(move user)
+        let step: u64 = 0
+        while cfg.max_steps == 0 || step < cfg.max_steps {
+            messages = compact_messages_watermark(messages, 200, 160)
+            let is_final_step = cfg.max_steps > 0 && step + 1 == cfg.max_steps
+            let tools_json = if is_final_step { "" } else { Tools.schema() }
+            let resp = Llm.complete(messages, tools_json, cfg)?
+            if resp.tool_calls.is_empty() {
+                Store.append_message(cfg.session_id, msg_assistant(resp.content))?
+                if !resp.content.is_empty() { Ui.emit(Event.Token(resp.content.clone())) }
+                Ui.emit(Event.Done(resp.content.clone()))
+                return
+            }
+            let assistant = msg_assistant_calls(resp.content, resp.tool_calls)
+            Store.append_message(cfg.session_id, assistant)?
+            messages.push(move assistant)
+            for tc in resp.tool_calls {
+                Ui.emit(Event.ToolStart(tc.name.clone(), tc.args_json.clone()))
+                let out = Tools.run(tc.name, tc.args_json, cfg)
+                Ui.emit(Event.ToolDone(tc.name.clone(), !out.starts_with("Error:"), out.clone()))
+                let result = msg_tool(tc.id, out)
+                Store.append_message(cfg.session_id, result)?
+                messages.push(move result)
+            }
+            step = step + 1
+        }
+        Ui.emit(Event.Error("max steps reached"))
+        fail bot_err("max steps reached")
     }
 }
 
@@ -350,9 +384,12 @@ priv fn cli_turn_owned(
     } catch {
         BotError { .. } => default_settings(),
     }
-    for step in 0..cfg.max_steps {
+    let step: u64 = 0
+    while cfg.max_steps == 0 || step < cfg.max_steps {
         messages = compact_messages_watermark(messages, active_settings.compaction_high_water, active_settings.compaction_low_water)
-        let res = llm_complete_owned(messages, Tools.schema(), cfg, mut screen, mut draft_bytes, mut queued, caps, raw_ok)?
+        let is_final_step = cfg.max_steps > 0 && step + 1 == cfg.max_steps
+        let tools_json = if is_final_step { "" } else { Tools.schema() }
+        let res = llm_complete_owned(messages, tools_json, cfg, mut screen, mut draft_bytes, mut queued, caps, raw_ok)?
         if res.cancelled { return true }
         let resp = res.response
         if resp.tool_calls.is_empty() {
@@ -381,6 +418,7 @@ priv fn cli_turn_owned(
             Store.append_message(cfg.session_id, result)?
             messages.push(move result)
         }
+        step = step + 1
     }
     cli_commit_live_event(mut screen, draft_bytes, render_event_commit(Event.Error("max steps reached"), caps), caps, raw_ok)?
     fail bot_err("max steps reached")

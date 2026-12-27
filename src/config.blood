@@ -115,7 +115,7 @@ pub fn default_settings() -> Settings {
         base_url: "https://openrouter.ai/api/v1",
         model: "openai/gpt-4o-mini",
         auxiliary_model: "",
-        max_steps: 20,
+        max_steps: 0,
         shell_timeout_ms: 60000,
         max_output_bytes: 32768,
         stream_stall_timeout_sec: 60,
@@ -483,8 +483,8 @@ fn is_http_url(url: str) -> bool {
 }
 
 pub fn validate_settings(s: Settings) fails { BotError } {
-    if s.max_steps < 1 || s.max_steps > 200 {
-        fail bot_err("Setting 'max_steps' must be between 1 and 200 (got ${std.text.show(s.max_steps)})")
+    if s.max_steps > 10000 {
+        fail bot_err("Setting 'max_steps' must be 0 (unlimited) or between 1 and 10000 (got ${std.text.show(s.max_steps)})")
     }
     if s.shell_timeout_ms < 1000 || s.shell_timeout_ms > 3600000 {
         fail bot_err("Setting 'shell_timeout_ms' must be between 1000 and 3600000 (got ${std.text.show(s.shell_timeout_ms)})")

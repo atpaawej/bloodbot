@@ -208,14 +208,19 @@ test "merge_settings_layer preserves unset fields" {
 }
 
 test "validate_settings catches out of range values and invalid URLs" {
+    assert default_settings().max_steps == 0
     validate_settings(default_settings())?
 
-    let bad_steps = default_settings()
-    bad_steps.max_steps = 0
-    assert try { validate_settings(bad_steps)?; false } catch { BotError { .. } => true }
+    let unlimited_steps = default_settings()
+    unlimited_steps.max_steps = 0
+    validate_settings(unlimited_steps)?
+
+    let max_valid_steps = default_settings()
+    max_valid_steps.max_steps = 10000
+    validate_settings(max_valid_steps)?
 
     let bad_steps_hi = default_settings()
-    bad_steps_hi.max_steps = 201
+    bad_steps_hi.max_steps = 10001
     assert try { validate_settings(bad_steps_hi)?; false } catch { BotError { .. } => true }
 
     let bad_timeout = default_settings()
@@ -272,7 +277,7 @@ test "apply_setting_kv unset_setting_key and get_setting_value" {
 
     unset_setting_key(mut layer, "max_steps")?
     let merged2 = merge_settings_layer(default_settings(), layer)
-    assert get_setting_value(merged2, "max_steps")? == "20"
+    assert get_setting_value(merged2, "max_steps")? == "0"
 
     assert try { apply_setting_kv(mut layer, "api_key", "secret")?; false }
         catch { BotError { message } => message.contains("auth.json") }
