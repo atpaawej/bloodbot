@@ -137,12 +137,36 @@ test "llm native requests preserve roles and schemas" {
     let native = build_anthropic_request_json(messages, tools, "m")
     let ab = std.bytes.of_str(native)
     let a = std.json.Cursor.new(ab)
-    assert a.field("system")?.as_str()? == "rules"
+    assert a.field("system")?.index(0)?.field("text")?.as_str()? == "rules"
+    assert a.field("system")?.index(0)?.field("cache_control")?.field("type")?.as_str()? == "ephemeral"
     assert a.get_field("reasoning")?.is_none()
     assert a.field("max_tokens")?.as_u64()? == 4096
     assert a.field("messages")?.index(1)?.field("content")?.index(1)?.field("type")?.as_str()? == "tool_use"
     assert a.field("messages")?.index(2)?.field("content")?.index(0)?.field("type")?.as_str()? == "tool_result"
     assert a.field("tools")?.index(0)?.field("input_schema")?.field("type")?.as_str()? == "object"
+    assert a.field("tools")?.index(0)?.field("cache_control")?.field("type")?.as_str()? == "ephemeral"
+
+    let cached_msgs: std.Vec<Message> = [
+        msg_system("STATIC_PREFIX${PROMPT_CACHE_BREAKPOINT}DYNAMIC_SUFFIX"),
+        msg_user("hi"),
+    ]
+    let anthropic_cached = build_anthropic_request_json(cached_msgs, tools, "claude-sonnet-4")
+    let acb = std.bytes.of_str(anthropic_cached)
+    let ac = std.json.Cursor.new(acb)
+    let sys_blocks = ac.field("system")?
+    assert sys_blocks.index(0)?.field("text")?.as_str()? == "STATIC_PREFIX"
+    assert sys_blocks.index(0)?.field("cache_control")?.field("type")?.as_str()? == "ephemeral"
+    assert sys_blocks.index(1)?.field("text")?.as_str()? == "DYNAMIC_SUFFIX"
+    let codex_cached = build_codex_responses_request_json(cached_msgs, tools, "gpt-5-codex")
+    let ccb = std.bytes.of_str(codex_cached)
+    let cc = std.json.Cursor.new(ccb)
+    assert !cc.field("instructions")?.as_str()?.contains(PROMPT_CACHE_BREAKPOINT)
+    assert cc.field("instructions")?.as_str()?.contains("STATIC_PREFIX")
+    assert cc.field("instructions")?.as_str()?.contains("DYNAMIC_SUFFIX")
+    let chat_cached = build_chat_request_json(cached_msgs, tools, "gpt-4o-mini")
+    let chb = std.bytes.of_str(chat_cached)
+    let ch = std.json.Cursor.new(chb)
+    assert !ch.field("messages")?.index(0)?.field("content")?.as_str()?.contains(PROMPT_CACHE_BREAKPOINT)
 }
 test "llm anthropic text tools and error" {
     let r = parse_anthropic_response_json(r#"{"content":[{"type":"text","text":"hello"},{"type":"tool_use","id":"c","name":"read","input":{"path":"a"}}],"stop_reason":"tool_use"}"#)?
@@ -171,4 +195,95 @@ test "llm OpenAI SSE fragments comments and done" {
     assert r.tool_calls[0].name == "read"
     assert r.tool_calls[0].args_json == "{}"
     assert r.finish_reason == "tool_calls"
+}
+
+test "llm anthropic 4-breakpoint cache budget" {
+    let tools = r#"[{"type":"function","function":{"name":"read","description":"Read","parameters":{"type":"object"}}},{"type":"function","function":{"name":"write","description":"Write","parameters":{"type":"object"}}}]"#
+    let messages: std.Vec<Message> = [
+        msg_system("STATIC${PROMPT_CACHE_BREAKPOINT}DYNAMIC"),
+        msg_user("m1"),
+        msg_assistant("m2"),
+        msg_user("m3"),
+        msg_assistant("m4"),
+        msg_user("m5"),
+        msg_assistant("m6"),
+    ]
+    let payload = build_anthropic_request_json(messages, tools, "claude-sonnet-4")
+    let bytes = std.bytes.of_str(payload)
+    let root = std.json.Cursor.new(bytes)
+
+    // Tool breakpoint only on the last tool.
+    assert root.field("tools")?.index(0)?.get_field("cache_control")?.is_none()
+    assert root.field("tools")?.index(1)?.field("cache_control")?.field("type")?.as_str()? == "ephemeral"
+
+    // System breakpoint only on static block.
+    assert root.field("system")?.index(0)?.field("cache_control")?.field("type")?.as_str()? == "ephemeral"
+    assert root.field("system")?.index(1)?.get_field("cache_control")?.is_none()
+
+    // Rolling breakpoints only on the last 2 non-system messages.
+    let msgs = root.field("messages")?
+    assert msgs.index(0)?.field("content")?.index(0)?.get_field("cache_control")?.is_none()
+    assert msgs.index(1)?.field("content")?.index(0)?.get_field("cache_control")?.is_none()
+    assert msgs.index(2)?.field("content")?.index(0)?.get_field("cache_control")?.is_none()
+    assert msgs.index(3)?.field("content")?.index(0)?.get_field("cache_control")?.is_none()
+    assert msgs.index(4)?.field("content")?.index(0)?.field("cache_control")?.field("type")?.as_str()? == "ephemeral"
+    assert msgs.index(5)?.field("content")?.index(0)?.field("cache_control")?.field("type")?.as_str()? == "ephemeral"
+
+    // Exact count across entire JSON payload must be 4.
+    let count: u64 = 0
+    let needle = "\"cache_control\":{\"type\":\"ephemeral\"}"
+    let rest = payload.clone()
+    while rest.contains(needle) {
+        let idx = rest.find(needle)?
+        count += 1
+        rest = rest[idx + needle.len()..].clone()
+    }
+    assert count == 4
+
+    // Empty system emits "" and still caps total breakpoints cleanly.
+    let no_sys = build_anthropic_request_json([msg_user("u1"), msg_assistant("a1"), msg_user("u2")], tools, "claude-sonnet-4")
+    let nsb = std.bytes.of_str(no_sys)
+    let ns = std.json.Cursor.new(nsb)
+    assert ns.field("system")?.as_str()? == ""
+    assert ns.field("messages")?.index(0)?.field("content")?.index(0)?.get_field("cache_control")?.is_none()
+    assert ns.field("messages")?.index(1)?.field("content")?.index(0)?.field("cache_control")?.field("type")?.as_str()? == "ephemeral"
+    assert ns.field("messages")?.index(2)?.field("content")?.index(0)?.field("cache_control")?.field("type")?.as_str()? == "ephemeral"
+}
+
+test "llm codex prompt_cache_key included when non-empty" {
+    let messages: std.Vec<Message> = [msg_system("rules"), msg_user("hi")]
+    let with_key = build_codex_responses_request_json_cached(messages, "", "gpt-5-codex", "session-42")
+    let wb = std.bytes.of_str(with_key)
+    let w = std.json.Cursor.new(wb)
+    assert w.field("prompt_cache_key")?.as_str()? == "session-42"
+
+    let without_key = build_codex_responses_request_json_cached(messages, "", "gpt-5-codex", "")
+    let wob = std.bytes.of_str(without_key)
+    let wo = std.json.Cursor.new(wob)
+    assert wo.get_field("prompt_cache_key")?.is_none()
+
+    let delegated = build_codex_responses_request_json(messages, "", "gpt-5-codex")
+    let db = std.bytes.of_str(delegated)
+    let d = std.json.Cursor.new(db)
+    assert d.get_field("prompt_cache_key")?.is_none()
+}
+
+test "llm cache usage parsing and formatting" {
+    let anth = parse_anthropic_cache_usage(r#"{"usage":{"input_tokens":100,"cache_read_input_tokens":400,"cache_creation_input_tokens":500}}"#)
+    assert anth == CacheUsage { input_tokens: 100, cached_tokens: 400, cache_write_tokens: 500 }
+    assert format_cache_stats(anth) == "40% hit (400 read / 1000 input)"
+
+    let anth_empty = parse_anthropic_cache_usage(r#"{"content":[]}"#)
+    assert anth_empty == CacheUsage { input_tokens: 0, cached_tokens: 0, cache_write_tokens: 0 }
+    assert format_cache_stats(anth_empty) == ""
+
+    let oai = parse_openai_cache_usage(r#"{"choices":[],"usage":{"prompt_tokens":200,"prompt_tokens_details":{"cached_tokens":150}}}"#)
+    assert oai == CacheUsage { input_tokens: 200, cached_tokens: 150, cache_write_tokens: 0 }
+
+    let oai_sse = parse_openai_cache_usage("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"input_tokens\":100,\"input_tokens_details\":{\"cached_tokens\":25}}}\n\ndata: [DONE]\n")
+    assert oai_sse == CacheUsage { input_tokens: 100, cached_tokens: 25, cache_write_tokens: 0 }
+    assert format_cache_stats(oai_sse) == "20% hit (25 read / 125 input)"
+
+    let codex_sse = parse_openai_cache_usage("data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":300,\"input_tokens_details\":{\"cached_tokens\":100}}}}\n")
+    assert codex_sse == CacheUsage { input_tokens: 300, cached_tokens: 100, cache_write_tokens: 0 }
 }

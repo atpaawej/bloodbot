@@ -1586,3 +1586,64 @@ PASS: memory_loop
 ```
 
 No commits or pushes performed; `bloodbot-launch.mp4` and `tools/ci/__pycache__` remain untouched/unstaged.
+
+## System prompt architecture, `AGENTS.md` discovery, `<env>`, and Anthropic prompt caching — 2026-12-27
+
+Added `src/session/prompt.blood` (static-first cacheable prompt prefix, model-family deltas for `Generic` / `Anthropic` / `Codex`, global `<state_dir>/AGENTS.md` + git-root walk-up `AGENTS.md`/`CLAUDE.md` discovery with 16 KB/file and 32 KB total caps, day-granularity `<env>` block, and `PROMPT_CACHE_BREAKPOINT` helpers), wired through `src/agent.blood` and `src/app.blood`, and enabled Anthropic 2-block `system` array with `cache_control: {"type": "ephemeral"}` in `src/net/llm.blood` (marker stripped on OpenAI Chat and Codex Responses). Added `src/tests/prompt_tests.blood` and updated `src/tests/agent_tests.blood` + `src/tests/llm_tests.blood`.
+
+Exact observed results:
+
+```text
+bash tools/ci/verify.sh:
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=231 executed=39 passed=231 failed=0 skipped=0 refused=0 cached=192
+ok: built bloodbot.main -> build/bloodbot
+14/15 scenarios passed (tui_reliability failed once with trailing '\nGoodbye.\n^[[C...')
+
+python3 tools/ci/bloodbot_e2e.py (immediate re-run against build/bloodbot):
+15/15 scenarios passed (exit 0)
+```
+
+## Prompt-caching stack, cache stats, watermark compaction, and `<env>` refresh — 2026-12-27
+
+Target: `build/bloodbot` (Linux x86_64), CLI and inline scrollback TUI inside temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR` with local HTTP stand-ins only.
+
+Changes across the prompt-caching stack:
+- **Anthropic 4-breakpoint caching** (`src/net/llm.blood`): marks `tools` + `system` + rolling last 2 messages with `cache_control: {"type": "ephemeral"}` (OpenCode/Claude Code/Hermes-inspired layout).
+- **Codex `prompt_cache_key`** (`src/net/llm.blood`): sends a cache key on Codex Responses requests.
+- **Cache usage tracking + `/status`** (`src/net/llm.blood`, `src/app.blood`): `load_cache_usage`, `record_cache_usage`, and `format_cache_stats`; `/status` appends `Cache: <stats>` when non-empty.
+- **Watermark compaction** (`src/agent.blood`): `compact_messages_watermark(messages, 200, 160)` wired into `run_turn`.
+- **Deterministic MCP tool sorting** (`src/tools/tools.blood`): `join_tool_schema_entries` sorts tool schema entries deterministically to preserve the cached tool prefix.
+- **`<env>` refresh on model/provider switch** (`src/app.blood`): tracks `env_key = "${active_provider_id(cfg)}|${cfg.model}"` alongside `env_block` at REPL startup and recomputes `env_block` right before `cli_turn_with_context` (both `.Prompt` and skill-slash `.Unknown` paths) only when `env_key` changes — zero subprocess calls on normal turns.
+
+Exact `bash tools/ci/verify.sh` output (**exit 0**, 1m3s):
+
+```text
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=236 executed=236 passed=236 failed=0 skipped=0 refused=0
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+PASS: mcp
+PASS: web_tools
+PASS: memory_loop
+15/15 scenarios passed
+```
+
+No commits or pushes performed.

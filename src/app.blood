@@ -217,32 +217,42 @@ priv fn cli_resume_session(mut cfg: Config, id: str, replay_limit: u64, caps: Te
     }
 }
 
-priv layer FrozenMemoryLlm(memory_block: str): Llm needs { Llm } {
+priv layer FrozenMemoryLlm(instructions_block: str, memory_block: str, env_block: str): Llm needs { Llm } {
     fn complete(messages: std.Vec<Message>, tools_json: str, cfg: Config) -> LlmResponse fails { BotError } {
-        if memory_block.is_empty() {
-            return Llm.complete(messages, tools_json, cfg)?
-        }
         let next = messages.clone()
         if !next.is_empty() && next[0].role == Role.System {
             let sys = next[0].content.clone()
-            sys.push("\n\n")
-            sys.push(memory_block)
-            next[0] = msg_system(sys)
+            let (static_part, skills_part) = split_prompt_for_cache(sys)
+            let dynamic: std.Vec<str> = []
+            if !instructions_block.trim().is_empty() { dynamic.push(instructions_block.trim()) }
+            if !skills_part.trim().is_empty() { dynamic.push(skills_part.trim()) }
+            if !memory_block.trim().is_empty() { dynamic.push(memory_block.trim()) }
+            if !env_block.trim().is_empty() { dynamic.push(env_block.trim()) }
+            if !dynamic.is_empty() {
+                next[0] = msg_system("$static_part$PROMPT_CACHE_BREAKPOINT${std.text.join(dynamic, "\n\n")}")
+            }
         }
         Llm.complete(next, tools_json, cfg)?
     }
 }
 
-pub fn cli_turn_with_memory(text: str, cfg: Config, memory_block: str)
+pub fn cli_turn_with_context(text: str, cfg: Config, instructions_block: str, memory_block: str, env_block: str)
     needs { std.sys.Fs, std.sys.Env, Llm, Ui, Store, Tools } fails { BotError } {
     let skills_index = format_skills_index(list_all_skills(cfg.workspace, cfg.state_dir))
-    provide { FrozenMemoryLlm(memory_block) } {
+    provide { FrozenMemoryLlm(instructions_block, memory_block, env_block) } {
         let _ = run_turn(text, cfg, skills_index)?
     }
 }
 
+pub fn cli_turn_with_memory(text: str, cfg: Config, memory_block: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, Llm, Ui, Store, Tools } fails { BotError } {
+    let instructions_block = format_instructions_block(discover_instruction_files(cfg.workspace, cfg.state_dir))
+    let env_block = format_env_block(detect_env_context(cfg, active_provider_id(cfg)))
+    cli_turn_with_context(text, cfg, instructions_block, memory_block, env_block)?
+}
+
 pub fn cli_turn(text: str, cfg: Config)
-    needs { std.sys.Fs, std.sys.Env, Llm, Ui, Store, Tools } fails { BotError } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, Llm, Ui, Store, Tools } fails { BotError } {
     cli_turn_with_memory(text, cfg, format_memory_prompt_block(cfg.state_dir))?
 }
 
@@ -345,6 +355,9 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
         cli_print(render_header(cli_state(cfg, initial_label), caps))?
     }
     let memory_block = format_memory_prompt_block(cfg.state_dir)
+    let instructions_block = format_instructions_block(discover_instruction_files(cfg.workspace, cfg.state_dir))
+    let env_key = "${active_provider_id(cfg)}|${cfg.model}"
+    let env_block = format_env_block(detect_env_context(cfg, active_provider_id(cfg)))
     let seq: u64 = 0
     let turn_step: u64 = 0
     let next_draft = ""
@@ -594,6 +607,8 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                         web_cfg.search_backend.clone()
                     }
                     let out = "Provider: $pid\nModel: ${cfg.model}\nWeb: $web_label\nSession: $label\nWorkspace: ${cfg.workspace}\nAuth: $auth_label\n"
+                    let cache_label = format_cache_stats(load_cache_usage(cfg.state_dir))
+                    if !cache_label.is_empty() { out.push("Cache: $cache_label\n") }
                     let mcp_servers = try { load_mcp_servers(cfg.state_dir)? } catch { BotError { .. } => [] }
                     if !mcp_servers.is_empty() {
                         let mcp_cache = try { load_mcp_cache(cfg.state_dir)? } catch { BotError { .. } => [] }
@@ -654,7 +669,12 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                             cli_commit_turn_start(mut screen, render_user_block(display, turn_caps), render_waiting_line(turn_step, turn_step, 0, turn_caps), turn_caps, raw_ok)?
                             turn_step = turn_step + 1
                             try {
-                                cli_turn_with_memory(injected, cfg, memory_block)?
+                                let cur_key = "${active_provider_id(cfg)}|${cfg.model}"
+                                if cur_key != env_key {
+                                    env_block = format_env_block(detect_env_context(cfg, active_provider_id(cfg)))
+                                    env_key = cur_key
+                                }
+                                cli_turn_with_context(injected, cfg, instructions_block, memory_block, env_block)?
                                 let handoff = take_stream_handoff(cfg.state_dir)
                                 if !handoff.draft.is_empty() { next_draft = handoff.draft.clone() }
                                 if !handoff.cancelled { for q in handoff.queued { queued_prompts.push(q.clone()) } }
@@ -695,7 +715,12 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                         cli_commit_turn_start(mut screen, render_user_block(text, turn_caps), render_waiting_line(turn_step, turn_step, 0, turn_caps), turn_caps, raw_ok)?
                         turn_step = turn_step + 1
                         try {
-                            cli_turn_with_memory(text, cfg, memory_block)?
+                            let cur_key = "${active_provider_id(cfg)}|${cfg.model}"
+                            if cur_key != env_key {
+                                env_block = format_env_block(detect_env_context(cfg, active_provider_id(cfg)))
+                                env_key = cur_key
+                            }
+                            cli_turn_with_context(text, cfg, instructions_block, memory_block, env_block)?
                             let handoff = take_stream_handoff(cfg.state_dir)
                             if !handoff.draft.is_empty() { next_draft = handoff.draft.clone() }
                             if !handoff.cancelled { for q in handoff.queued { queued_prompts.push(q.clone()) } }

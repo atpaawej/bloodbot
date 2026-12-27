@@ -1,0 +1,107 @@
+namespace bloodbot;
+
+test "prompt detects model families from url and model name" {
+    assert detect_model_family("https://api.anthropic.com", "sonnet") == ModelFamily.Anthropic
+    assert detect_model_family("https://proxy.example/v1/messages", "m") == ModelFamily.Anthropic
+    assert detect_model_family("https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4") == ModelFamily.Anthropic
+    assert detect_model_family("https://chatgpt.com/backend-api/codex", "gpt-5") == ModelFamily.Codex
+    assert detect_model_family("https://proxy.example/responses", "m") == ModelFamily.Codex
+    assert detect_model_family("https://openrouter.ai/api/v1", "openai/gpt-5-codex") == ModelFamily.Codex
+    assert detect_model_family("https://openrouter.ai/api/v1", "openai/gpt-4o-mini") == ModelFamily.Generic
+}
+
+test "prompt static prefix is byte-identical across workspaces and dates" {
+    let a = assemble_system_prompt(
+        ModelFamily.Generic,
+        "repo a rules",
+        "- rust: /a/SKILL.md",
+        "mem a",
+        format_env_block(EnvContext {
+            workspace: "/repo-a", is_git_repo: true, git_branch: "main",
+            platform: "linux", date: "2026-12-26", provider_id: "openrouter", model: "gpt-4o-mini",
+        }),
+    )
+    let b = assemble_system_prompt(
+        ModelFamily.Generic,
+        "repo b rules",
+        "- python: /b/SKILL.md",
+        "mem b",
+        format_env_block(EnvContext {
+            workspace: "/repo-b", is_git_repo: false, git_branch: "",
+            platform: "darwin", date: "2026-12-27", provider_id: "openrouter", model: "gpt-4o-mini",
+        }),
+    )
+    let (static_a, dyn_a) = split_prompt_for_cache(a)
+    let (static_b, dyn_b) = split_prompt_for_cache(b)
+    assert static_a == static_b
+    assert !static_a.contains("/repo-a")
+    assert !static_a.contains("2026-12-26")
+    assert static_a.contains("## Tone and style")
+    assert static_a.contains("## Tool usage")
+    assert static_a.contains("## Doing tasks")
+    assert static_a.contains("## Executing actions with care")
+    assert static_a.contains("## Honesty and grounding")
+    assert static_a.contains("## Skills")
+    assert dyn_a.contains("repo a rules")
+    assert dyn_a.contains("Available skills:\n- rust: /a/SKILL.md")
+    assert dyn_a.contains("mem a")
+    assert dyn_a.contains("Workspace root: /repo-a")
+    assert dyn_a.contains("Is directory a git repo: yes (branch: main)")
+    assert dyn_b.contains("Is directory a git repo: no")
+    assert !dyn_b.contains("branch:")
+}
+
+test "prompt assemble omits breakpoint when dynamic parts are empty" {
+    let bare = assemble_system_prompt(ModelFamily.Generic, "", "", "", "")
+    assert !bare.contains(PROMPT_CACHE_BREAKPOINT)
+    assert bare == static_system_prompt(ModelFamily.Generic)
+    let (s, d) = split_prompt_for_cache(bare)
+    assert s == bare
+    assert d.is_empty()
+}
+
+test "prompt append_dynamic_prompt avoids duplicate cache breakpoints" {
+    let base = assemble_system_prompt(ModelFamily.Generic, "", "skill-a", "", "")
+    let merged = append_dynamic_prompt(base, "env-a")
+    let (static_part, dynamic_part) = split_prompt_for_cache(merged)
+    assert static_part == static_system_prompt(ModelFamily.Generic)
+    assert !dynamic_part.contains(PROMPT_CACHE_BREAKPOINT)
+    assert dynamic_part.contains("skill-a")
+    assert dynamic_part.contains("env-a")
+    assert strip_prompt_cache_marker(merged).contains("skill-a")
+    assert !strip_prompt_cache_marker(merged).contains(PROMPT_CACHE_BREAKPOINT)
+}
+
+test "prompt truncate_instruction_text preserves utf8 boundary" {
+    let sample = "hello 世界 world"
+    let clipped = truncate_instruction_text(sample, 8)
+    assert clipped.contains("[truncated at 8 bytes]")
+    assert truncate_instruction_text("short", 100) == "short"
+}
+
+test "prompt discovers global and git-root AGENTS.md with CLAUDE.md fallback" {
+    provide { std.sys.MemFs } {
+        let root = "/mem/bloodbot_prompt_test_case"
+        let state = "$root/state"
+        let repo = "$root/repo"
+        let sub = "$repo/nested"
+        std.sys.Fs.make_dir_all(state)?
+        std.sys.Fs.make_dir_all("$repo/.git")?
+        std.sys.Fs.make_dir_all(sub)?
+        std.sys.write_text("$state/AGENTS.md", "global rule\n")?
+        std.sys.write_text("$repo/AGENTS.md", "repo agents rule\n")?
+        std.sys.write_text("$repo/CLAUDE.md", "should be ignored when AGENTS.md exists\n")?
+        std.sys.write_text("$sub/CLAUDE.md", "nested claude fallback\n")?
+        let files = discover_instruction_files(sub, state)
+        assert files.len() == 3
+        assert files[0].content == "global rule"
+        assert files[1].content == "repo agents rule"
+        assert files[2].content == "nested claude fallback"
+        let block = format_instructions_block(files)
+        assert block.contains("# Project & Personal Instructions")
+        assert block.contains("global rule")
+        assert block.contains("repo agents rule")
+        assert block.contains("nested claude fallback")
+        assert !block.contains("should be ignored")
+    }
+}

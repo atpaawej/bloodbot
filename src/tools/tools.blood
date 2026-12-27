@@ -183,9 +183,13 @@ pub fn execute_tool(name: str, args_json: str, cfg: Config) -> str needs { std.s
     execute_tool_result(name, args_json, cfg).content
 }
 
+pub fn join_tool_schema_entries(base_schema: str, entries: std.Vec<str>) -> str {
+    if entries.is_empty() { return base_schema.clone() }
+    let sorted = entries.clone()
+    sorted.sort()
+    "${base_schema[0..base_schema.len() - 1]},${std.text.join(sorted, ",")}]"
+}
+
 pub fn tools_schema_json_with_mcp(state_dir: str) -> str needs { std.sys.Fs } {
-    let base = tools_schema_json()
-    let entries = mcp_cached_schema_entries(state_dir)
-    if entries.is_empty() { return base }
-    "${base[0..base.len() - 1]},${std.text.join(entries, ",")}]"
+    join_tool_schema_entries(tools_schema_json(), mcp_cached_schema_entries(state_dir))
 }

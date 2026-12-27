@@ -382,3 +382,22 @@ test "tools produce crisp human-readable summaries" {
     assert b_err.ok && b_err.summary.starts_with("exit 3")
     assert b_err.summary.contains("oops")
 }
+
+test "tools join_tool_schema_entries sorts extra entries deterministically" {
+    let base = "[{\"type\":\"function\",\"function\":{\"name\":\"base\"}}]"
+    assert join_tool_schema_entries(base, []) == base
+    let order_a: std.Vec<str> = [
+        "{\"name\":\"mcp__z__tool\"}",
+        "{\"name\":\"mcp__a__tool\"}",
+        "{\"name\":\"mcp__m__tool\"}",
+    ]
+    let order_b: std.Vec<str> = [
+        "{\"name\":\"mcp__m__tool\"}",
+        "{\"name\":\"mcp__z__tool\"}",
+        "{\"name\":\"mcp__a__tool\"}",
+    ]
+    let joined_a = join_tool_schema_entries(base, order_a)
+    let joined_b = join_tool_schema_entries(base, order_b)
+    assert joined_a == joined_b
+    assert joined_a == "[{\"type\":\"function\",\"function\":{\"name\":\"base\"}},{\"name\":\"mcp__a__tool\"},{\"name\":\"mcp__m__tool\"},{\"name\":\"mcp__z__tool\"}]"
+}

@@ -105,13 +105,16 @@ fn agent_config(steps: u64, mode: str) -> Config {
     Config { workspace: "/work", session_id: mode.clone(), max_steps: steps, ..default_config() }
 }
 
-test "agent prompt includes workspace direct tools and optional skill index" {
+test "agent prompt uses static prefix tool discipline and optional skill index" {
     let cfg = agent_config(2, "final")
     let prompt = build_system_prompt(cfg, "rust: /skills/rust/SKILL.md")
-    assert prompt.contains("/work")
-    assert prompt.contains("Execute tools directly")
-    assert prompt.contains("progressive disclosure")
-    assert prompt.contains("rust: /skills/rust/SKILL.md")
+    let (static_part, dynamic_part) = split_prompt_for_cache(prompt)
+    assert !static_part.contains("/work")
+    assert static_part.contains("Execute tools directly")
+    assert static_part.contains("progressive disclosure")
+    assert static_part.contains("## Tone and style")
+    assert static_part.contains("## Executing actions with care")
+    assert dynamic_part.contains("rust: /skills/rust/SKILL.md")
     assert !build_system_prompt(cfg, "").contains("Available skills:")
 }
 
@@ -124,6 +127,28 @@ test "agent compaction retains system and newest messages with bounded edges" {
     assert compact_messages(messages, 10) == messages
     assert compact_messages([], 1).is_empty()
     assert compact_messages([msg_user("old"), msg_user("new")], 1) == [msg_user("new")]
+}
+
+test "agent watermark compaction holds prefix until high water then drops to low water" {
+    let messages: std.Vec<Message> = [
+        msg_system("rules"), msg_user("m1"), msg_assistant("m2"),
+        msg_user("m3"), msg_assistant("m4"), msg_user("m5"),
+    ]
+    assert compact_messages_watermark(messages, 10, 4) == messages
+    assert compact_messages_watermark(messages, 6, 4) == messages
+    assert compact_messages_watermark(messages, 5, 3) == [
+        msg_system("rules"), msg_assistant("m4"), msg_user("m5"),
+    ]
+    assert compact_messages_watermark(messages, 5, 9) == [
+        msg_system("rules"), msg_assistant("m2"), msg_user("m3"),
+        msg_assistant("m4"), msg_user("m5"),
+    ]
+    assert compact_messages_watermark(messages, 5, 0) == [
+        msg_system("rules"), msg_assistant("m2"), msg_user("m3"),
+        msg_assistant("m4"), msg_user("m5"),
+    ]
+    assert compact_messages_watermark(messages, 0, 3).is_empty()
+    assert compact_messages_watermark([], 5, 3).is_empty()
 }
 
 test "agent returns final answer through service adapters" {
