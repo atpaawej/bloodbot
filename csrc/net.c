@@ -58,6 +58,8 @@ struct bb_curl_sockaddr {
 #define BB_CURLOPT_ERRORBUFFER          (BB_CURLOPTTYPE_OBJECTPOINT + 10)
 #define BB_CURLOPT_WRITEFUNCTION        (BB_CURLOPTTYPE_FUNCTIONPOINT + 11)
 #define BB_CURLOPT_POSTFIELDS           (BB_CURLOPTTYPE_OBJECTPOINT + 15)
+#define BB_CURLOPT_LOW_SPEED_LIMIT      (BB_CURLOPTTYPE_LONG + 19)
+#define BB_CURLOPT_LOW_SPEED_TIME       (BB_CURLOPTTYPE_LONG + 20)
 #define BB_CURLOPT_HTTPHEADER           (BB_CURLOPTTYPE_OBJECTPOINT + 23)
 #define BB_CURLOPT_CUSTOMREQUEST        (BB_CURLOPTTYPE_OBJECTPOINT + 36)
 #define BB_CURLOPT_NOPROGRESS           (BB_CURLOPTTYPE_LONG + 43)
@@ -514,7 +516,16 @@ static void *net_worker(void *arg) {
     (void)g_curl.easy_setopt(easy, BB_CURLOPT_CLOSESOCKETDATA, job);
 
     if (job->timeout_ms > 0) {
-        (void)g_curl.easy_setopt(easy, BB_CURLOPT_TIMEOUT_MS, (long)job->timeout_ms);
+        (void)g_curl.easy_setopt(easy, BB_CURLOPT_TIMEOUT_MS, 0L);
+        long stall_sec = 60L;
+        if (job->timeout_ms < 60000) {
+            stall_sec = (job->timeout_ms + 999) / 1000;
+            if (stall_sec < 1L) {
+                stall_sec = 1L;
+            }
+        }
+        (void)g_curl.easy_setopt(easy, BB_CURLOPT_LOW_SPEED_LIMIT, 1L);
+        (void)g_curl.easy_setopt(easy, BB_CURLOPT_LOW_SPEED_TIME, stall_sec);
         long connect_ms = job->timeout_ms < 15000 ? job->timeout_ms : 15000;
         (void)g_curl.easy_setopt(easy, BB_CURLOPT_CONNECTTIMEOUT_MS, connect_ms);
     }

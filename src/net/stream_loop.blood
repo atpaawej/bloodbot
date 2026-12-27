@@ -126,8 +126,24 @@ priv fn stream_trim_end_newlines(s: str) -> str {
     s[0..end].clone()
 }
 
+priv fn format_stream_bytes(n: u64) -> str {
+    if n < 1024 {
+        ""
+    } else if n < 1048576 {
+        " · ${n / 1024} KB"
+    } else {
+        " · ${n / 1048576}.${((n % 1048576) * 10) / 1048576} MB"
+    }
+}
+
 priv fn stream_tool_preview(name: str, args_json: str, caps: TermCaps) -> str {
-    render_tool_call(name, args_json, .Running, "", caps)
+    let base = render_tool_call(name, args_json, .Running, "", caps)
+    let size_suffix = format_stream_bytes(args_json.len())
+    if size_suffix.is_empty() {
+        base
+    } else {
+        "${base}${tui_style(blood_theme().muted, size_suffix, caps)}"
+    }
 }
 
 priv fn stream_build_footer(
@@ -194,7 +210,7 @@ priv fn stream_write_tty(s: str) needs { C } {
 }
 
 priv fn stream_thought_summary(elapsed_ms: u64, caps: TermCaps) -> str {
-    let summary = format_thought_summary(elapsed_ms)
+    let summary = if elapsed_ms < 100 { "∴ Thought" } else { format_thought_summary(elapsed_ms) }
     let text = if caps.unicode { summary } else { summary["∴ ".len()..summary.len()].clone() }
     tui_style(blood_theme().muted, text, caps)
 }
