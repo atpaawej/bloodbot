@@ -1,0 +1,121 @@
+namespace bloodbot;
+
+pub struct PasteEntry { token: str, content: str, is_image: bool }
+
+pub struct PasteStore { entries: std.Vec<PasteEntry>, next_id: u64 }
+
+pub fn new_paste_store() -> PasteStore {
+    PasteStore { entries: [], next_id: 1 }
+}
+
+pub fn count_paste_lines(text: str) -> u64 {
+    if text.is_empty() { return 0 }
+    let lines: u64 = 1
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        if text.byte(i) == 10 { lines = lines + 1 }
+        i = i + 1
+    }
+    lines
+}
+
+priv fn count_paste_chars(text: str) -> u64 {
+    let count: u64 = 0
+    for _c in text.chars() {
+        count = count + 1
+    }
+    count
+}
+
+pub fn should_collapse_paste(text: str) -> bool {
+    count_paste_lines(text) > 3 || count_paste_chars(text) > 800
+}
+
+pub fn register_text_paste(mut store: PasteStore, text: str) -> str {
+    let id = store.next_id
+    store.next_id = id + 1
+    let lines = count_paste_lines(text)
+    let unit = if lines == 1 { "line" } else { "lines" }
+    let token = "[Pasted text #$id +$lines $unit]"
+    store.entries.push(PasteEntry { token: token.clone(), content: text.clone(), is_image: false })
+    token
+}
+
+pub fn register_image_paste(mut store: PasteStore, image_path: str) -> str {
+    let id = store.next_id
+    store.next_id = id + 1
+    let token = "[Image #$id]"
+    store.entries.push(PasteEntry { token: token.clone(), content: image_path.clone(), is_image: true })
+    token
+}
+
+pub fn expand_pastes(store: PasteStore, text: str) -> str {
+    if store.entries.is_empty() { return text.clone() }
+    let out = text.clone()
+    let i: u64 = 0
+    while i < store.entries.len() {
+        let entry = store.entries[i]
+        let replacement = if entry.is_image {
+            "[Attached image: ${entry.content}]"
+        } else {
+            entry.content.clone()
+        }
+        out = out.replace(entry.token, replacement)
+        i = i + 1
+    }
+    out
+}
+
+pub fn clear_pastes(mut store: PasteStore) {
+    store.entries.clear()
+    store.next_id = 1
+}
+
+priv fn is_png_bytes(data: std.Vec<u8>) -> bool {
+    data.len() >= 8
+        && data[0] == 137
+        && data[1] == 80
+        && data[2] == 78
+        && data[3] == 71
+        && data[4] == 13
+        && data[5] == 10
+        && data[6] == 26
+        && data[7] == 10
+}
+
+priv fn remove_file_quiet(path: str) needs { std.sys.Process } {
+    let cmd = std.sys.command("rm")
+    for arg in ["-f", path.clone()] { std.sys.arg(mut cmd, arg) }
+    try {
+        let _ = std.sys.Process.run_status(cmd)?
+    } catch {
+        std.sys.IoError { .. } => (),
+    }
+}
+
+pub fn try_read_clipboard_image(state_dir: str, image_id: u64) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    let dir = std.path.join(state_dir, "pasted-images")
+    let made = try { std.sys.Fs.make_dir_all(dir.clone())?; true } catch { std.sys.IoError { .. } => false }
+    if !made { return .None }
+    let out_path = std.path.join(dir, "paste-$image_id.png")
+    let script = "ok=0; if command -v wl-paste >/dev/null 2>&1; then if wl-paste --type image/png >\"$$1\" 2>/dev/null && [ -s \"$$1\" ]; then ok=1; fi; fi; if [ \"$$ok\" -eq 0 ] && command -v xclip >/dev/null 2>&1; then if xclip -selection clipboard -t image/png -o >\"$$1\" 2>/dev/null && [ -s \"$$1\" ]; then ok=1; fi; fi; if [ \"$$ok\" -eq 0 ] && command -v pngpaste >/dev/null 2>&1; then if pngpaste - >\"$$1\" 2>/dev/null && [ -s \"$$1\" ]; then ok=1; fi; fi; if [ \"$$ok\" -eq 0 ]; then rm -f \"$$1\"; exit 1; fi"
+    let cmd = std.sys.command("sh")
+    for arg in ["-c", script, "_", out_path.clone()] { std.sys.arg(mut cmd, arg) }
+    let ok = try {
+        let result = std.sys.Process.run_status(cmd)?
+        result.status == std.sys.Exit.Code(0)
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !ok {
+        remove_file_quiet(out_path)
+        return .None
+    }
+    let data = try { std.sys.Fs.read(out_path.clone())? } catch { std.sys.IoError { .. } => [] }
+    if !is_png_bytes(data) {
+        remove_file_quiet(out_path)
+        return .None
+    }
+    .Some(out_path)
+}

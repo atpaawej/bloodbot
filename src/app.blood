@@ -478,7 +478,7 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
         } else {
             let initial = next_draft.clone()
             next_draft = ""
-            let .Some(entered) = cli_compose_with_skills_initial(live_caps, list_all_skills(cfg.workspace, cfg.state_dir), initial, mut screen, mut pending, mut eof)? else {
+            let .Some(entered) = cli_compose_with_skills_state(live_caps, list_all_skills(cfg.workspace, cfg.state_dir), initial, cfg.state_dir, mut screen, mut pending, mut eof)? else {
                 if raw_ok {
                     let erased = erase_screen(mut screen)
                     if !erased.is_empty() { let _ = C.term_write(erased) }

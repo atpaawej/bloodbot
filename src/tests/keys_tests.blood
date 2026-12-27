@@ -153,6 +153,7 @@ test "keys line editing controls and word motion" {
     assert push_key_byte(mut p, 1) == .Some(.CtrlA)
     assert push_key_byte(mut p, 11) == .Some(.CtrlK)
     assert push_key_byte(mut p, 21) == .Some(.CtrlU)
+    assert push_key_byte(mut p, 22) == .Some(.CtrlV)
     assert push_key_byte(mut p, 23) == .Some(.CtrlW)
     assert keys_feed(mut p, "\x1b[1;5D") == .Some(.WordLeft)
     assert keys_feed(mut p, "\x1b[5D") == .Some(.WordLeft)

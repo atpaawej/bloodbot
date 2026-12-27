@@ -1721,3 +1721,40 @@ PASS: memory_loop
 ```
 
 No commits or pushes performed.
+
+
+## Paste collapsing & Ctrl+V clipboard image wiring — 2026-12-27
+
+Wired `PasteStore` (`new_paste_store`, `should_collapse_paste`, `register_text_paste`, `register_image_paste`, `expand_pastes`, `clear_pastes`, `try_read_clipboard_image`) and `KeyEvent.CtrlV` into:
+- `src/tui/term.blood`: added `cli_prompt_with_skills_state` and `cli_compose_with_skills_state` (with `std.sys.Fs`), keeping existing `cli_prompt`, `cli_prompt_with_skills`, and `cli_compose_with_skills_initial` signatures compatible by delegating with `state_dir = ""` (adding `std.sys.Fs` to `needs`). Collapses large/multiline unmasked `.Paste`, reads clipboard PNG on `.CtrlV` when `!mask && !state_dir.is_empty()`, clears `pastes` on editor clear, and calls `expand_pastes(pastes, text)` on submit.
+- `src/net/stream_loop.blood`: in `http_post_json_stream_owned`, collapses large `.Paste` events into placeholder tokens, expands on `.Enter` before queueing, and clears `pastes` alongside `ed` and `draft_bytes`. ADR-001 guards remain clean (zero `new_screen(`, `seed_screen(`, or `stream_handoff`).
+- `src/app.blood`: updated the REPL composer call to `cli_compose_with_skills_state(..., cfg.state_dir, ...)`.
+
+Earlier two `verify.sh` runs hit a transient `tui_reliability` failure (`AssertionError('\nGoodbye.\n...')` after resize); standalone reruns (5/5), sequential E2E (12/12), direct `bloodbot_e2e.py` (15/15), and final `bash tools/ci/verify.sh` all passed cleanly (**exit 0**):
+
+```text
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=246 executed=23 passed=246 failed=0 skipped=0 refused=0 cached=223
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+PASS: mcp
+PASS: web_tools
+PASS: memory_loop
+15/15 scenarios passed
+```
+
+Note: live `wl-paste` / `xclip` / `pngpaste` desktop clipboard image capture was not exercised in the headless CI PTY. No commits or pushes performed.

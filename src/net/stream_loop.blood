@@ -301,6 +301,7 @@ pub fn http_post_json_stream_owned(
     let sse_pending = std.bytes.Bytes.new()
     let sse = new_sse_buffer()
     let ed = EditorBuf { bytes: draft_bytes.clone(), cursor: draft_bytes.len() }
+    let pastes = new_paste_store()
     let key_parser = new_key_parser()
     let escape_wait = false
     let verb_idx: u64 = 0
@@ -384,8 +385,16 @@ pub fn http_post_json_stream_owned(
                     match kev {
                         .None => {},
                         .Some(key) => match key {
-                            .Char(s) | .Paste(s) => {
+                            .Char(s) => {
                                 editor_insert_str(mut ed, s)
+                                draft_bytes = ed.bytes.clone()
+                            },
+                            .Paste(s) => {
+                                if should_collapse_paste(s) {
+                                    editor_insert_str(mut ed, register_text_paste(mut pastes, s))
+                                } else {
+                                    editor_insert_str(mut ed, s)
+                                }
                                 draft_bytes = ed.bytes.clone()
                             },
                             .Newline => {
@@ -419,11 +428,12 @@ pub fn http_post_json_stream_owned(
                                 draft_bytes = ed.bytes.clone()
                             },
                             .Enter => {
-                                let q = editor_buf_text(ed).trim()
+                                let q = expand_pastes(pastes, editor_buf_text(ed)).trim()
                                 if !q.is_empty() {
                                     queued.push(q)
                                     editor_clear(mut ed)
                                     draft_bytes.clear()
+                                    clear_pastes(mut pastes)
                                 }
                             },
                             .CtrlC | .Escape => {

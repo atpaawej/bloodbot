@@ -1,0 +1,62 @@
+namespace bloodbot;
+
+priv fn repeat_char(ch: str, n: u64) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < n {
+        out.push(ch)
+        i = i + 1
+    }
+    out
+}
+
+test "paste count_paste_lines and should_collapse_paste" {
+    assert count_paste_lines("") == 0
+    assert count_paste_lines("hello") == 1
+    assert count_paste_lines("a\nb\nc") == 3
+    assert count_paste_lines("a\nb\nc\nd") == 4
+
+    assert !should_collapse_paste("")
+    assert !should_collapse_paste("a\nb\nc")
+    assert !should_collapse_paste(repeat_char("x", 800))
+    assert should_collapse_paste("a\nb\nc\nd")
+    assert should_collapse_paste(repeat_char("x", 801))
+}
+
+test "paste register_text_paste numbering and token format" {
+    let store = new_paste_store()
+    let t1 = register_text_paste(mut store, "a\nb\nc\nd")
+    let t2 = register_text_paste(mut store, "one\ntwo\nthree\nfour\nfive")
+    assert t1 == "[Pasted text #1 +4 lines]"
+    assert t2 == "[Pasted text #2 +5 lines]"
+    assert store.entries.len() == 2
+    assert store.next_id == 3
+}
+
+test "paste register_image_paste token format" {
+    let store = new_paste_store()
+    let tok = register_image_paste(mut store, "/tmp/pasted-images/paste-1.png")
+    assert tok == "[Image #1]"
+    assert store.entries.len() == 1
+    assert store.entries[0].is_image
+}
+
+test "paste expand_pastes expands text and image pills preserving surrounding text" {
+    let store = new_paste_store()
+    assert expand_pastes(store, "plain text") == "plain text"
+    let t1 = register_text_paste(mut store, "line1\nline2\nline3\nline4")
+    let img = register_image_paste(mut store, "/tmp/pasted-images/paste-2.png")
+    let input = "before $t1 middle $img after"
+    let expected = "before line1\nline2\nline3\nline4 middle [Attached image: /tmp/pasted-images/paste-2.png] after"
+    assert expand_pastes(store, input) == expected
+}
+
+test "paste clear_pastes resets entries and counter" {
+    let store = new_paste_store()
+    let _ = register_text_paste(mut store, "a\nb\nc\nd")
+    let _ = register_image_paste(mut store, "/tmp/a.png")
+    clear_pastes(mut store)
+    assert store.entries.is_empty()
+    assert store.next_id == 1
+    assert register_text_paste(mut store, "a\nb\nc\nd") == "[Pasted text #1 +4 lines]"
+}

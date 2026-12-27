@@ -70,12 +70,17 @@ priv fn term_rows_from(packed: i32) -> u64 {
 }
 
 pub fn cli_prompt(title: str, initial: str, mask: bool, live_commands: bool, items: std.Vec<PickerItem>, empty_hint: str, caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool) -> PromptOutcome
-    needs { std.sys.Stdio, std.sys.Process, std.sys.Env, C } fails { std.sys.IoError, std.Malformed } {
-    cli_prompt_with_skills(title, initial, mask, live_commands, items, [], empty_hint, caps, mut screen, mut pending, mut eof)?
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, C } fails { std.sys.IoError, std.Malformed } {
+    cli_prompt_with_skills_state(title, initial, mask, live_commands, items, [], "", empty_hint, caps, mut screen, mut pending, mut eof)?
 }
 
 pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_commands: bool, items: std.Vec<PickerItem>, skills: std.Vec<SkillInfo>, empty_hint: str, caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool) -> PromptOutcome
-    needs { std.sys.Stdio, std.sys.Process, std.sys.Env, C } fails { std.sys.IoError, std.Malformed } {
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, C } fails { std.sys.IoError, std.Malformed } {
+    cli_prompt_with_skills_state(title, initial, mask, live_commands, items, skills, "", empty_hint, caps, mut screen, mut pending, mut eof)?
+}
+
+pub fn cli_prompt_with_skills_state(title: str, initial: str, mask: bool, live_commands: bool, items: std.Vec<PickerItem>, skills: std.Vec<SkillInfo>, state_dir: str, empty_hint: str, caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool) -> PromptOutcome
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, C } fails { std.sys.IoError, std.Malformed } {
     let is_tty = C.term_is_tty() == 1
     if !is_tty {
         if !title.is_empty() { cli_print("${title}\n")? }
@@ -84,6 +89,7 @@ pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_command
     }
     let caps = caps.clone()
     let ed = editor_buf_from_str(initial)
+    let pastes = new_paste_store()
     let selected: u64 = 0
     let dismissed = false
     let parser = new_key_parser()
@@ -144,7 +150,7 @@ pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_command
                             else {
                                 let now = cli_now_ms()
                                 if clear_at > 0 && now >= clear_at && now - clear_at <= 2000 {
-                                    editor_clear(mut ed); selected = 0; dismissed = false; clear_at = 0; hint = ""
+                                    editor_clear(mut ed); clear_pastes(mut pastes); selected = 0; dismissed = false; clear_at = 0; hint = ""
                                 } else { clear_at = now; hint = "Press Esc again to clear" }
                             }
                         } else { dismissed = true }
@@ -165,7 +171,7 @@ pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_command
                             else {
                                 let now = cli_now_ms()
                                 if clear_at > 0 && now >= clear_at && now - clear_at <= 2000 {
-                                    editor_clear(mut ed); selected = 0; dismissed = false; clear_at = 0; hint = ""
+                                    editor_clear(mut ed); clear_pastes(mut pastes); selected = 0; dismissed = false; clear_at = 0; hint = ""
                                 } else { clear_at = now; hint = "Press Esc again to clear" }
                             }
                         } else { dismissed = true }
@@ -184,7 +190,7 @@ pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_command
             let _ = flush_lone_escape(mut parser)
             exit_at = 0
             if open { dismissed = true; clear_at = cli_now_ms(); hint = "Press Esc again to clear" }
-            else { editor_clear(mut ed); selected = 0; dismissed = false; clear_at = 0; hint = "" }
+            else { editor_clear(mut ed); clear_pastes(mut pastes); selected = 0; dismissed = false; clear_at = 0; hint = "" }
             escape_wait = false
             continue
         }
@@ -201,10 +207,29 @@ pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_command
         let byte: u8 = match event {
             .None => { continue },
             .Some(key) => match key {
-                .Char(value) | .Paste(value) => {
+                .Char(value) => {
                     let value = if live_commands && !mask { value.clone() } else { value.replace("\n", " ").replace("\r", " ") }
                     editor_insert_str(mut ed, value)
                     dismissed = false; selected = 0
+                    continue
+                },
+                .Paste(value) => {
+                    if !mask && should_collapse_paste(value) {
+                        editor_insert_str(mut ed, register_text_paste(mut pastes, value))
+                    } else {
+                        let value = if live_commands && !mask { value.clone() } else { value.replace("\n", " ").replace("\r", " ") }
+                        editor_insert_str(mut ed, value)
+                    }
+                    dismissed = false; selected = 0
+                    continue
+                },
+                .CtrlV => {
+                    if !mask && !state_dir.is_empty() {
+                        if try_read_clipboard_image(state_dir, pastes.next_id) is .Some(path) {
+                            editor_insert_str(mut ed, register_image_paste(mut pastes, path))
+                            dismissed = false; selected = 0
+                        }
+                    }
                     continue
                 },
                 .Up | .CtrlP => { if open { selected = (selected + choices.len() - 1) % choices.len() }; continue },
@@ -236,7 +261,7 @@ pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_command
         }
         if byte == 3 {
             if ed.bytes.is_empty() { return if live_commands { .Eof } else { .Cancel } }
-            editor_clear(mut ed); dismissed = false; selected = 0; continue
+            editor_clear(mut ed); clear_pastes(mut pastes); dismissed = false; selected = 0; continue
         }
         if byte == 4 && ed.bytes.is_empty() { return .Eof }
         if byte == 10 || byte == 13 {
@@ -244,7 +269,7 @@ pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_command
                 if !live_commands { return .Pick(choices[selected].value.clone()) }
                 if parse_slash_input(text) is .Unknown(_) { return .Submit(choices[selected].value.clone()) }
             }
-            return .Submit(text)
+            return .Submit(expand_pastes(pastes, text))
         }
         if open && (byte == 16 || byte == 14) {
             selected = if byte == 16 { (selected + choices.len() - 1) % choices.len() } else { (selected + 1) % choices.len() }
@@ -268,20 +293,25 @@ pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_command
 }
 
 pub fn cli_compose(caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool) -> Option<str>
-    needs { std.sys.Stdio, std.sys.Process, std.sys.Env, C } fails { std.sys.IoError, std.Malformed } {
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, C } fails { std.sys.IoError, std.Malformed } {
     cli_compose_with_skills(caps, [], mut screen, mut pending, mut eof)?
 }
 
-pub fn cli_compose_with_skills_initial(caps: TermCaps, skills: std.Vec<SkillInfo>, initial: str, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool) -> Option<str>
-    needs { std.sys.Stdio, std.sys.Process, std.sys.Env, C } fails { std.sys.IoError, std.Malformed } {
-    match cli_prompt_with_skills("", initial, false, true, [], skills, "", caps, mut screen, mut pending, mut eof)? {
+pub fn cli_compose_with_skills_state(caps: TermCaps, skills: std.Vec<SkillInfo>, initial: str, state_dir: str, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool) -> Option<str>
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, C } fails { std.sys.IoError, std.Malformed } {
+    match cli_prompt_with_skills_state("", initial, false, true, [], skills, state_dir, "", caps, mut screen, mut pending, mut eof)? {
         .Submit(text) | .Pick(text) => .Some(text),
         _ => .None,
     }
 }
 
+pub fn cli_compose_with_skills_initial(caps: TermCaps, skills: std.Vec<SkillInfo>, initial: str, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool) -> Option<str>
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, C } fails { std.sys.IoError, std.Malformed } {
+    cli_compose_with_skills_state(caps, skills, initial, "", mut screen, mut pending, mut eof)?
+}
+
 pub fn cli_compose_with_skills(caps: TermCaps, skills: std.Vec<SkillInfo>, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool) -> Option<str>
-    needs { std.sys.Stdio, std.sys.Process, std.sys.Env, C } fails { std.sys.IoError, std.Malformed } {
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, C } fails { std.sys.IoError, std.Malformed } {
     cli_compose_with_skills_initial(caps, skills, "", mut screen, mut pending, mut eof)?
 }
 
