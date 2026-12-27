@@ -1898,3 +1898,41 @@ PASS: memory_loop
 ```
 
 No commits or pushes performed.
+
+
+## System prompt behavioral refinement & model-family detection — 2026-12-27
+
+Updated only `src/session/prompt.blood`, `src/tests/prompt_tests.blood`, and `VERIFYING.md`:
+- `detect_model_family`: mapped `gpt-5`, `gpt-6`, and `-sol` model names to `ModelFamily.Codex` alongside `/backend-api/codex`, `/responses`, and `codex` (while keeping `Anthropic` and `Generic` intact).
+- `static_system_prompt`: added `## Getting work done` and `## Steering and final answer` with calm, positive-phrased, cache-stable guidance; kept all existing section headings and cache helpers untouched; sharpened `Anthropic` (comment density + tight tool batches) and `Codex` (concise discovery/tradeoff/blocker updates + reuse repo patterns/helpers, preserve caller behavior) deltas.
+- `src/tests/prompt_tests.blood`: added assertions for `openai/gpt-5` and `gpt-6.1-sol` mapping to `ModelFamily.Codex`, byte-identical static prefix containing both new sections across workspaces/dates, and `Anthropic`/`Codex` delta divergence from `Generic`.
+
+Exact `bash tools/ci/verify.sh` output (**exit 0**, 1m5s):
+
+```text
+check_skills: OK (10 skills, 10 manifest entries, 10 core, 0 scripts checked)
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=266 executed=44 passed=266 failed=0 skipped=0 refused=0 cached=222
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+PASS: mcp
+PASS: web_tools
+PASS: memory_loop
+15/15 scenarios passed
+```
+
+No commits or pushes performed.
