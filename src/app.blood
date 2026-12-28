@@ -431,6 +431,65 @@ priv fn str_to_bytes_vec(s: str) -> std.Vec<u8> {
     out
 }
 
+priv fn cli_run_repl_turn(
+    mut cfg: Config,
+    display: str,
+    prompt_text: str,
+    mut draft_title: str,
+    has_custom_title: bool,
+    mut seq: u64,
+    mut turn_step: u64,
+    instructions_block: str,
+    memory_block: str,
+    mut env_block: str,
+    mut env_key: str,
+    mut next_draft: str,
+    mut queued_prompts: std.Vec<str>,
+    mut screen: ScreenState,
+    caps: TermCaps,
+    raw_ok: bool,
+)
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, Store, Tools, C }
+    fails { BotError, std.sys.IoError } {
+    let _ = cli_ensure_session_started(mut cfg, display, draft_title, mut seq)?
+    draft_title = ""
+    let ts = cli_live_size(raw_ok)?
+    let turn_caps = TermCaps { color: caps.color, unicode: caps.unicode, width: ts.cols }
+    cli_commit_turn_start(mut screen, render_user_block(display, turn_caps), render_waiting_line(turn_step, turn_step, 0, turn_caps), turn_caps, raw_ok)?
+    turn_step = turn_step + 1
+    let draft_bytes = str_to_bytes_vec(next_draft)
+    try {
+        let cur_key = "${active_provider_id(cfg)}|${cfg.model}"
+        if cur_key != env_key {
+            env_block = format_env_block(detect_env_context(cfg, active_provider_id(cfg)))
+            env_key = cur_key
+        }
+        let cancelled = cli_turn_owned(prompt_text, cfg, instructions_block, memory_block, env_block, mut screen, mut draft_bytes, mut queued_prompts, turn_caps, raw_ok)?
+        next_draft = decode_display_utf8(draft_bytes)
+        if raw_ok { cli_sync_screen_composer(mut screen, next_draft, turn_caps, ts.rows) }
+        if cancelled {
+            queued_prompts.clear()
+            cli_commit_interrupted(mut screen, turn_caps, raw_ok)?
+        } else {
+            let _ = cli_sync_session_after_turn(cfg, display, has_custom_title)?
+            if !raw_ok { cli_print("\n")? }
+        }
+    } catch {
+        BotError { message } => {
+            next_draft = decode_display_utf8(draft_bytes)
+            if raw_ok { cli_sync_screen_composer(mut screen, next_draft, turn_caps, ts.rows) }
+            if message == "Cancelled" {
+                queued_prompts.clear()
+                cli_commit_interrupted(mut screen, turn_caps, raw_ok)?
+            } else {
+                if !raw_ok { cli_print("\r\x1b[2K")? }
+                fail BotError { message }
+            }
+        },
+        _ => ?,
+    }
+}
+
 pub fn cli_repl(mut cfg: Config, caps: TermCaps)
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, Llm, Ui, Store, Tools, C }
     fails { std.sys.IoError, std.Malformed } {
@@ -538,7 +597,8 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
         } else {
             let initial = next_draft.clone()
             next_draft = ""
-            let .Some(entered) = cli_compose_with_skills_state(live_caps, list_all_skills(cfg.workspace, cfg.state_dir), initial, cfg.state_dir, mut screen, mut pending, mut eof)? else {
+            let plugin_cmds = list_plugin_commands(load_active_plugins(cfg.workspace, cfg.state_dir))
+            let .Some(entered) = cli_compose_with_skills_and_plugins_state(live_caps, list_all_skills(cfg.workspace, cfg.state_dir), plugin_cmds, initial, cfg.state_dir, mut screen, mut pending, mut eof)? else {
                 if raw_ok {
                     let erased = erase_screen(mut screen)
                     if !erased.is_empty() { let _ = C.term_write(erased) }
@@ -798,6 +858,10 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                     }
                     cli_commit_out(mut screen, out, live_caps, raw_ok)?
                 },
+                .Plugins => {
+                    let report = format_plugins_report(load_active_plugins(cfg.workspace, cfg.state_dir))
+                    cli_commit_out(mut screen, "$report\n", live_caps, raw_ok)?
+                },
                 .Compact(focus) => {
                     if raw_ok {
                         let erased = erase_screen(mut screen)
@@ -816,99 +880,55 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                     break
                 },
                 .Unknown(cmd) => {
-                    let matched: Option<SkillInfo> = if cmd.starts_with("/") && cmd.len() > 1 {
-                        let skill_name = cmd[1..].clone()
-                        find_skill_by_name(list_all_skills(cfg.workspace, cfg.state_dir), skill_name)
+                    let active_plugins = load_active_plugins(cfg.workspace, cfg.state_dir)
+                    let plugin_match: Option<PluginCommand> = if cmd.starts_with("/") && cmd.len() > 1 {
+                        find_plugin_command(list_plugin_commands(active_plugins), cmd)
                     } else { .None }
-                    match matched {
-                        .Some(skill) => {
-                            let skill_body = load_skill_any(cfg.workspace, cfg.state_dir, skill.name)?
-                            let user_req = slash_args_after(line, cmd)
-                            let injected = "Use and follow the /${skill.name} skill instructions below:\n\n$skill_body"
-                            if !user_req.is_empty() {
-                                injected.push("\n\nUser request:\n$user_req")
-                            }
-                            let display = if user_req.is_empty() { "/${skill.name}" } else { "/${skill.name} $user_req" }
-                            let _ = cli_ensure_session_started(mut cfg, display, draft_title, mut seq)?
-                            draft_title = ""
-                            let ts = cli_live_size(raw_ok)?
-                            let turn_caps = TermCaps { color: caps.color, unicode: caps.unicode, width: ts.cols }
-                            cli_commit_turn_start(mut screen, render_user_block(display, turn_caps), render_waiting_line(turn_step, turn_step, 0, turn_caps), turn_caps, raw_ok)?
-                            turn_step = turn_step + 1
-                            let draft_bytes = str_to_bytes_vec(next_draft)
-                            try {
-                                let cur_key = "${active_provider_id(cfg)}|${cfg.model}"
-                                if cur_key != env_key {
-                                    env_block = format_env_block(detect_env_context(cfg, active_provider_id(cfg)))
-                                    env_key = cur_key
+                    if plugin_match is .Some(pcmd) {
+                        let body = load_plugin_command_body(pcmd)?
+                        let user_req = slash_args_after(line, cmd)
+                        let injected = body.clone()
+                        if !user_req.is_empty() {
+                            injected.push("\n\nUser request:\n$user_req")
+                        }
+                        let qualified = "${pcmd.plugin}:${pcmd.name}"
+                        let display = if user_req.is_empty() { "/$qualified" } else { "/$qualified $user_req" }
+                        cli_run_repl_turn(
+                            mut cfg, display, injected, mut draft_title, has_custom_title, mut seq, mut turn_step,
+                            instructions_block, memory_block, mut env_block, mut env_key,
+                            mut next_draft, mut queued_prompts, mut screen, caps, raw_ok,
+                        )?
+                    } else {
+                        let matched: Option<SkillInfo> = if cmd.starts_with("/") && cmd.len() > 1 {
+                            let skill_name = cmd[1..].clone()
+                            find_skill_by_name(list_all_skills(cfg.workspace, cfg.state_dir), skill_name)
+                        } else { .None }
+                        match matched {
+                            .Some(skill) => {
+                                let skill_body = load_skill_any(cfg.workspace, cfg.state_dir, skill.name)?
+                                let user_req = slash_args_after(line, cmd)
+                                let injected = "Use and follow the /${skill.name} skill instructions below:\n\n$skill_body"
+                                if !user_req.is_empty() {
+                                    injected.push("\n\nUser request:\n$user_req")
                                 }
-                                let cancelled = cli_turn_owned(injected, cfg, instructions_block, memory_block, env_block, mut screen, mut draft_bytes, mut queued_prompts, turn_caps, raw_ok)?
-                                next_draft = decode_display_utf8(draft_bytes)
-                                if raw_ok { cli_sync_screen_composer(mut screen, next_draft, turn_caps, ts.rows) }
-                                if cancelled {
-                                    queued_prompts.clear()
-                                    cli_commit_interrupted(mut screen, turn_caps, raw_ok)?
-                                } else {
-                                    let _ = cli_sync_session_after_turn(cfg, display, has_custom_title)?
-                                    if !raw_ok { cli_print("\n")? }
-                                }
-                            } catch {
-                                BotError { message } => {
-                                    next_draft = decode_display_utf8(draft_bytes)
-                                    if raw_ok { cli_sync_screen_composer(mut screen, next_draft, turn_caps, ts.rows) }
-                                    if message == "Cancelled" {
-                                        queued_prompts.clear()
-                                        cli_commit_interrupted(mut screen, turn_caps, raw_ok)?
-                                    } else {
-                                        if !raw_ok { cli_print("\r\x1b[2K")? }
-                                        fail BotError { message }
-                                    }
-                                },
-                                _ => ?,
-                            }
-                        },
-                        .None => cli_commit_out(mut screen, "Unknown command $cmd. Try /help.\n", live_caps, raw_ok)?,
+                                let display = if user_req.is_empty() { "/${skill.name}" } else { "/${skill.name} $user_req" }
+                                cli_run_repl_turn(
+                                    mut cfg, display, injected, mut draft_title, has_custom_title, mut seq, mut turn_step,
+                                    instructions_block, memory_block, mut env_block, mut env_key,
+                                    mut next_draft, mut queued_prompts, mut screen, caps, raw_ok,
+                                )?
+                            },
+                            .None => cli_commit_out(mut screen, "Unknown command $cmd. Try /help.\n", live_caps, raw_ok)?,
+                        }
                     }
                 },
                 .Prompt(text) => {
                     if !text.is_empty() {
-                        let _ = cli_ensure_session_started(mut cfg, text, draft_title, mut seq)?
-                        draft_title = ""
-                        let ts = cli_live_size(raw_ok)?
-                        let turn_caps = TermCaps { color: caps.color, unicode: caps.unicode, width: ts.cols }
-                        cli_commit_turn_start(mut screen, render_user_block(text, turn_caps), render_waiting_line(turn_step, turn_step, 0, turn_caps), turn_caps, raw_ok)?
-                        turn_step = turn_step + 1
-                        let draft_bytes = str_to_bytes_vec(next_draft)
-                        try {
-                            let cur_key = "${active_provider_id(cfg)}|${cfg.model}"
-                            if cur_key != env_key {
-                                env_block = format_env_block(detect_env_context(cfg, active_provider_id(cfg)))
-                                env_key = cur_key
-                            }
-                            let cancelled = cli_turn_owned(text, cfg, instructions_block, memory_block, env_block, mut screen, mut draft_bytes, mut queued_prompts, turn_caps, raw_ok)?
-                            next_draft = decode_display_utf8(draft_bytes)
-                            if raw_ok { cli_sync_screen_composer(mut screen, next_draft, turn_caps, ts.rows) }
-                            if cancelled {
-                                queued_prompts.clear()
-                                cli_commit_interrupted(mut screen, turn_caps, raw_ok)?
-                            } else {
-                                let _ = cli_sync_session_after_turn(cfg, text, has_custom_title)?
-                                if !raw_ok { cli_print("\n")? }
-                            }
-                        } catch {
-                            BotError { message } => {
-                                next_draft = decode_display_utf8(draft_bytes)
-                                if raw_ok { cli_sync_screen_composer(mut screen, next_draft, turn_caps, ts.rows) }
-                                if message == "Cancelled" {
-                                    queued_prompts.clear()
-                                    cli_commit_interrupted(mut screen, turn_caps, raw_ok)?
-                                } else {
-                                    if !raw_ok { cli_print("\r\x1b[2K")? }
-                                    fail BotError { message }
-                                }
-                            },
-                            _ => ?,
-                        }
+                        cli_run_repl_turn(
+                            mut cfg, text.clone(), text, mut draft_title, has_custom_title, mut seq, mut turn_step,
+                            instructions_block, memory_block, mut env_block, mut env_key,
+                            mut next_draft, mut queued_prompts, mut screen, caps, raw_ok,
+                        )?
                     }
                 },
             }

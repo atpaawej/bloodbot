@@ -108,11 +108,14 @@ fn user_skill_roots(workspace: str, state_dir: str) -> std.Vec<str> needs { std.
     roots
 }
 
-fn skill_roots(workspace: str, state_dir: str) -> std.Vec<str> needs { std.sys.Env } {
+fn skill_roots(workspace: str, state_dir: str) -> std.Vec<str> needs { std.sys.Fs, std.sys.Env } {
     let roots: std.Vec<str> = []
     let bundled = bundled_skills_root()
     if !bundled.is_empty() {
         roots.push(bundled)
+    }
+    for root in enabled_plugin_skill_roots(load_active_plugins(workspace, state_dir)) {
+        roots.push(root.clone())
     }
     for root in user_skill_roots(workspace, state_dir) {
         roots.push(root.clone())
@@ -279,6 +282,13 @@ pub fn list_active_skills(workspace: str, state_dir: str) -> std.Vec<SkillInfo> 
             if include {
                 upsert_skill(mut active, skill)
             }
+        }
+    }
+
+    for root in enabled_plugin_skill_roots(load_active_plugins(workspace, state_dir)) {
+        for skill in list_skills_in_root(root) {
+            if vec_contains_str(overlay.disabled, skill.name) { continue }
+            upsert_skill(mut active, skill)
         }
     }
 

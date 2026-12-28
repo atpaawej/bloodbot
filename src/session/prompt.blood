@@ -191,6 +191,10 @@ pub fn discover_instruction_files(workspace: str, state_dir: str) -> std.Vec<Ins
             }
         }
     }
+    for pf in enabled_plugin_instruction_files(load_active_plugins(workspace, state_dir)) {
+        if total >= INSTRUCTION_TOTAL_MAX_BYTES { break }
+        total = push_instruction_with_caps(mut out, total, pf.path, pf.content)
+    }
     out
 }
 

@@ -37,6 +37,8 @@ test "commands parse every builtin and alias" {
     assert parse_slash_input("/rename Renamed") == .Title("Renamed")
     assert parse_slash_input("/delete ses_1") == .DeleteSession("ses_1")
     assert parse_slash_input("/skills") == .Skills
+    assert parse_slash_input("/plugins") == .Plugins
+    assert parse_slash_input("/plugin") == .Plugins
     assert parse_slash_input("/skill review") == .Unknown("/skill")
     assert parse_slash_input("/memory previous work") == .Memory("previous work")
     assert parse_slash_input("/status") == .Status
@@ -79,9 +81,14 @@ test "commands completion matches canonical names and aliases once" {
     assert complete_slash_commands("/HELP").is_empty()
     assert complete_slash_commands("/models ").is_empty()
     let all = complete_slash_commands("/")
-    assert all.len() == 19
+    assert all.len() == 20
     assert all[0].name == "/help"
-    assert all[18].name == "/quit"
+    assert all[19].name == "/quit"
+    let plugins = complete_slash_commands("/pl")
+    assert plugins.len() == 1
+    assert plugins[0].name == "/plugins"
+    assert plugins[0].alias == "/plugin"
+    assert plugins[0].summary == "list installed plugins"
     let models = complete_slash_commands("/m")
     assert models.len() == 3
     assert models[0].name == "/models"
@@ -120,13 +127,15 @@ test "commands completion matches canonical names and aliases once" {
 test "commands help is a complete aligned two column table" {
     let help = format_slash_help()
     let commands = builtin_commands()
-    assert commands.len() == 19
+    assert commands.len() == 20
     assert help.starts_with("  /help")
+    assert help.contains("/plugins (/plugin)")
+    assert help.contains("list installed plugins")
     assert help.ends_with("exit bloodbot\n")
     assert !help.contains("|")
     assert !help.contains("+---")
     let lines = help.trim().lines()
-    assert lines.len() == 19
+    assert lines.len() == 20
     let column: u64 = 0
     let index: u64 = 0
     for command in commands {

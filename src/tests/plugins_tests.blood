@@ -1,0 +1,166 @@
+namespace bloodbot;
+
+test "plugins name validation rejects invalid names and allows safe names" {
+    assert is_valid_plugin_name("my-plugin")
+    assert is_valid_plugin_name("plugin_01")
+    assert is_valid_plugin_name("Alpha")
+    assert !is_valid_plugin_name("")
+    assert !is_valid_plugin_name(".")
+    assert !is_valid_plugin_name("..")
+    assert !is_valid_plugin_name("a/b")
+    assert !is_valid_plugin_name("a\\b")
+    assert !is_valid_plugin_name("bad name")
+    assert !is_valid_plugin_name("bad:name")
+}
+
+test "plugins relative path validation rejects traversal and absolute paths" {
+    assert is_safe_plugin_rel_path("skills")
+    assert is_safe_plugin_rel_path("custom/skills")
+    assert is_safe_plugin_rel_path("mcp.json")
+    assert !is_safe_plugin_rel_path("")
+    assert !is_safe_plugin_rel_path("/etc/passwd")
+    assert !is_safe_plugin_rel_path("../outside")
+    assert !is_safe_plugin_rel_path("a/../b")
+    assert !is_safe_plugin_rel_path("a/..")
+    assert !is_safe_plugin_rel_path("a\\b")
+    assert !is_safe_plugin_rel_path("a\u{0}b")
+}
+
+test "plugins manifest parsing supports explicit paths defaults invalid json and unsafe paths" {
+    let explicit = parse_plugin_manifest("/plugins/demo", r#"{
+        "name": "demo-pack",
+        "version": "1.2.3",
+        "description": "Demo bundle",
+        "skills": "my-skills",
+        "commands": "my-cmds",
+        "instructions": "my-rules",
+        "mcp": "servers.json"
+    }"#)?
+    assert explicit.name == "demo-pack"
+    assert explicit.version == "1.2.3"
+    assert explicit.description == "Demo bundle"
+    assert explicit.skills == "my-skills"
+    assert explicit.commands == "my-cmds"
+    assert explicit.instructions == "my-rules"
+    assert explicit.mcp == "servers.json"
+
+    // Empty name falls back to plugin directory basename
+    let defaulted = parse_plugin_manifest("/plugins/fallback-name/", r#"{ "description": "Fallback" }"#)?
+    assert defaulted.name == "fallback-name"
+    assert defaulted.version == ""
+    assert defaulted.skills == ""
+
+    // Invalid JSON rejected
+    let bad_json = try { parse_plugin_manifest("/plugins/x", "{not json")?; false } catch { BotError { .. } => true }
+    assert bad_json
+
+    // Unsafe relative path rejected
+    let bad_path = try { parse_plugin_manifest("/plugins/x", r#"{ "name": "ok", "skills": "../escape" }"#)?; false } catch { BotError { .. } => true }
+    assert bad_path
+}
+
+test "plugins enable and disable semantics default enabled and disabled wins" {
+    assert plugin_is_enabled("alpha", [], [])
+    assert plugin_is_enabled("alpha", ["alpha"], [])
+    assert !plugin_is_enabled("alpha", [], ["alpha"])
+    assert !plugin_is_enabled("alpha", ["alpha"], ["alpha"])
+    assert plugin_is_enabled("beta", ["alpha"], ["gamma"])
+}
+
+test "plugins find_plugin_command matches qualified and unqualified forms" {
+    let cmds: std.Vec<PluginCommand> = [
+        PluginCommand { plugin: "alpha", name: "deploy", description: "Deploy app", path: "/p/alpha/commands/deploy.md" },
+        PluginCommand { plugin: "beta", name: "review", description: "Review PR", path: "/p/beta/commands/review.md" },
+    ]
+    assert find_plugin_command(cmds, "/alpha:deploy") is .Some(PluginCommand { plugin: "alpha", name: "deploy", .. })
+    assert find_plugin_command(cmds, "beta:review") is .Some(PluginCommand { plugin: "beta", name: "review", .. })
+    assert find_plugin_command(cmds, "/deploy") is .Some(PluginCommand { plugin: "alpha", name: "deploy", .. })
+    assert find_plugin_command(cmds, "review") is .Some(PluginCommand { plugin: "beta", name: "review", .. })
+    assert find_plugin_command(cmds, "/alpha:missing") is .None
+    assert find_plugin_command(cmds, "/missing") is .None
+    assert find_plugin_command(cmds, "") is .None
+}
+
+test "plugins command picker items filter by prefix" {
+    let cmds: std.Vec<PluginCommand> = [
+        PluginCommand { plugin: "alpha", name: "deploy", description: "Deploy app", path: "/p/a/deploy.md" },
+        PluginCommand { plugin: "beta", name: "debug", description: "", path: "/p/b/debug.md" },
+    ]
+    let all = plugin_command_picker_items(cmds, "")
+    assert all.len() == 2
+    assert all[0].value == "/alpha:deploy"
+    assert all[0].detail == "Deploy app"
+    assert all[1].detail == "Plugin command (beta)"
+
+    let by_plugin = plugin_command_picker_items(cmds, "/alp")
+    assert by_plugin.len() == 1
+    assert by_plugin[0].value == "/alpha:deploy"
+
+    let by_name = plugin_command_picker_items(cmds, "deb")
+    assert by_name.len() == 1
+    assert by_name[0].value == "/beta:debug"
+}
+
+test "plugins discover_plugins merges user and project roots and adapters filter enabled" {
+    provide { std.sys.MemFs } {
+        // User plugin: shared (will be overridden by project) and disabled-one
+        std.sys.Fs.make_dir_all("/state/plugins/shared/skills/s1")?
+        std.sys.write_text("/state/plugins/shared/plugin.json", r#"{ "name": "shared", "version": "1.0", "description": "from user" }"#)?
+        std.sys.write_text("/state/plugins/shared/skills/s1/SKILL.md", "---\nname: s1\ndescription: user skill\n---\nUSER")?
+
+        std.sys.Fs.make_dir_all("/state/plugins/disabled-one/skills/d1")?
+        std.sys.write_text("/state/plugins/disabled-one/plugin.json", r#"{ "name": "disabled-one", "version": "0.1" }"#)?
+        std.sys.write_text("/state/plugins/disabled-one/skills/d1/SKILL.md", "DISABLED")?
+
+        // Project plugin overriding shared
+        std.sys.Fs.make_dir_all("/work/.bloodbot/plugins/shared/skills/s1")?
+        std.sys.Fs.make_dir_all("/work/.bloodbot/plugins/shared/commands")?
+        std.sys.Fs.make_dir_all("/work/.bloodbot/plugins/shared/instructions")?
+        std.sys.write_text("/work/.bloodbot/plugins/shared/plugin.json", r#"{ "name": "shared", "version": "2.0", "description": "from project" }"#)?
+        std.sys.write_text("/work/.bloodbot/plugins/shared/skills/s1/SKILL.md", "PROJ")?
+        std.sys.write_text("/work/.bloodbot/plugins/shared/commands/ship.md", "---\ndescription: Ship release\n---\nRun release steps.")?
+        std.sys.write_text("/work/.bloodbot/plugins/shared/instructions/01.md", "Always be concise.")?
+        std.sys.write_text("/work/.bloodbot/plugins/shared/mcp.json", r#"[
+            { "name": "demo-mcp", "transport": "http", "url": "http://127.0.0.1:9999/mcp", "command": [], "headers": [] }
+        ]"#)?
+
+        let plugins = discover_plugins("/work", "/state", [], ["disabled-one"])
+        assert plugins.len() == 2
+        assert plugins[0].name == "disabled-one"
+        assert !plugins[0].enabled
+        assert plugins[1].name == "shared"
+        assert plugins[1].source == "project"
+        assert plugins[1].version == "2.0"
+        assert plugins[1].enabled
+        assert plugins[1].skill_count == 1
+        assert plugins[1].command_count == 1
+        assert plugins[1].instruction_count == 1
+        assert plugins[1].mcp_count == 1
+
+        let skill_roots = enabled_plugin_skill_roots(plugins)
+        assert skill_roots.len() == 1
+        assert skill_roots[0] == "/work/.bloodbot/plugins/shared/skills"
+
+        let instructions = enabled_plugin_instruction_files(plugins)
+        assert instructions.len() == 1
+        assert instructions[0].content == "Always be concise."
+
+        let cmds = list_plugin_commands(plugins)
+        assert cmds.len() == 1
+        assert cmds[0].plugin == "shared"
+        assert cmds[0].name == "ship"
+        assert cmds[0].description == "Ship release"
+        let body = load_plugin_command_body(cmds[0])?
+        assert body == "Run release steps."
+
+        let mcps = enabled_plugin_mcp_servers(plugins)
+        assert mcps.len() == 1
+        assert mcps[0].name == "demo-mcp"
+
+        let report = format_plugins_report(plugins)
+        assert report.contains("Plugins (2):")
+        assert report.contains("shared v2.0 [project, enabled]")
+        assert report.contains("disabled-one v0.1 [user, disabled]")
+        assert format_plugins_report([]) == "No plugins installed."
+    }
+}

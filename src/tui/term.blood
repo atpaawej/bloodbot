@@ -47,8 +47,15 @@ pub enum SessionPickerOutcome {
     Cancel,
 }
 
-pub fn merge_command_and_skill_items(prefix: str, skills: std.Vec<SkillInfo>) -> std.Vec<PickerItem> {
+pub fn merge_command_skill_and_plugin_items(prefix: str, skills: std.Vec<SkillInfo>, plugin_cmds: std.Vec<PluginCommand>) -> std.Vec<PickerItem> {
     let items = command_picker_items(prefix)
+    for plugin_item in plugin_command_picker_items(plugin_cmds, prefix) {
+        let dup = false
+        for existing in items {
+            if existing.value == plugin_item.value { dup = true; break }
+        }
+        if !dup { items.push(plugin_item.clone()) }
+    }
     for skill_item in skill_picker_items(skills, prefix) {
         let dup = false
         for existing in items {
@@ -57,6 +64,10 @@ pub fn merge_command_and_skill_items(prefix: str, skills: std.Vec<SkillInfo>) ->
         if !dup { items.push(skill_item.clone()) }
     }
     items
+}
+
+pub fn merge_command_and_skill_items(prefix: str, skills: std.Vec<SkillInfo>) -> std.Vec<PickerItem> {
+    merge_command_skill_and_plugin_items(prefix, skills, [])
 }
 
 priv fn term_cols_from(packed: i32) -> u64 {
@@ -80,6 +91,11 @@ pub fn cli_prompt_with_skills(title: str, initial: str, mask: bool, live_command
 }
 
 pub fn cli_prompt_with_skills_state(title: str, initial: str, mask: bool, live_commands: bool, items: std.Vec<PickerItem>, skills: std.Vec<SkillInfo>, state_dir: str, empty_hint: str, caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool) -> PromptOutcome
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, C } fails { std.sys.IoError, std.Malformed } {
+    cli_prompt_with_skills_and_plugins_state(title, initial, mask, live_commands, items, skills, [], state_dir, empty_hint, caps, mut screen, mut pending, mut eof)?
+}
+
+pub fn cli_prompt_with_skills_and_plugins_state(title: str, initial: str, mask: bool, live_commands: bool, items: std.Vec<PickerItem>, skills: std.Vec<SkillInfo>, plugin_cmds: std.Vec<PluginCommand>, state_dir: str, empty_hint: str, caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool) -> PromptOutcome
     needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, C } fails { std.sys.IoError, std.Malformed } {
     let is_tty = C.term_is_tty() == 1
     if !is_tty {
@@ -109,7 +125,7 @@ pub fn cli_prompt_with_skills_state(title: str, initial: str, mask: bool, live_c
     let _ = C.term_write(render_bracketed_paste_on())
     while true {
         let text = editor_buf_text(ed)
-        let choices = if live_commands { merge_command_and_skill_items(text, skills) } else { filter_picker_items(items, text) }
+        let choices = if live_commands { merge_command_skill_and_plugin_items(text, skills, plugin_cmds) } else { filter_picker_items(items, text) }
         let open = !dismissed && !choices.is_empty() && (!live_commands || (text.starts_with("/") && !text.contains(" ")))
         if selected >= choices.len() { selected = 0 }
         let packed = C.term_size()
@@ -297,12 +313,17 @@ pub fn cli_compose(caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec
     cli_compose_with_skills(caps, [], mut screen, mut pending, mut eof)?
 }
 
-pub fn cli_compose_with_skills_state(caps: TermCaps, skills: std.Vec<SkillInfo>, initial: str, state_dir: str, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool) -> Option<str>
+pub fn cli_compose_with_skills_and_plugins_state(caps: TermCaps, skills: std.Vec<SkillInfo>, plugin_cmds: std.Vec<PluginCommand>, initial: str, state_dir: str, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool) -> Option<str>
     needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, C } fails { std.sys.IoError, std.Malformed } {
-    match cli_prompt_with_skills_state("", initial, false, true, [], skills, state_dir, "", caps, mut screen, mut pending, mut eof)? {
+    match cli_prompt_with_skills_and_plugins_state("", initial, false, true, [], skills, plugin_cmds, state_dir, "", caps, mut screen, mut pending, mut eof)? {
         .Submit(text) | .Pick(text) => .Some(text),
         _ => .None,
     }
+}
+
+pub fn cli_compose_with_skills_state(caps: TermCaps, skills: std.Vec<SkillInfo>, initial: str, state_dir: str, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool) -> Option<str>
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, C } fails { std.sys.IoError, std.Malformed } {
+    cli_compose_with_skills_and_plugins_state(caps, skills, [], initial, state_dir, mut screen, mut pending, mut eof)?
 }
 
 pub fn cli_compose_with_skills_initial(caps: TermCaps, skills: std.Vec<SkillInfo>, initial: str, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool) -> Option<str>

@@ -1936,3 +1936,50 @@ PASS: memory_loop
 ```
 
 No commits or pushes performed.
+
+
+
+## Declarative plugin system — 2026-12-28
+
+Added declarative plugin bundles (`src/plugins.blood`, `src/tests/plugins_tests.blood`) with skills, commands, instructions, and MCP servers, wired through `src/app.blood`, `src/config.blood`, `src/main.blood`, `src/mcp/mcp_transport.blood`, `src/session/prompt.blood`, `src/session/skills.blood`, `src/tools/tools.blood`, `src/tui/commands.blood`, and `src/tui/term.blood`, with updated tests in `src/tests/commands_tests.blood`, `src/tests/core_tests.blood`, and `src/tests/tui_tests.blood` (`↓ 11 more` → `↓ 12 more` for the added `/plugins` slash command).
+
+- `blood check`: `ok: check`
+- `blood test --engine vm`: `listed=0 picked=274 executed=244 passed=244 failed=0 skipped=0 refused=30` (30 refused for host effects, exit 2 as expected)
+- `blood test` (native): `ok listed=0 picked=274 executed=35 passed=274 failed=0 skipped=0 refused=0 cached=239`
+- `blood build bloodbot.main -o build/bloodbot`: `ok: built bloodbot.main -> build/bloodbot`
+- Exact `bash tools/ci/verify.sh` output (**exit 0**):
+
+```text
+check_skills: OK (10 skills, 10 manifest entries, 10 core, 0 scripts checked)
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=274 executed=274 passed=274 failed=0 skipped=0 refused=0
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+PASS: mcp
+PASS: web_tools
+PASS: memory_loop
+15/15 scenarios passed
+```
+
+- **Plugin CLI smoke pass** (temp `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR`, removed after):
+  - `plugins list` (initial): `demo-pack v1.0.0 [user, enabled] — Demo plugin (skills: 1, commands: 1, instructions: 1, mcp: 1)`
+  - `plugins inspect demo-pack`: reported `Version: 1.0.0`, `Source: user`, `Status: enabled`, `Skills: 1`, `Commands: 1`, `Instructions: 1`, `MCP: 1`
+  - `plugins disable demo-pack`: `Plugin demo-pack: disabled`
+  - `plugins list` (after disable): `demo-pack v1.0.0 [user, disabled]`
+  - `config get plugins.disabled`: `demo-pack`
+  - `plugins enable demo-pack`: `Plugin demo-pack: enabled`
+  - `plugins list` (after enable): `demo-pack v1.0.0 [user, enabled]`

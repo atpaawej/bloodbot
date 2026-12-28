@@ -170,7 +170,7 @@ fn run_builtin_tool(id: ToolId, args_json: str, cfg: Config) -> ToolOutput
 
 pub fn execute_tool_result(name: str, args_json: str, cfg: Config) -> ToolOutput needs { std.sys.Fs, std.sys.Process, std.sys.Env, Store } {
     if name.starts_with("mcp__") {
-        let (ok, content) = mcp_call_qualified_tool(cfg.state_dir, name, args_json)
+        let (ok, content) = mcp_call_qualified_tool_for(cfg.workspace, cfg.state_dir, name, args_json)
         return ToolOutput { ok, summary: name.clone(), content: truncate_output(content, cfg.max_output_bytes) }
     }
     match tool_id_from_name(name) {
@@ -192,4 +192,8 @@ pub fn join_tool_schema_entries(base_schema: str, entries: std.Vec<str>) -> str 
 
 pub fn tools_schema_json_with_mcp(state_dir: str) -> str needs { std.sys.Fs } {
     join_tool_schema_entries(tools_schema_json(), mcp_cached_schema_entries(state_dir))
+}
+
+pub fn tools_schema_json_with_plugins(workspace: str, state_dir: str) -> str needs { std.sys.Fs } {
+    join_tool_schema_entries(tools_schema_json(), mcp_cached_schema_entries_for(workspace, state_dir))
 }

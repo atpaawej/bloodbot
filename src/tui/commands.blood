@@ -7,7 +7,7 @@ pub enum SlashAction {
     Mcp, Help, Models(str), SetModel(str), Providers, SetProvider(str),
     Login(str), Logout(str), NewSession(str), Session(str), Sessions(str),
     Fork(str), Title(str), DeleteSession(str), Undo, Redo,
-    Skills, SkillLoad(str), Memory(str), Config, Status, Compact(str), Clear(str), Quit,
+    Skills, Plugins, SkillLoad(str), Memory(str), Config, Status, Compact(str), Clear(str), Quit,
     Unknown(str), Prompt(str),
 }
 
@@ -27,6 +27,7 @@ pub fn builtin_commands() -> std.Vec<CommandSpec> {
         CommandSpec { name: "/delete", alias: "", args_hint: "<id>", summary: "delete a saved session" },
         CommandSpec { name: "/mcp", alias: "/mcps", args_hint: "", summary: "manage MCP servers" },
         CommandSpec { name: "/skills", alias: "", args_hint: "", summary: "list installed skills" },
+        CommandSpec { name: "/plugins", alias: "/plugin", args_hint: "", summary: "list installed plugins" },
         CommandSpec { name: "/memory", alias: "", args_hint: "<query>", summary: "search past sessions" },
         CommandSpec { name: "/config", alias: "", args_hint: "", summary: "Show effective settings and origins" },
         CommandSpec { name: "/status", alias: "", args_hint: "", summary: "show provider, model, session, workspace" },
@@ -62,6 +63,7 @@ pub fn parse_slash_input(line: str) -> SlashAction {
         "/rename" | "/title" => .Title(args),
         "/delete" => .DeleteSession(args),
         "/skills" => .Skills,
+        "/plugins" | "/plugin" => .Plugins,
         "/memory" => .Memory(args),
         "/config" => .Config,
         "/status" => .Status,

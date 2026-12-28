@@ -64,6 +64,8 @@ pub struct Settings {
     compaction_low_water: u64,
     skills_enabled: std.Vec<str>,
     skills_disabled: std.Vec<str>,
+    plugins_enabled: std.Vec<str>,
+    plugins_disabled: std.Vec<str>,
     instructions: std.Vec<str>,
     web_search_backend: str,
     web_fetch_backend: str,
@@ -89,6 +91,8 @@ pub struct SettingsLayer {
     compaction_low_water: Option<u64> = .None,
     skills_enabled: Option<std.Vec<str>> = .None,
     skills_disabled: Option<std.Vec<str>> = .None,
+    plugins_enabled: Option<std.Vec<str>> = .None,
+    plugins_disabled: Option<std.Vec<str>> = .None,
     instructions: Option<std.Vec<str>> = .None,
     web_search_backend: Option<str> = .None,
     web_fetch_backend: Option<str> = .None,
@@ -128,6 +132,8 @@ pub fn default_settings() -> Settings {
         compaction_low_water: 160,
         skills_enabled: [],
         skills_disabled: [],
+        plugins_enabled: [],
+        plugins_disabled: [],
         instructions: [],
         web_search_backend: "",
         web_fetch_backend: "",
@@ -177,6 +183,8 @@ pub fn all_setting_keys() -> std.Vec<str> {
         "memory.max_chars_user",
         "memory.reflect",
         "model",
+        "plugins.disabled",
+        "plugins.enabled",
         "provider",
         "shell_timeout_ms",
         "skills.disabled",
@@ -331,6 +339,20 @@ pub fn parse_settings_layer(json: str) -> (SettingsLayer, std.Vec<str>) fails { 
                         }
                     }
                 },
+                "plugins" => {
+                    require_object_cursor(field.value, "plugins")?
+                    let sub = field.value
+                    while sub.next_field()? is .Some(sf) {
+                        let sk = cursor_key_str(sf.key_raw)?
+                        let full = "plugins.$sk"
+                        if is_forbidden_secret_key(full) { fail forbidden_secret_err(full) }
+                        match sk {
+                            "enabled" => { layer.plugins_enabled = .Some(parse_str_list_field(sf.value, full)?) },
+                            "disabled" => { layer.plugins_disabled = .Some(parse_str_list_field(sf.value, full)?) },
+                            _ => { warnings.push("Unknown setting '$full'") },
+                        }
+                    }
+                },
                 "stream" => {
                     require_object_cursor(field.value, "stream")?
                     let sub = field.value
@@ -430,6 +452,11 @@ pub fn encode_settings_layer(layer: SettingsLayer) -> str {
     if layer.skills_disabled is .Some(v) { skills_fields.push("    \"disabled\": ${encode_str_list_pretty(v, "    ")}") }
     if !skills_fields.is_empty() { entries.push(format_json_section("skills", skills_fields)) }
 
+    let plugins_fields: std.Vec<str> = []
+    if layer.plugins_enabled is .Some(v) { plugins_fields.push("    \"enabled\": ${encode_str_list_pretty(v, "    ")}") }
+    if layer.plugins_disabled is .Some(v) { plugins_fields.push("    \"disabled\": ${encode_str_list_pretty(v, "    ")}") }
+    if !plugins_fields.is_empty() { entries.push(format_json_section("plugins", plugins_fields)) }
+
     let stream_fields: std.Vec<str> = []
     if layer.stream_stall_timeout_sec is .Some(v) { stream_fields.push("    \"stall_timeout_sec\": ${std.text.show(v)}") }
     if !stream_fields.is_empty() { entries.push(format_json_section("stream", stream_fields)) }
@@ -471,6 +498,8 @@ pub fn merge_settings_layer(base: Settings, layer: SettingsLayer) -> Settings {
     if layer.compaction_low_water is .Some(v) { next.compaction_low_water = v }
     if layer.skills_enabled is .Some(v) { next.skills_enabled = v.clone() }
     if layer.skills_disabled is .Some(v) { next.skills_disabled = v.clone() }
+    if layer.plugins_enabled is .Some(v) { next.plugins_enabled = v.clone() }
+    if layer.plugins_disabled is .Some(v) { next.plugins_disabled = v.clone() }
     if layer.instructions is .Some(v) { next.instructions = v.clone() }
     if layer.web_search_backend is .Some(v) { next.web_search_backend = v.clone() }
     if layer.web_fetch_backend is .Some(v) { next.web_fetch_backend = v.clone() }
@@ -540,6 +569,8 @@ pub fn get_setting_value(s: Settings, key: str) -> str fails { BotError } {
         "compaction.low_water" => std.text.show(s.compaction_low_water),
         "skills.enabled" => std.text.join(s.skills_enabled, ", "),
         "skills.disabled" => std.text.join(s.skills_disabled, ", "),
+        "plugins.enabled" => std.text.join(s.plugins_enabled, ", "),
+        "plugins.disabled" => std.text.join(s.plugins_disabled, ", "),
         "instructions" => std.text.join(s.instructions, ", "),
         "web.search_backend" => s.web_search_backend.clone(),
         "web.fetch_backend" => s.web_fetch_backend.clone(),
@@ -594,6 +625,8 @@ pub fn apply_setting_kv(mut layer: SettingsLayer, key: str, raw_val: str) fails 
         "compaction.low_water" => { layer.compaction_low_water = .Some(parse_u64_str(k, raw_val)?) },
         "skills.enabled" => { layer.skills_enabled = .Some(parse_csv_list(raw_val)) },
         "skills.disabled" => { layer.skills_disabled = .Some(parse_csv_list(raw_val)) },
+        "plugins.enabled" => { layer.plugins_enabled = .Some(parse_csv_list(raw_val)) },
+        "plugins.disabled" => { layer.plugins_disabled = .Some(parse_csv_list(raw_val)) },
         "instructions" => { layer.instructions = .Some(parse_csv_list(raw_val)) },
         "web.search_backend" => { layer.web_search_backend = .Some(raw_val.clone()) },
         "web.fetch_backend" => { layer.web_fetch_backend = .Some(raw_val.clone()) },
@@ -623,6 +656,8 @@ pub fn unset_setting_key(mut layer: SettingsLayer, key: str) fails { BotError } 
         "compaction.low_water" => { layer.compaction_low_water = .None },
         "skills.enabled" => { layer.skills_enabled = .None },
         "skills.disabled" => { layer.skills_disabled = .None },
+        "plugins.enabled" => { layer.plugins_enabled = .None },
+        "plugins.disabled" => { layer.plugins_disabled = .None },
         "instructions" => { layer.instructions = .None },
         "web.search_backend" => { layer.web_search_backend = .None },
         "web.fetch_backend" => { layer.web_fetch_backend = .None },
@@ -724,6 +759,8 @@ fn record_layer_origins(mut origins: std.Map<str, ConfigOrigin>, layer: Settings
     if layer.compaction_low_water.is_some() { origins.insert("compaction.low_water", origin) }
     if layer.skills_enabled.is_some() { origins.insert("skills.enabled", origin) }
     if layer.skills_disabled.is_some() { origins.insert("skills.disabled", origin) }
+    if layer.plugins_enabled.is_some() { origins.insert("plugins.enabled", origin) }
+    if layer.plugins_disabled.is_some() { origins.insert("plugins.disabled", origin) }
     if layer.instructions.is_some() { origins.insert("instructions", origin) }
     if layer.web_search_backend.is_some() { origins.insert("web.search_backend", origin) }
     if layer.web_fetch_backend.is_some() { origins.insert("web.fetch_backend", origin) }

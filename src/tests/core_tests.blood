@@ -143,6 +143,7 @@ test "parse_settings_layer and encode_settings_layer round trip all fields" {
   "memory": { "reflect": false, "max_chars_user": 2000, "max_chars_memory": 4000 },
   "compaction": { "high_water": 180, "low_water": 120 },
   "skills": { "enabled": ["alpha"], "disabled": ["beta"] },
+  "plugins": { "enabled": ["plugin-a"], "disabled": ["plugin-b"] },
   "stream": { "stall_timeout_sec": 45 },
   "web": { "search_backend": "exa", "fetch_backend": "tavily", "searxng_url": "http://127.0.0.1:8080" }
 }"#
@@ -158,6 +159,8 @@ test "parse_settings_layer and encode_settings_layer round trip all fields" {
     assert layer.memory_reflect == .Some(false)
     assert layer.stream_stall_timeout_sec == .Some(45)
     assert layer.searxng_url == .Some("http://127.0.0.1:8080")
+    assert layer.plugins_enabled == .Some(["plugin-a"])
+    assert layer.plugins_disabled == .Some(["plugin-b"])
 }
 
 test "parse_settings_layer rejects forbidden secret keys and invalid roots" {
@@ -291,6 +294,42 @@ test "apply_setting_kv unset_setting_key and get_setting_value" {
         catch { BotError { .. } => true }
     assert try { unset_setting_key(mut layer, "nope")?; false }
         catch { BotError { .. } => true }
+}
+
+test "plugins.enabled and plugins.disabled parse encode merge and kv" {
+    let raw = r#"{"plugins":{"enabled":["p1","p2"],"disabled":["p3"]}}"#
+    let (user_layer, warnings) = parse_settings_layer(raw)?
+    assert warnings.is_empty()
+    assert user_layer.plugins_enabled == .Some(["p1", "p2"])
+    assert user_layer.plugins_disabled == .Some(["p3"])
+    let encoded = encode_settings_layer(user_layer)
+    let (reparsed, warnings2) = parse_settings_layer(encoded)?
+    assert warnings2.is_empty()
+    assert reparsed == user_layer
+
+    let proj_layer = empty_settings_layer()
+    apply_setting_kv(mut proj_layer, "plugins.enabled", "p4, p5, ")?
+    let merged = merge_settings_layer(merge_settings_layer(default_settings(), user_layer), proj_layer)
+    assert get_setting_value(merged, "plugins.enabled")? == "p4, p5"
+    assert get_setting_value(merged, "plugins.disabled")? == "p3"
+
+    unset_setting_key(mut proj_layer, "plugins.enabled")?
+    let merged2 = merge_settings_layer(merge_settings_layer(default_settings(), user_layer), proj_layer)
+    assert get_setting_value(merged2, "plugins.enabled")? == "p1, p2"
+
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/state")?
+        std.sys.Fs.make_dir_all("/repo/.git")?
+        std.sys.Fs.make_dir_all("/repo/.bloodbot")?
+        std.sys.write_text("/state/settings.json", r#"{"plugins":{"enabled":["u1"],"disabled":["u2"]}}"#)?
+        std.sys.write_text("/repo/.bloodbot/settings.json", r#"{"plugins":{"enabled":["proj1"]}}"#)?
+        let resolved = resolve_effective_settings("/repo", "/state", "", empty_settings_layer(), empty_settings_layer())?
+        assert resolved.settings.plugins_enabled == ["proj1"]
+        assert resolved.settings.plugins_disabled == ["u2"]
+        let report_text = format_settings_report(resolved, true)
+        assert report_text.contains("plugins.enabled = proj1 (project)")
+        assert report_text.contains("plugins.disabled = u2 (user)")
+    }
 }
 
 test "resolve_effective_settings honors precedence and tracks origins" {

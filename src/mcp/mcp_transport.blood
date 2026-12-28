@@ -101,11 +101,14 @@ pub fn mcp_call_tool(state_dir: str, server: McpServer, tool_name: str, args_jso
     }
     catch { BotError { message } => (false, message) }
 }
-pub fn mcp_cached_schema_entries(state_dir: str) -> std.Vec<str> needs { std.sys.Fs } {
+pub fn load_effective_mcp_servers(workspace: str, state_dir: str) -> std.Vec<McpServer> needs { std.sys.Fs } fails { BotError } {
+    merge_mcp_servers(load_mcp_servers(state_dir)?, enabled_plugin_mcp_servers(load_active_plugins(workspace, state_dir)))
+}
+pub fn mcp_cached_schema_entries_for(workspace: str, state_dir: str) -> std.Vec<str> needs { std.sys.Fs } {
     try {
         let out: std.Vec<str> = []
         let cache = load_mcp_cache(state_dir)?
-        for server in load_mcp_servers(state_dir)? {
+        for server in load_effective_mcp_servers(workspace, state_dir)? {
             if !server.disabled {
                 if find_mcp_cache(cache, server.name) is .Some(entry) {
                     for tool in entry.tools { out.push(mcp_tool_to_openai_schema_json(tool)) }
@@ -115,13 +118,19 @@ pub fn mcp_cached_schema_entries(state_dir: str) -> std.Vec<str> needs { std.sys
         out
     } catch { BotError { .. } => [] }
 }
-pub fn mcp_call_qualified_tool(state_dir: str, qualified: str, args_json: str) -> (bool, str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+pub fn mcp_cached_schema_entries(state_dir: str) -> std.Vec<str> needs { std.sys.Fs } {
+    mcp_cached_schema_entries_for("", state_dir)
+}
+pub fn mcp_call_qualified_tool_for(workspace: str, state_dir: str, qualified: str, args_json: str) -> (bool, str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     try {
         if mcp_parse_qualified_name(qualified) is .Some((server_name, tool_name)) {
-            if find_mcp_server(load_mcp_servers(state_dir)?, server_name) is .Some(server) { return mcp_call_tool(state_dir, server, tool_name, args_json) }
+            if find_mcp_server(load_effective_mcp_servers(workspace, state_dir)?, server_name) is .Some(server) { return mcp_call_tool(state_dir, server, tool_name, args_json) }
         }
         (false, "Unknown MCP tool")
     } catch { BotError { message } => (false, message) }
+}
+pub fn mcp_call_qualified_tool(state_dir: str, qualified: str, args_json: str) -> (bool, str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    mcp_call_qualified_tool_for("", state_dir, qualified, args_json)
 }
 pub fn mcp_remove(state_dir: str, name: str) needs { std.sys.Fs } fails { BotError } {
     save_mcp_servers(state_dir, remove_mcp_server(load_mcp_servers(state_dir)?, name))?
