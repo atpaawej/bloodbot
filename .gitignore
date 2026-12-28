@@ -8,3 +8,5 @@
 *.obj
 /bloodbot
 build/
+.wrangler/
+__pycache__/

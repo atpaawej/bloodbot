@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>bloodbot — a stupidly light agent for your terminal</title>
+  <meta name="description" content="One 2.3 MB native binary built in Blood. Starts in 22.5 ms, keeps your normal scrollback, and connects to any model.">
+  <meta name="theme-color" content="#0a0a0a">
+  <link rel="icon" type="image/png" href="assets/bloodbot-bat.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:ital,wght@0,400;0,500;0,700;1,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <svg width="0" height="0" class="ink-defs" aria-hidden="true">
+    <defs>
+      <filter id="bb-stamp" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB">
+        <feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="7" result="n" />
+        <feDisplacementMap in="SourceGraphic" in2="n" scale="3.0" xChannelSelector="R" yChannelSelector="G" />
+      </filter>
+      <filter id="bb-stamp-2" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB">
+        <feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="19" result="n" />
+        <feDisplacementMap in="SourceGraphic" in2="n" scale="3.0" xChannelSelector="R" yChannelSelector="G" />
+      </filter>
+      <filter id="bb-stamp-3" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB">
+        <feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="31" result="n" />
+        <feDisplacementMap in="SourceGraphic" in2="n" scale="3.0" xChannelSelector="R" yChannelSelector="G" />
+      </filter>
+      <filter id="bb-stamp-4" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB">
+        <feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="43" result="n" />
+        <feDisplacementMap in="SourceGraphic" in2="n" scale="3.0" xChannelSelector="R" yChannelSelector="G" />
+      </filter>
+    </defs>
+  </svg>
+  <div class="ink-grain" aria-hidden="true"></div>
+
+  <nav class="corner-nav" aria-label="Primary">
+    <a href="#commands">commands</a>
+    <span class="corner-rule" aria-hidden="true"></span>
+    <a href="https://github.com/atpaawej/bloodbot" target="_blank" rel="noopener">github</a>
+  </nav>
+
+  <div class="sheet">
+    <header class="hero" id="top">
+      <div class="hero-glow" aria-hidden="true"></div>
+
+      <h1 class="hero-mark">
+        <img src="assets/bloodbot-logo.png" alt="bloodbot" width="1695" height="298">
+      </h1>
+
+      <p class="hero-lead">
+        a <span class="stamp s1">stupidly light</span> coding agent for your terminal.<br>
+        <span class="stamp s2">2.3 MB native binary</span> built in <span class="stamp s3">Blood</span> with <span class="stamp s4">typed effects</span>.<br>
+        <span class="lead-dim">keeps your normal scrollback. no background daemon.</span>
+      </p>
+
+      <p class="hero-warn">
+        <span class="warn-red">early alpha.</span> prebuilt for Linux x86_64 and macOS arm64; use WSL on Windows.
+      </p>
+
+      <div class="install">
+        <div class="inline-tabs install-tabs" role="tablist" aria-label="Install method">
+          <button class="inline-tab is-active" role="tab" aria-selected="true" data-install-tab="terminal" type="button">terminal</button>
+          <button class="inline-tab" role="tab" aria-selected="false" data-install-tab="agent" type="button">agent</button>
+          <span class="tab-ink" id="install-ink" aria-hidden="true"></span>
+        </div>
+
+        <div class="install-box">
+          <div class="install-panel is-active" data-install-panel="terminal">
+            <pre><code id="cmd-terminal">curl -fsSL <span class="url-red">https://raw.githubusercontent.com/atpaawej/bloodbot/main/install.sh</span> | sh
+bloodbot</code></pre>
+            <button class="copy-action" type="button" data-copy-target="cmd-terminal">copy</button>
+          </div>
+          <div class="install-panel" data-install-panel="agent" hidden>
+            <pre><code id="cmd-agent">Install bloodbot from <span class="url-red">https://github.com/atpaawej/bloodbot</span> and verify with bloodbot --help.</code></pre>
+            <button class="copy-action" type="button" data-copy-target="cmd-agent">copy</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="hero-actions">
+        <a class="gh-btn" href="https://github.com/atpaawej/bloodbot" target="_blank" rel="noopener">
+          <svg class="star-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 .25a.75.75 0 0 1 .673.418l1.882 3.815 4.21.612a.75.75 0 0 1 .416 1.279l-3.046 2.97.719 4.192a.751.751 0 0 1-1.088.791L8 12.347l-3.766 1.98a.75.75 0 0 1-1.088-.79l.72-4.194L.818 6.374a.75.75 0 0 1 .416-1.28l4.21-.611L7.327.668A.75.75 0 0 1 8 .25Z"/>
+          </svg>
+          <span>Star on GitHub</span>
+        </a>
+        <a class="red-link" href="#demo">Watch demo ↗</a>
+        <a class="red-link" href="#benchmarks">Benchmarks ↗</a>
+      </div>
+    </header>
+
+    <main>
+      <!-- BENCHMARKS (blood-lang.org hatched-track table) -->
+      <section class="band" id="benchmarks">
+        <div class="rail">
+          <h2 class="rail-head">really fast</h2>
+          <p class="rail-copy">
+            <span class="stamp s2" id="bench-pill">457×</span> faster cold start to the first POST than Hermes Agent v0.23.6.
+          </p>
+          <p class="rail-foot">
+            local HTTP stand-in · zero API calls<br>
+            <code>tools/bench/TRACK_A_RESULTS.md</code>
+          </p>
+        </div>
+
+        <div class="stage">
+          <div class="inline-tabs bench-tabs" role="tablist" aria-label="Benchmark group">
+            <button class="inline-tab is-active" role="tab" aria-selected="true" data-bench-group="latency" type="button">latency</button>
+            <button class="inline-tab" role="tab" aria-selected="false" data-bench-group="footprint" type="button">footprint</button>
+            <span class="tab-ink" id="bench-ink" aria-hidden="true"></span>
+          </div>
+
+          <div class="bench-table-wrap">
+            <div class="bench-cols">
+              <span>benchmark</span>
+              <span class="bench-col-bar"><span class="legend-bb">bloodbot</span><span class="legend-hm">hermes v0.23.6 (100%)</span></span>
+              <span class="bench-col-num">bloodbot</span>
+              <span class="bench-col-num">hermes</span>
+            </div>
+            <div class="bench-rows" id="bench-rows"></div>
+          </div>
+
+          <p class="footnote">
+            With a crowded default <code>HOME</code>, bloodbot injects the full <code>~/.agents/skills/</code> index (95.4 KB on turn 1 vs 8.3 KB with a clean <code>HOME</code>).
+            Pre-flight HTTP: 0 GET and 0 probe POST for bloodbot vs 5–6 GET and 1 probe POST for Hermes.
+            Hermes returned 368 B on the 40 KB shell test; raw body not inspected.
+            Run <code>python3 tools/bench/track_a_vs_hermes.py</code> to reproduce.
+          </p>
+        </div>
+      </section>
+
+      <!-- DEMO -->
+      <section class="band" id="demo">
+        <div class="rail">
+          <h2 class="rail-head">demo</h2>
+          <p class="rail-copy">
+            73 seconds in a Linux terminal: build <code>ports</code>, a small Ubuntu CLI in Blood. Reads the docs, fixes a failing check, and passes 9 tests.
+          </p>
+          <div class="chapter-list" aria-label="Demo chapters">
+            <button class="chapter-btn is-active" type="button" data-seek="0">
+              <span class="chap-t">0:00</span>
+              <span>launch &amp; prompt</span>
+            </button>
+            <button class="chapter-btn" type="button" data-seek="4">
+              <span class="chap-t">0:04</span>
+              <span>live tool calls</span>
+            </button>
+            <button class="chapter-btn" type="button" data-seek="40">
+              <span class="chap-t">0:40</span>
+              <span>check, fail, fix</span>
+            </button>
+            <button class="chapter-btn" type="button" data-seek="68">
+              <span class="chap-t">1:08</span>
+              <span>9 passed, 0 lint</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="stage">
+          <figure class="demo-figure">
+            <div class="demo-chrome">
+              <span>bloodbot — ~/test — openai-codex · gpt-6.1-sol</span>
+              <span class="demo-state" id="video-status">ready</span>
+            </div>
+            <video
+              id="demo-video"
+              src="assets/bloodbot-demo.mp4"
+              poster="assets/demo-poster.jpg"
+              controls
+              preload="metadata"
+              playsinline
+            >
+              Your browser does not support embedded video.
+              <a href="assets/bloodbot-demo.mp4">Download bloodbot-demo.mp4</a>.
+            </video>
+            <figcaption class="footnote">
+              Recorded in a Linux terminal running <code>openai-codex · gpt-6.1-sol</code>.
+            </figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <!-- SCROLLBACK -->
+      <section class="band" id="scrollback">
+        <div class="rail">
+          <h2 class="rail-head">keeps scrollback</h2>
+          <p class="rail-copy">
+            No alternate-screen takeover. Finished messages print once, and unchanged live rows emit <span class="stamp s3">0 bytes</span>.
+          </p>
+          <p class="rail-copy">
+            Scripted preview: start a sample turn, then type another message to see it queue in memory.
+          </p>
+          <div class="rail-actions">
+            <button class="text-btn" id="tui-trigger" type="button">Run sample turn</button>
+            <button class="text-btn muted" id="tui-reset" type="button">Clear log</button>
+          </div>
+        </div>
+
+        <div class="stage">
+          <div class="tui-strip" aria-label="Scripted inline scrollback preview">
+            <div class="tui-log" id="tui-log">
+              <div class="tui-head">
+                <img src="assets/bloodbot-bat.png" alt="" height="18">
+                <span class="tui-brand">bloodbot</span>
+                <span class="muted">scripted preview · not connected to a model</span>
+              </div>
+              <div class="tui-line is-prompt">&gt; add a smoke test and check the build</div>
+              <div class="tui-line is-tool">@ Read(package.blood) <span class="muted">20 lines</span></div>
+              <div class="tui-line is-tool">@ Bash(blood check) <span class="muted">ok</span></div>
+              <div class="tui-line is-tool">@ Bash(blood test) <span class="muted">9 passed</span></div>
+              <div class="tui-line is-reply">clean build, 9 tests passing. no alt-screen harmed.</div>
+            </div>
+            <div class="tui-status">
+              <span class="tui-dot" id="tui-dot" aria-hidden="true"></span>
+              <span id="tui-verb">idle.</span>
+              <span class="muted tui-timer" id="tui-timer"></span>
+            </div>
+            <form class="tui-form" id="tui-form">
+              <span class="tui-gt">&gt;</span>
+              <input
+                id="tui-input"
+                type="text"
+                placeholder="type while it works and press enter…"
+                autocomplete="off"
+                aria-label="Simulate sending a message"
+              >
+              <span class="tui-queued" id="tui-queue" hidden>queued: 0</span>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- FEATURES -->
+      <section class="band" id="capabilities">
+        <div class="rail">
+          <h2 class="rail-head">no bloat</h2>
+          <p class="rail-copy">
+            No permission policy layer or messaging gateways. Connect a model, point it at a folder, and work.
+          </p>
+          <div class="inline-tabs stack-tabs" role="tablist" aria-label="Features">
+            <button class="inline-tab is-active" role="tab" aria-selected="true" data-cap-tab="providers" type="button">providers</button>
+            <button class="inline-tab" role="tab" aria-selected="false" data-cap-tab="mcp" type="button">mcp</button>
+            <button class="inline-tab" role="tab" aria-selected="false" data-cap-tab="skills" type="button">skills</button>
+            <button class="inline-tab" role="tab" aria-selected="false" data-cap-tab="history" type="button">history</button>
+          </div>
+        </div>
+
+        <div class="stage">
+          <div class="swap-panel is-active" data-cap-panel="providers">
+            <p class="stage-lead">
+              Run <code>/providers</code> to sign in, paste a key, or point at any OpenAI-compatible URL.
+              Live model lists fetch once and save locally.
+            </p>
+            <ul class="plain-list">
+              <li><span>OpenAI</span><span class="muted">Codex OAuth or API key</span></li>
+              <li><span>Anthropic</span><span class="muted">API key</span></li>
+              <li><span>xAI · Grok</span><span class="muted">API key</span></li>
+              <li><span>OpenRouter</span><span class="muted">API key</span></li>
+              <li><span>Google Gemini</span><span class="muted">API key</span></li>
+              <li><span>DeepSeek</span><span class="muted">API key</span></li>
+              <li><span>Groq</span><span class="muted">API key</span></li>
+              <li><span>Mistral</span><span class="muted">API key</span></li>
+              <li><span>Ollama</span><span class="muted">local</span></li>
+              <li class="is-accent"><span>+ custom endpoint</span><span class="muted">any base URL</span></li>
+            </ul>
+          </div>
+
+          <div class="swap-panel" data-cap-panel="mcp" hidden>
+            <p class="stage-lead">
+              Add HTTP or stdio MCP servers from the CLI or inside <code>/mcp</code>.
+              Leave the token blank on HTTP servers that ask for auth and browser OAuth starts automatically.
+            </p>
+            <pre class="code-open"><code>bloodbot mcp add docs https://example.com/mcp
+bloodbot mcp add fs -- npx -y @modelcontextprotocol/server-filesystem .
+bloodbot mcp login docs</code></pre>
+          </div>
+
+          <div class="swap-panel" data-cap-panel="skills" hidden>
+            <p class="stage-lead">
+              Drop any <code>SKILL.md</code> into <code>.agents/skills</code> or <code>~/.agents/skills</code>.
+              It shows up immediately in the <code>/</code> menu.
+            </p>
+            <pre class="code-open"><code>.agents/skills/
+  verify/SKILL.md      → /verify
+  release/SKILL.md     → /release
+  write-docs/SKILL.md  → /write-docs</code></pre>
+          </div>
+
+          <div class="swap-panel" data-cap-panel="history" hidden>
+            <p class="stage-lead">
+              Threads are global, not locked to one repo. Search everything with <code>/memory</code>,
+              or rename, archive, and delete inside <code>/resume</code>.
+            </p>
+            <pre class="code-open"><code>bloodbot -c                           <span class="tk-c"># continue latest</span>
+bloodbot -r                           <span class="tk-c"># resume picker</span>
+bloodbot sessions list
+bloodbot sessions rename &lt;id&gt; "fix parser"
+bloodbot sessions archive &lt;id&gt;</code></pre>
+            <p class="footnote">
+              In <code>/resume</code>: <code>Ctrl+R</code> rename · <code>Ctrl+E</code> archive ·
+              <code>Ctrl+S</code> toggle archived · <code>Ctrl+D</code> twice to delete.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- EFFECTS -->
+      <section class="band" id="effects">
+        <div class="rail">
+          <h2 class="rail-head">effects</h2>
+          <p class="rail-copy">
+            <code>agent.blood</code> depends on <code>Llm</code>, <code>Ui</code>, <code>Store</code>, and <code>Tools</code> services.
+            Production wires the terminal and curl; tests swap in fakes.
+          </p>
+          <div class="inline-tabs eff-tabs" role="tablist" aria-label="Effect wiring">
+            <button class="inline-tab is-active" role="tab" aria-selected="true" data-eff-tab="main" type="button">main</button>
+            <button class="inline-tab" role="tab" aria-selected="false" data-eff-tab="test" type="button">test</button>
+            <span class="tab-ink" id="eff-ink" aria-hidden="true"></span>
+          </div>
+        </div>
+
+        <div class="stage">
+          <div class="code-meta">
+            <span id="eff-file">illustrative wiring · main</span>
+            <span class="muted" id="eff-note">terminal + libcurl (simplified)</span>
+          </div>
+          <pre class="code-open" id="eff-code"></pre>
+        </div>
+      </section>
+
+      <!-- COMMANDS -->
+      <section class="band" id="commands">
+        <div class="rail">
+          <h2 class="rail-head">commands</h2>
+          <p class="rail-copy">
+            Press <code>Esc</code> to stop a reply or close a menu. Press <code>Esc</code> twice to clear your draft.
+          </p>
+          <input
+            class="filter-line"
+            id="cmd-filter"
+            type="search"
+            placeholder="filter commands…"
+            aria-label="Filter commands"
+          >
+        </div>
+
+        <div class="stage">
+          <table class="cmd-table" id="cmd-table">
+            <thead>
+              <tr>
+                <th>command</th>
+                <th>alias</th>
+                <th>action</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><code>/help</code></td><td class="muted">—</td><td>show all commands</td></tr>
+              <tr><td><code>/models</code></td><td class="muted">—</td><td>pick a model from configured providers</td></tr>
+              <tr><td><code>/providers</code></td><td class="muted">—</td><td>switch providers, sign in, or add custom endpoint</td></tr>
+              <tr><td><code>/login</code></td><td class="muted">—</td><td>sign in to a provider</td></tr>
+              <tr><td><code>/logout</code></td><td class="muted">—</td><td>remove a saved credential</td></tr>
+              <tr><td><code>/new</code></td><td><code>/clear</code></td><td>start a fresh conversation</td></tr>
+              <tr><td><code>/resume</code></td><td><code>/sessions</code></td><td>search, rename, archive, delete, or resume threads</td></tr>
+              <tr><td><code>/fork</code></td><td class="muted">—</td><td>branch the current conversation</td></tr>
+              <tr><td><code>/undo</code></td><td class="muted">—</td><td>undo the last turn</td></tr>
+              <tr><td><code>/redo</code></td><td class="muted">—</td><td>restore the last undone turn</td></tr>
+              <tr><td><code>/rename</code></td><td><code>/title</code></td><td>rename the current conversation</td></tr>
+              <tr><td><code>/delete</code></td><td class="muted">—</td><td>delete a saved conversation</td></tr>
+              <tr><td><code>/mcp</code></td><td><code>/mcps</code></td><td>add, connect, inspect, or remove MCP servers</td></tr>
+              <tr><td><code>/skills</code></td><td class="muted">—</td><td>list installed skills</td></tr>
+              <tr><td><code>/memory</code></td><td class="muted">—</td><td>search past conversations</td></tr>
+              <tr><td><code>/status</code></td><td class="muted">—</td><td>show provider, model, session, and workspace</td></tr>
+              <tr><td><code>/compact</code></td><td class="muted">—</td><td>summarize history into a checkpoint</td></tr>
+              <tr><td><code>/quit</code></td><td><code>/exit</code></td><td>exit bloodbot</td></tr>
+            </tbody>
+          </table>
+          <p class="footnote" id="cmd-empty" hidden>No matching commands.</p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <img class="footer-bat" src="assets/bloodbot-bat.png" alt="" height="16">
+      <p class="colophon">
+        ©2026 <a href="https://github.com/atpaawej/bloodbot" target="_blank" rel="noopener">bloodbot</a> ·
+        built in <a href="https://blood-lang.org/" target="_blank" rel="noopener">Blood</a> ·
+        <a href="https://raw.githubusercontent.com/atpaawej/bloodbot/main/install.sh" target="_blank" rel="noopener">install.sh</a> ·
+        MIT
+      </p>
+    </footer>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
