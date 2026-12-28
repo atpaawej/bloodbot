@@ -1,0 +1,10 @@
+[
+  {
+    "name": "etch",
+    "transport": "stdio",
+    "url": "",
+    "command": ["etch", "mcp"],
+    "headers": [],
+    "disabled": false
+  }
+]

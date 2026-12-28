@@ -1,0 +1,9 @@
+{
+  "name": "etch",
+  "version": "0.1.1",
+  "description": "Fast local cross-session memory for coding agents via Etch MCP (BM25 + local semantic search)",
+  "skills": "skills",
+  "commands": "commands",
+  "instructions": "instructions",
+  "mcp": "mcp.json"
+}
