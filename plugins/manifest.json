@@ -4,13 +4,15 @@
     {
       "name": "agentonboard",
       "version": "0.1.0",
-      "category": "security",
+      "category": "identity",
       "description": "Agent identity and domain-scoped short-lived tokens via AgentOnboard MCP",
-      "auth": "api-key",
+      "auth": "oauth",
       "transport": "http",
       "tags": [
         "auth",
         "identity",
+        "oauth",
+        "api-key",
         "tokens",
         "mcp"
       ]
@@ -195,6 +197,21 @@
         "docs",
         "github",
         "mcp"
+      ]
+    },
+    {
+      "name": "etch",
+      "version": "0.1.1",
+      "category": "memory",
+      "description": "Fast local cross-session memory for coding agents via Etch MCP (BM25 + local semantic search)",
+      "auth": "none",
+      "transport": "stdio",
+      "tags": [
+        "memory",
+        "mcp",
+        "search",
+        "bm25",
+        "semantic"
       ]
     },
     {
