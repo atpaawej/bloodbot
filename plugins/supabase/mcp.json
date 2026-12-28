@@ -1,0 +1,10 @@
+[
+  {
+    "name": "supabase",
+    "transport": "http",
+    "url": "https://mcp.supabase.com/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

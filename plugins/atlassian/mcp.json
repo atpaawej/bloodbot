@@ -1,0 +1,10 @@
+[
+  {
+    "name": "atlassian",
+    "transport": "http",
+    "url": "https://mcp.atlassian.com/v2/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

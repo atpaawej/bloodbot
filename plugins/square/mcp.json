@@ -1,0 +1,10 @@
+[
+  {
+    "name": "square",
+    "transport": "http",
+    "url": "https://mcp.squareup.com/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

@@ -1,0 +1,10 @@
+[
+  {
+    "name": "sentry",
+    "transport": "http",
+    "url": "https://mcp.sentry.dev/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

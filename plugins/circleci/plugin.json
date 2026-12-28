@@ -1,0 +1,7 @@
+{
+  "name": "circleci",
+  "version": "0.1.0",
+  "description": "CircleCI MCP integration for pipelines, workflows, flaky tests, and build logs",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

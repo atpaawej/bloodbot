@@ -1,0 +1,7 @@
+{
+  "name": "sentry",
+  "version": "0.1.0",
+  "description": "Sentry MCP integration for errors, stack traces, issues, and releases",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

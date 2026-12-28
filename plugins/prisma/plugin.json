@@ -1,0 +1,7 @@
+{
+  "name": "prisma",
+  "version": "0.1.0",
+  "description": "Prisma MCP integration for Prisma Postgres provisioning, schema inspection, and backups",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

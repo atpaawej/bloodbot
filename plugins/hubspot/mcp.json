@@ -1,0 +1,10 @@
+[
+  {
+    "name": "hubspot",
+    "transport": "http",
+    "url": "https://mcp.hubspot.com",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

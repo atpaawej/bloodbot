@@ -1,0 +1,7 @@
+{
+  "name": "upstash",
+  "version": "0.1.0",
+  "description": "Upstash MCP integration for serverless Redis, QStash, Workflow, and Vector databases",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

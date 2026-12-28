@@ -1,0 +1,7 @@
+{
+  "name": "figma",
+  "version": "0.1.0",
+  "description": "Figma MCP integration for design inspection, frames, tokens, and assets",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

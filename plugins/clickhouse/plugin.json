@@ -1,0 +1,7 @@
+{
+  "name": "clickhouse",
+  "version": "0.1.0",
+  "description": "ClickHouse MCP server for analytical SQL queries, databases, tables, and schema inspection",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

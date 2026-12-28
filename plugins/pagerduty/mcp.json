@@ -1,0 +1,10 @@
+[
+  {
+    "name": "pagerduty",
+    "transport": "http",
+    "url": "https://mcp.pagerduty.com/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

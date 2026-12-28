@@ -1,0 +1,10 @@
+[
+  {
+    "name": "agentonboard",
+    "transport": "http",
+    "url": "https://agentonboard.xyz/api/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

@@ -1,0 +1,7 @@
+{
+  "name": "intercom",
+  "version": "0.1.0",
+  "description": "Intercom MCP integration for conversations, contacts, and help articles",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

@@ -1,0 +1,10 @@
+[
+  {
+    "name": "slack",
+    "transport": "http",
+    "url": "https://mcp.slack.com/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

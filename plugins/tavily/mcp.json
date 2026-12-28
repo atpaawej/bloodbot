@@ -1,0 +1,10 @@
+[
+  {
+    "name": "tavily",
+    "transport": "http",
+    "url": "https://mcp.tavily.com/mcp/",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

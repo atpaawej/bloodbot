@@ -1,0 +1,14 @@
+[
+  {
+    "name": "mongodb",
+    "transport": "stdio",
+    "url": "",
+    "command": [
+      "npx",
+      "-y",
+      "mongodb-mcp-server"
+    ],
+    "headers": [],
+    "disabled": false
+  }
+]

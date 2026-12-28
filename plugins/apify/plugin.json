@@ -1,0 +1,7 @@
+{
+  "name": "apify",
+  "version": "0.1.0",
+  "description": "Apify MCP integration for web scrapers, Actors, and datasets",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

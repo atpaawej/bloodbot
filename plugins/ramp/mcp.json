@@ -1,0 +1,10 @@
+[
+  {
+    "name": "ramp",
+    "transport": "http",
+    "url": "https://mcp.ramp.com/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

@@ -1,0 +1,7 @@
+{
+  "name": "stripe",
+  "version": "0.1.0",
+  "description": "Stripe MCP integration for payments, customers, invoices, and subscriptions",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

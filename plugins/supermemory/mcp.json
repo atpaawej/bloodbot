@@ -1,0 +1,10 @@
+[
+  {
+    "name": "supermemory",
+    "transport": "http",
+    "url": "https://mcp.supermemory.ai/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

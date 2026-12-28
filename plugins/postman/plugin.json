@@ -1,0 +1,7 @@
+{
+  "name": "postman",
+  "version": "0.1.0",
+  "description": "Postman MCP integration for collections, API specs, and environments",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

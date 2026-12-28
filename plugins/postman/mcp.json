@@ -1,0 +1,10 @@
+[
+  {
+    "name": "postman",
+    "transport": "http",
+    "url": "https://mcp.postman.com/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

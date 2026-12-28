@@ -2,13 +2,256 @@
   "version": "1",
   "plugins": [
     {
-      "name": "playwright",
+      "name": "agentonboard",
+      "version": "0.1.0",
+      "category": "security",
+      "description": "Agent identity and domain-scoped short-lived tokens via AgentOnboard MCP",
+      "auth": "api-key",
+      "transport": "http",
+      "tags": [
+        "auth",
+        "identity",
+        "tokens",
+        "mcp"
+      ]
+    },
+    {
+      "name": "algolia",
+      "version": "0.1.0",
+      "category": "search",
+      "description": "Algolia MCP integration for search indices, queries, rules, and analytics",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "algolia",
+        "search",
+        "indices",
+        "mcp"
+      ]
+    },
+    {
+      "name": "apify",
       "version": "0.1.0",
       "category": "browser",
-      "description": "Browser automation via Playwright MCP (navigate, snapshot, click, type, persistent profiles)",
-      "auth": "none",
+      "description": "Apify MCP integration for web scrapers, Actors, and datasets",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "apify",
+        "scraping",
+        "actors",
+        "mcp"
+      ]
+    },
+    {
+      "name": "asana",
+      "version": "0.1.0",
+      "category": "productivity",
+      "description": "Asana MCP integration for tasks, projects, sections, and status updates",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "asana",
+        "tasks",
+        "projects",
+        "mcp"
+      ]
+    },
+    {
+      "name": "atlassian",
+      "version": "0.1.0",
+      "category": "productivity",
+      "description": "Atlassian MCP integration for Jira issues, Confluence pages, and Opsgenie",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "atlassian",
+        "jira",
+        "confluence",
+        "mcp"
+      ]
+    },
+    {
+      "name": "browserbase",
+      "version": "0.1.0",
+      "category": "browser",
+      "description": "Browserbase MCP integration for cloud headless browser sessions",
+      "auth": "api-key",
+      "transport": "http",
+      "tags": [
+        "browserbase",
+        "browser",
+        "headless",
+        "mcp"
+      ]
+    },
+    {
+      "name": "buildkite",
+      "version": "0.1.0",
+      "category": "ci-cd",
+      "description": "Buildkite MCP integration for builds, pipelines, jobs, and build annotations",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "buildkite",
+        "ci",
+        "pipelines",
+        "mcp"
+      ]
+    },
+    {
+      "name": "circleci",
+      "version": "0.1.0",
+      "category": "ci-cd",
+      "description": "CircleCI MCP integration for pipelines, workflows, flaky tests, and build logs",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "circleci",
+        "ci",
+        "workflows",
+        "mcp"
+      ]
+    },
+    {
+      "name": "clickhouse",
+      "version": "0.1.0",
+      "category": "data",
+      "description": "ClickHouse MCP server for analytical SQL queries, databases, tables, and schema inspection",
+      "auth": "env",
       "transport": "stdio",
-      "tags": ["browser", "automation", "playwright", "mcp"]
+      "tags": [
+        "clickhouse",
+        "sql",
+        "analytics",
+        "mcp"
+      ]
+    },
+    {
+      "name": "cloudflare",
+      "version": "0.1.0",
+      "category": "cloud",
+      "description": "Cloudflare MCP integration for Workers, KV, R2, D1, DNS, and account diagnostics",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "cloudflare",
+        "workers",
+        "dns",
+        "mcp"
+      ]
+    },
+    {
+      "name": "contentful",
+      "version": "0.1.0",
+      "category": "cms",
+      "description": "Contentful MCP integration for spaces, entries, and content models",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "contentful",
+        "cms",
+        "content",
+        "mcp"
+      ]
+    },
+    {
+      "name": "context7",
+      "version": "0.1.0",
+      "category": "docs",
+      "description": "Context7 MCP integration for up-to-date library documentation and code examples",
+      "auth": "none",
+      "transport": "http",
+      "tags": [
+        "context7",
+        "docs",
+        "libraries",
+        "mcp"
+      ]
+    },
+    {
+      "name": "datadog",
+      "version": "0.1.0",
+      "category": "observability",
+      "description": "Datadog MCP integration for metrics, logs, traces, and monitors",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "datadog",
+        "metrics",
+        "logs",
+        "mcp"
+      ]
+    },
+    {
+      "name": "deepwiki",
+      "version": "0.1.0",
+      "category": "docs",
+      "description": "DeepWiki MCP integration for public GitHub repository documentation and architecture Q&A",
+      "auth": "none",
+      "transport": "http",
+      "tags": [
+        "deepwiki",
+        "docs",
+        "github",
+        "mcp"
+      ]
+    },
+    {
+      "name": "exa",
+      "version": "0.1.0",
+      "category": "search",
+      "description": "Exa MCP integration for neural web search and code context",
+      "auth": "none",
+      "transport": "http",
+      "tags": [
+        "exa",
+        "search",
+        "web",
+        "mcp"
+      ]
+    },
+    {
+      "name": "figma",
+      "version": "0.1.0",
+      "category": "design",
+      "description": "Figma MCP integration for design inspection, frames, tokens, and assets",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "figma",
+        "design",
+        "ui",
+        "mcp"
+      ]
+    },
+    {
+      "name": "firecrawl",
+      "version": "0.1.0",
+      "category": "browser",
+      "description": "Firecrawl MCP integration for web scraping, crawling, and markdown extraction",
+      "auth": "none",
+      "transport": "http",
+      "tags": [
+        "firecrawl",
+        "scraping",
+        "crawling",
+        "mcp"
+      ]
+    },
+    {
+      "name": "frontend-design",
+      "version": "0.1.0",
+      "category": "design",
+      "description": "Distinctive, intentional UI and frontend design guidance (Claude Code frontend-design skill)",
+      "auth": "none",
+      "transport": "none",
+      "tags": [
+        "frontend",
+        "ui",
+        "design",
+        "skills"
+      ]
     },
     {
       "name": "github",
@@ -17,16 +260,84 @@
       "description": "GitHub MCP integration for issues, pull requests, repository search, and code review",
       "auth": "oauth",
       "transport": "http",
-      "tags": ["github", "git", "prs", "issues", "mcp"]
+      "tags": [
+        "github",
+        "git",
+        "prs",
+        "issues",
+        "mcp"
+      ]
     },
     {
-      "name": "notion",
+      "name": "gitlab",
       "version": "0.1.0",
-      "category": "productivity",
-      "description": "Notion MCP integration for searching, reading, and updating pages and databases",
+      "category": "engineering",
+      "description": "GitLab MCP server for issues, merge requests, repositories, and CI pipelines",
+      "auth": "env",
+      "transport": "stdio",
+      "tags": [
+        "gitlab",
+        "git",
+        "mrs",
+        "ci",
+        "mcp"
+      ]
+    },
+    {
+      "name": "grafana",
+      "version": "0.1.0",
+      "category": "observability",
+      "description": "Grafana Cloud MCP integration for dashboards, PromQL/LogQL queries, and alerts",
       "auth": "oauth",
       "transport": "http",
-      "tags": ["notion", "docs", "notes", "databases", "mcp"]
+      "tags": [
+        "grafana",
+        "dashboards",
+        "metrics",
+        "mcp"
+      ]
+    },
+    {
+      "name": "hubspot",
+      "version": "0.1.0",
+      "category": "crm",
+      "description": "HubSpot MCP integration for CRM contacts, companies, deals, and tickets",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "hubspot",
+        "crm",
+        "sales",
+        "mcp"
+      ]
+    },
+    {
+      "name": "huggingface",
+      "version": "0.1.0",
+      "category": "ai",
+      "description": "Hugging Face Hub MCP integration for models, datasets, papers, and Spaces",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "huggingface",
+        "models",
+        "datasets",
+        "mcp"
+      ]
+    },
+    {
+      "name": "intercom",
+      "version": "0.1.0",
+      "category": "support",
+      "description": "Intercom MCP integration for conversations, contacts, and help articles",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "intercom",
+        "support",
+        "conversations",
+        "mcp"
+      ]
     },
     {
       "name": "linear",
@@ -35,16 +346,462 @@
       "description": "Linear MCP integration for issues, projects, cycles, and team triage workflows",
       "auth": "oauth",
       "transport": "http",
-      "tags": ["linear", "issues", "projects", "triage", "mcp"]
+      "tags": [
+        "linear",
+        "issues",
+        "projects",
+        "triage",
+        "mcp"
+      ]
     },
     {
-      "name": "gmail",
+      "name": "matt-pocock-skills",
+      "version": "0.1.0",
+      "category": "engineering",
+      "description": "Opinionated engineering and productivity skills inspired by mattpocock/skills",
+      "auth": "none",
+      "transport": "none",
+      "tags": [
+        "engineering",
+        "skills",
+        "workflow",
+        "productivity"
+      ]
+    },
+    {
+      "name": "miro",
+      "version": "0.1.0",
+      "category": "design",
+      "description": "Miro MCP integration for boards, diagrams, sticky notes, and collaboration",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "miro",
+        "boards",
+        "diagrams",
+        "mcp"
+      ]
+    },
+    {
+      "name": "mongodb",
+      "version": "0.1.0",
+      "category": "data",
+      "description": "MongoDB MCP server for database queries, aggregations, indexes, and Atlas management",
+      "auth": "env",
+      "transport": "stdio",
+      "tags": [
+        "mongodb",
+        "database",
+        "nosql",
+        "mcp"
+      ]
+    },
+    {
+      "name": "neon",
+      "version": "0.1.0",
+      "category": "data",
+      "description": "Neon MCP integration for serverless Postgres projects, branching, SQL queries, and migrations",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "neon",
+        "postgres",
+        "database",
+        "mcp"
+      ]
+    },
+    {
+      "name": "netlify",
+      "version": "0.1.0",
+      "category": "cloud",
+      "description": "Netlify MCP integration for sites, builds, deploys, and environment variables",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "netlify",
+        "deploys",
+        "hosting",
+        "mcp"
+      ]
+    },
+    {
+      "name": "notion",
+      "version": "0.1.0",
+      "category": "productivity",
+      "description": "Notion MCP integration for searching, reading, and updating pages and databases",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "notion",
+        "docs",
+        "notes",
+        "databases",
+        "mcp"
+      ]
+    },
+    {
+      "name": "pagerduty",
+      "version": "0.1.0",
+      "category": "observability",
+      "description": "PagerDuty MCP integration for incidents, on-call schedules, and escalations",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "pagerduty",
+        "incidents",
+        "oncall",
+        "mcp"
+      ]
+    },
+    {
+      "name": "paypal",
+      "version": "0.1.0",
+      "category": "payments",
+      "description": "PayPal MCP integration for orders, invoices, disputes, and transactions",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "paypal",
+        "payments",
+        "invoices",
+        "mcp"
+      ]
+    },
+    {
+      "name": "plaid",
+      "version": "0.1.0",
+      "category": "payments",
+      "description": "Plaid MCP integration for dashboard diagnostics, integration logs, and API analytics",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "plaid",
+        "fintech",
+        "banking",
+        "mcp"
+      ]
+    },
+    {
+      "name": "playwright",
+      "version": "0.1.0",
+      "category": "browser",
+      "description": "Browser automation via Playwright MCP (navigate, snapshot, click, type, persistent profiles)",
+      "auth": "none",
+      "transport": "stdio",
+      "tags": [
+        "browser",
+        "automation",
+        "playwright",
+        "mcp"
+      ]
+    },
+    {
+      "name": "posthog",
+      "version": "0.1.0",
+      "category": "analytics",
+      "description": "PostHog MCP integration for analytics, insights, feature flags, and errors",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "posthog",
+        "analytics",
+        "flags",
+        "mcp"
+      ]
+    },
+    {
+      "name": "postman",
+      "version": "0.1.0",
+      "category": "engineering",
+      "description": "Postman MCP integration for collections, API specs, and environments",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "postman",
+        "api",
+        "collections",
+        "mcp"
+      ]
+    },
+    {
+      "name": "prisma",
+      "version": "0.1.0",
+      "category": "data",
+      "description": "Prisma MCP integration for Prisma Postgres provisioning, schema inspection, and backups",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "prisma",
+        "postgres",
+        "orm",
+        "mcp"
+      ]
+    },
+    {
+      "name": "qdrant",
+      "version": "0.1.0",
+      "category": "data",
+      "description": "Qdrant Cloud MCP integration for vector clusters, collections, points, and snapshots",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "qdrant",
+        "vector",
+        "search",
+        "mcp"
+      ]
+    },
+    {
+      "name": "railway",
+      "version": "0.1.0",
+      "category": "cloud",
+      "description": "Railway MCP integration for services, deployments, logs, and environment variables",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "railway",
+        "deploys",
+        "hosting",
+        "mcp"
+      ]
+    },
+    {
+      "name": "ramp",
+      "version": "0.1.0",
+      "category": "payments",
+      "description": "Ramp MCP integration for expenses, transactions, vendors, and policies",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "ramp",
+        "expenses",
+        "finance",
+        "mcp"
+      ]
+    },
+    {
+      "name": "sanity",
+      "version": "0.1.0",
+      "category": "cms",
+      "description": "Sanity MCP integration for content schemas, GROQ queries, and documents",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "sanity",
+        "cms",
+        "groq",
+        "mcp"
+      ]
+    },
+    {
+      "name": "semgrep",
+      "version": "0.1.0",
+      "category": "security",
+      "description": "Semgrep MCP integration for static analysis, security findings, and rules",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "semgrep",
+        "security",
+        "sast",
+        "mcp"
+      ]
+    },
+    {
+      "name": "sentry",
+      "version": "0.1.0",
+      "category": "observability",
+      "description": "Sentry MCP integration for errors, stack traces, issues, and releases",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "sentry",
+        "errors",
+        "traces",
+        "mcp"
+      ]
+    },
+    {
+      "name": "shopify",
+      "version": "0.1.0",
+      "category": "commerce",
+      "description": "Shopify MCP integration for store setup, catalog, orders, and Admin API",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "shopify",
+        "ecommerce",
+        "store",
+        "mcp"
+      ]
+    },
+    {
+      "name": "slack",
       "version": "0.1.0",
       "category": "communication",
-      "description": "Zero-API-key Gmail workflow using a persistent Playwright browser session",
-      "auth": "browser-session",
-      "transport": "none",
-      "tags": ["gmail", "email", "browser", "playwright"]
+      "description": "Slack MCP integration for channels, messages, search, and threads",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "slack",
+        "chat",
+        "messages",
+        "mcp"
+      ]
+    },
+    {
+      "name": "snyk",
+      "version": "0.1.0",
+      "category": "security",
+      "description": "Snyk MCP integration for dependency and code vulnerability scanning",
+      "auth": "env",
+      "transport": "stdio",
+      "tags": [
+        "snyk",
+        "security",
+        "vulnerabilities",
+        "mcp"
+      ]
+    },
+    {
+      "name": "sonarqube",
+      "version": "0.1.0",
+      "category": "security",
+      "description": "SonarQube Cloud MCP integration for code quality, security hotspots, and coverage",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "sonarqube",
+        "quality",
+        "security",
+        "mcp"
+      ]
+    },
+    {
+      "name": "square",
+      "version": "0.1.0",
+      "category": "payments",
+      "description": "Square MCP integration for catalog, orders, payments, and inventory",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "square",
+        "payments",
+        "pos",
+        "mcp"
+      ]
+    },
+    {
+      "name": "stripe",
+      "version": "0.1.0",
+      "category": "payments",
+      "description": "Stripe MCP integration for payments, customers, invoices, and subscriptions",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "stripe",
+        "payments",
+        "billing",
+        "mcp"
+      ]
+    },
+    {
+      "name": "supabase",
+      "version": "0.1.0",
+      "category": "data",
+      "description": "Supabase MCP integration for Postgres databases, auth, storage, and Edge Functions",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "supabase",
+        "postgres",
+        "auth",
+        "mcp"
+      ]
+    },
+    {
+      "name": "supermemory",
+      "version": "0.1.0",
+      "category": "memory",
+      "description": "Persistent cross-session memory via Supermemory remote MCP",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "supermemory",
+        "memory",
+        "context",
+        "mcp"
+      ]
+    },
+    {
+      "name": "tavily",
+      "version": "0.1.0",
+      "category": "search",
+      "description": "Tavily MCP integration for web search and content extraction",
+      "auth": "none",
+      "transport": "http",
+      "tags": [
+        "tavily",
+        "search",
+        "web",
+        "mcp"
+      ]
+    },
+    {
+      "name": "terraform",
+      "version": "0.1.0",
+      "category": "cloud",
+      "description": "HCP Terraform MCP integration for workspaces, runs, state, and module registries",
+      "auth": "api-key",
+      "transport": "http",
+      "tags": [
+        "terraform",
+        "iac",
+        "infra",
+        "mcp"
+      ]
+    },
+    {
+      "name": "upstash",
+      "version": "0.1.0",
+      "category": "data",
+      "description": "Upstash MCP integration for serverless Redis, QStash, Workflow, and Vector databases",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "upstash",
+        "redis",
+        "qstash",
+        "mcp"
+      ]
+    },
+    {
+      "name": "vercel",
+      "version": "0.1.0",
+      "category": "cloud",
+      "description": "Vercel MCP integration for projects, deployments, build/runtime logs, and domains",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "vercel",
+        "deploys",
+        "hosting",
+        "mcp"
+      ]
+    },
+    {
+      "name": "webflow",
+      "version": "0.1.0",
+      "category": "cms",
+      "description": "Webflow MCP integration for sites, CMS collections, pages, and SEO",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": [
+        "webflow",
+        "cms",
+        "sites",
+        "mcp"
+      ]
     }
   ]
 }

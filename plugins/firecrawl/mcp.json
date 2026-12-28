@@ -1,0 +1,10 @@
+[
+  {
+    "name": "firecrawl",
+    "transport": "http",
+    "url": "https://mcp.firecrawl.dev/v2/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

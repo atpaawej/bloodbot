@@ -2,6 +2,27 @@
 
 Before shipping any change, run `bash tools/ci/verify.sh` and record exact observed results here. A passing `blood check` or unit test is never **proof** — every affected surface must be exercised with a real pass.
 
+## Expanded 57-plugin catalog (`gmail` removed) — 2026-12-28
+
+Rebuilt `plugins/manifest.json` from all 57 plugin directories (`gmail` removed) and validated against `tools/check_plugins.py`, `bash tools/ci/verify.sh`, and an isolated CLI smoke pass (`BLOODBOT_WORKSPACE`/`BLOODBOT_STATE_DIR` temp dirs with `BLOODBOT_BUNDLED_PLUGINS_DIR=/home/aawej/bloodbot/plugins`).
+
+```text
+check_skills: OK (10 skills, 10 manifest entries, 10 core, 0 scripts checked)
+check_plugins: OK (57 plugins, 57 manifest entries, 55 mcp.json validated)
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=277 executed=35 passed=277 failed=0 skipped=0 refused=0 cached=242
+ok: built bloodbot.main -> build/bloodbot
+15/15 scenarios passed
+EXIT_CODE=0
+```
+
+- **CLI smoke pass:** `plugins catalog` reported `Plugin catalog (57):`, excluded `gmail`, and included `playwright`, `supermemory`, `neon`, `supabase`, `agentonboard`, `frontend-design`, and `matt-pocock-skills`.
+- **Install/inspect/remove proof:** `supermemory` (`Skills: 1`, `MCP: 1`, `Status: enabled`) and `matt-pocock-skills` (`Skills: 8`, `MCP: 0`, `Status: enabled`) installed, inspected, and removed cleanly.
+- **Not verified:** live OAuth/API-key auth and remote MCP tool calls against third-party hosted services.
+
 ## Reproduce
 
 ```sh

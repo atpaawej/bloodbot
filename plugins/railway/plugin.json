@@ -1,0 +1,7 @@
+{
+  "name": "railway",
+  "version": "0.1.0",
+  "description": "Railway MCP integration for services, deployments, logs, and environment variables",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

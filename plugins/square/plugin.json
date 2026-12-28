@@ -1,0 +1,7 @@
+{
+  "name": "square",
+  "version": "0.1.0",
+  "description": "Square MCP integration for catalog, orders, payments, and inventory",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

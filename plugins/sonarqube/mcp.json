@@ -1,0 +1,10 @@
+[
+  {
+    "name": "sonarqube",
+    "transport": "http",
+    "url": "https://api.sonarcloud.io/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

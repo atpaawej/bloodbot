@@ -1,0 +1,7 @@
+{
+  "name": "buildkite",
+  "version": "0.1.0",
+  "description": "Buildkite MCP integration for builds, pipelines, jobs, and build annotations",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

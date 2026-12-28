@@ -1,0 +1,10 @@
+[
+  {
+    "name": "contentful",
+    "transport": "http",
+    "url": "https://mcp.contentful.com/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

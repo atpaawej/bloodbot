@@ -1,0 +1,10 @@
+[
+  {
+    "name": "intercom",
+    "transport": "http",
+    "url": "https://mcp.intercom.com/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

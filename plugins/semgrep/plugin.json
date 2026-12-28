@@ -1,0 +1,7 @@
+{
+  "name": "semgrep",
+  "version": "0.1.0",
+  "description": "Semgrep MCP integration for static analysis, security findings, and rules",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

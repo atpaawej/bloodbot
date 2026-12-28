@@ -1,0 +1,10 @@
+[
+  {
+    "name": "snyk",
+    "transport": "stdio",
+    "url": "",
+    "command": ["npx", "-y", "snyk@latest", "mcp", "-t", "stdio"],
+    "headers": [],
+    "disabled": false
+  }
+]

@@ -1,0 +1,7 @@
+{
+  "name": "exa",
+  "version": "0.1.0",
+  "description": "Exa MCP integration for neural web search and code context",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

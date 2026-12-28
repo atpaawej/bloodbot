@@ -1,0 +1,7 @@
+{
+  "name": "tavily",
+  "version": "0.1.0",
+  "description": "Tavily MCP integration for web search and content extraction",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

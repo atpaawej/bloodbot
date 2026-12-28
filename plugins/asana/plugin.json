@@ -1,0 +1,7 @@
+{
+  "name": "asana",
+  "version": "0.1.0",
+  "description": "Asana MCP integration for tasks, projects, sections, and status updates",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

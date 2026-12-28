@@ -1,6 +1,0 @@
-{
-  "name": "gmail",
-  "version": "0.1.0",
-  "description": "Zero-API-key Gmail workflow using a persistent Playwright browser session",
-  "skills": "skills"
-}

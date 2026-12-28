@@ -1,0 +1,7 @@
+{
+  "name": "gitlab",
+  "version": "0.1.0",
+  "description": "GitLab MCP server for issues, merge requests, repositories, and CI pipelines",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

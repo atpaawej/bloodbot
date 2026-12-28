@@ -1,0 +1,7 @@
+{
+  "name": "neon",
+  "version": "0.1.0",
+  "description": "Neon MCP integration for serverless Postgres projects, branching, SQL queries, and migrations",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

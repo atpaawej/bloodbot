@@ -1,0 +1,7 @@
+{
+  "name": "sonarqube",
+  "version": "0.1.0",
+  "description": "SonarQube Cloud MCP integration for code quality, security hotspots, and coverage",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

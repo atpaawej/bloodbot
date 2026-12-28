@@ -1,0 +1,10 @@
+[
+  {
+    "name": "buildkite",
+    "transport": "http",
+    "url": "https://mcp.buildkite.com/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

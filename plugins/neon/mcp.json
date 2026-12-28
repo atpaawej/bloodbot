@@ -1,0 +1,10 @@
+[
+  {
+    "name": "neon",
+    "transport": "http",
+    "url": "https://mcp.neon.tech/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

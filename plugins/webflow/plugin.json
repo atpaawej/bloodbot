@@ -1,0 +1,7 @@
+{
+  "name": "webflow",
+  "version": "0.1.0",
+  "description": "Webflow MCP integration for sites, CMS collections, pages, and SEO",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

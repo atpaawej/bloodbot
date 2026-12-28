@@ -1,0 +1,10 @@
+[
+  {
+    "name": "cloudflare",
+    "transport": "http",
+    "url": "https://mcp.cloudflare.com/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

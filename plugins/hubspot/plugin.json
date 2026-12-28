@@ -1,0 +1,7 @@
+{
+  "name": "hubspot",
+  "version": "0.1.0",
+  "description": "HubSpot MCP integration for CRM contacts, companies, deals, and tickets",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

@@ -1,0 +1,10 @@
+[
+  {
+    "name": "plaid",
+    "transport": "http",
+    "url": "https://api.dashboard.plaid.com/mcp/",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

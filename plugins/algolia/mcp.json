@@ -1,0 +1,10 @@
+[
+  {
+    "name": "algolia",
+    "transport": "http",
+    "url": "https://mcp.algolia.com/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

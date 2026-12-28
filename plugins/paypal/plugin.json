@@ -1,0 +1,7 @@
+{
+  "name": "paypal",
+  "version": "0.1.0",
+  "description": "PayPal MCP integration for orders, invoices, disputes, and transactions",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

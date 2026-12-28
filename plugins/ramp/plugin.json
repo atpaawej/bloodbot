@@ -1,0 +1,7 @@
+{
+  "name": "ramp",
+  "version": "0.1.0",
+  "description": "Ramp MCP integration for expenses, transactions, vendors, and policies",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

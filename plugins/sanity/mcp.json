@@ -1,0 +1,10 @@
+[
+  {
+    "name": "sanity",
+    "transport": "http",
+    "url": "https://mcp.sanity.io",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

@@ -1,0 +1,10 @@
+[
+  {
+    "name": "apify",
+    "transport": "http",
+    "url": "https://mcp.apify.com/",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

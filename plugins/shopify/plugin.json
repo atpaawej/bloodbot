@@ -1,0 +1,7 @@
+{
+  "name": "shopify",
+  "version": "0.1.0",
+  "description": "Shopify MCP integration for store setup, catalog, orders, and Admin API",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

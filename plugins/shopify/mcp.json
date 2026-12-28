@@ -1,0 +1,10 @@
+[
+  {
+    "name": "shopify",
+    "transport": "http",
+    "url": "https://setup.shopify.com/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

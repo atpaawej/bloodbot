@@ -1,0 +1,7 @@
+{
+  "name": "browserbase",
+  "version": "0.1.0",
+  "description": "Browserbase MCP integration for cloud headless browser sessions",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

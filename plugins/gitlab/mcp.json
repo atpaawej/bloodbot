@@ -1,0 +1,14 @@
+[
+  {
+    "name": "gitlab",
+    "transport": "stdio",
+    "url": "",
+    "command": [
+      "npx",
+      "-y",
+      "@modelcontextprotocol/server-gitlab"
+    ],
+    "headers": [],
+    "disabled": false
+  }
+]

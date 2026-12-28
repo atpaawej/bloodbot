@@ -1,0 +1,7 @@
+{
+  "name": "algolia",
+  "version": "0.1.0",
+  "description": "Algolia MCP integration for search indices, queries, rules, and analytics",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

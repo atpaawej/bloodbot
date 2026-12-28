@@ -1,0 +1,10 @@
+[
+  {
+    "name": "semgrep",
+    "transport": "http",
+    "url": "https://mcp.semgrep.ai/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

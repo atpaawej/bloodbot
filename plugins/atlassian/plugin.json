@@ -1,0 +1,7 @@
+{
+  "name": "atlassian",
+  "version": "0.1.0",
+  "description": "Atlassian MCP integration for Jira issues, Confluence pages, and Opsgenie",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

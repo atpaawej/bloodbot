@@ -1,0 +1,7 @@
+{
+  "name": "firecrawl",
+  "version": "0.1.0",
+  "description": "Firecrawl MCP integration for web scraping, crawling, and markdown extraction",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

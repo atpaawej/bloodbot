@@ -1,0 +1,7 @@
+{
+  "name": "miro",
+  "version": "0.1.0",
+  "description": "Miro MCP integration for boards, diagrams, sticky notes, and collaboration",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

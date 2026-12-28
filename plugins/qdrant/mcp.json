@@ -1,0 +1,10 @@
+[
+  {
+    "name": "qdrant",
+    "transport": "http",
+    "url": "https://api.cloud.qdrant.io/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

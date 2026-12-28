@@ -1,0 +1,7 @@
+{
+  "name": "sanity",
+  "version": "0.1.0",
+  "description": "Sanity MCP integration for content schemas, GROQ queries, and documents",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

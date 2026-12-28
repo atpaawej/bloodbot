@@ -1,0 +1,10 @@
+[
+  {
+    "name": "webflow",
+    "transport": "http",
+    "url": "https://mcp.webflow.com/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

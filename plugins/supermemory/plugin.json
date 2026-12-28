@@ -1,0 +1,7 @@
+{
+  "name": "supermemory",
+  "version": "0.1.0",
+  "description": "Persistent cross-session memory via Supermemory remote MCP",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

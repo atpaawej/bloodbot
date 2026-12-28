@@ -1,0 +1,13 @@
+[
+  {
+    "name": "clickhouse",
+    "transport": "stdio",
+    "url": "",
+    "command": [
+      "uvx",
+      "mcp-clickhouse"
+    ],
+    "headers": [],
+    "disabled": false
+  }
+]

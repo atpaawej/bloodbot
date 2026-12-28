@@ -1,0 +1,7 @@
+{
+  "name": "deepwiki",
+  "version": "0.1.0",
+  "description": "DeepWiki MCP integration for public GitHub repository documentation and architecture Q&A",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

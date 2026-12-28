@@ -1,0 +1,10 @@
+[
+  {
+    "name": "deepwiki",
+    "transport": "http",
+    "url": "https://mcp.deepwiki.com/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

@@ -1,0 +1,10 @@
+[
+  {
+    "name": "prisma",
+    "transport": "http",
+    "url": "https://mcp.prisma.io/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

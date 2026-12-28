@@ -1,0 +1,10 @@
+[
+  {
+    "name": "browserbase",
+    "transport": "http",
+    "url": "https://mcp.browserbase.com/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

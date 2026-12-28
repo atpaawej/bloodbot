@@ -1,0 +1,10 @@
+[
+  {
+    "name": "figma",
+    "transport": "http",
+    "url": "https://mcp.figma.com/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

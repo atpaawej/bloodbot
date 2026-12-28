@@ -1,0 +1,10 @@
+[
+  {
+    "name": "huggingface",
+    "transport": "http",
+    "url": "https://huggingface.co/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

@@ -1,0 +1,7 @@
+{
+  "name": "supabase",
+  "version": "0.1.0",
+  "description": "Supabase MCP integration for Postgres databases, auth, storage, and Edge Functions",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

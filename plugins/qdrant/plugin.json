@@ -1,0 +1,7 @@
+{
+  "name": "qdrant",
+  "version": "0.1.0",
+  "description": "Qdrant Cloud MCP integration for vector clusters, collections, points, and snapshots",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

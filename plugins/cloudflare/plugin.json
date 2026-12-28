@@ -1,0 +1,7 @@
+{
+  "name": "cloudflare",
+  "version": "0.1.0",
+  "description": "Cloudflare MCP integration for Workers, KV, R2, D1, DNS, and account diagnostics",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

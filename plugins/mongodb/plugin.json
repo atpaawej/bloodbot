@@ -1,0 +1,7 @@
+{
+  "name": "mongodb",
+  "version": "0.1.0",
+  "description": "MongoDB MCP server for database queries, aggregations, indexes, and Atlas management",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

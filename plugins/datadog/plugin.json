@@ -1,0 +1,7 @@
+{
+  "name": "datadog",
+  "version": "0.1.0",
+  "description": "Datadog MCP integration for metrics, logs, traces, and monitors",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

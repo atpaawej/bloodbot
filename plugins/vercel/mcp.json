@@ -1,0 +1,10 @@
+[
+  {
+    "name": "vercel",
+    "transport": "http",
+    "url": "https://mcp.vercel.com",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

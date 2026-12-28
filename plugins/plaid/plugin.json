@@ -1,0 +1,7 @@
+{
+  "name": "plaid",
+  "version": "0.1.0",
+  "description": "Plaid MCP integration for dashboard diagnostics, integration logs, and API analytics",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

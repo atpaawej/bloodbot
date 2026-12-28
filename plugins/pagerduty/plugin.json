@@ -1,0 +1,7 @@
+{
+  "name": "pagerduty",
+  "version": "0.1.0",
+  "description": "PagerDuty MCP integration for incidents, on-call schedules, and escalations",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

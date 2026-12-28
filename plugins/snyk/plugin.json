@@ -1,0 +1,7 @@
+{
+  "name": "snyk",
+  "version": "0.1.0",
+  "description": "Snyk MCP integration for dependency and code vulnerability scanning",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

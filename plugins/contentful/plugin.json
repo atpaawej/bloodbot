@@ -1,0 +1,7 @@
+{
+  "name": "contentful",
+  "version": "0.1.0",
+  "description": "Contentful MCP integration for spaces, entries, and content models",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

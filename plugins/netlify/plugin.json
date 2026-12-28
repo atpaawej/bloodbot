@@ -1,0 +1,7 @@
+{
+  "name": "netlify",
+  "version": "0.1.0",
+  "description": "Netlify MCP integration for sites, builds, deploys, and environment variables",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

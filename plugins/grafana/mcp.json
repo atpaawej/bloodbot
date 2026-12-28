@@ -1,0 +1,10 @@
+[
+  {
+    "name": "grafana",
+    "transport": "http",
+    "url": "https://mcp.grafana.com/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

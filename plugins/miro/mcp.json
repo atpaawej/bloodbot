@@ -1,0 +1,10 @@
+[
+  {
+    "name": "miro",
+    "transport": "http",
+    "url": "https://mcp.miro.com/",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

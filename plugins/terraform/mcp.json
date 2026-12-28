@@ -1,0 +1,12 @@
+[
+  {
+    "name": "terraform",
+    "transport": "http",
+    "url": "https://mcp.terraform.io/mcp",
+    "command": [],
+    "headers": [
+      "Authorization: Bearer ${TFE_TOKEN}"
+    ],
+    "disabled": false
+  }
+]

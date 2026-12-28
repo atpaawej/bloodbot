@@ -1,0 +1,7 @@
+{
+  "name": "grafana",
+  "version": "0.1.0",
+  "description": "Grafana Cloud MCP integration for dashboards, PromQL/LogQL queries, and alerts",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

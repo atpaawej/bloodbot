@@ -1,0 +1,7 @@
+{
+  "name": "agentonboard",
+  "version": "0.1.0",
+  "description": "Agent identity and domain-scoped short-lived tokens via AgentOnboard MCP",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

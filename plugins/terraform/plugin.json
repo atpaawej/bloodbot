@@ -1,0 +1,7 @@
+{
+  "name": "terraform",
+  "version": "0.1.0",
+  "description": "HCP Terraform MCP integration for workspaces, runs, state, and module registries",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}
