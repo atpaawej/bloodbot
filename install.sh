@@ -126,6 +126,19 @@ main() {
         printf 'Installed bundled skills to %s\n' "$SKILLS_DIR"
     fi
 
+    if [ -d "$tmp/plugins" ]; then
+        PLUGINS_DIR="${BLOODBOT_BUNDLED_PLUGINS_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/bloodbot/plugins}"
+        mkdir -p "$(dirname "$PLUGINS_DIR")"
+        rm -rf "$PLUGINS_DIR.new" "$PLUGINS_DIR.old"
+        cp -a "$tmp/plugins" "$PLUGINS_DIR.new"
+        if [ -e "$PLUGINS_DIR" ]; then
+            mv "$PLUGINS_DIR" "$PLUGINS_DIR.old"
+        fi
+        mv "$PLUGINS_DIR.new" "$PLUGINS_DIR"
+        rm -rf "$PLUGINS_DIR.old"
+        printf 'Installed bundled plugins to %s\n' "$PLUGINS_DIR"
+    fi
+
     case ":${PATH:-}:" in
         *":${INSTALL_DIR}:"*)
             ;;

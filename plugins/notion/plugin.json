@@ -1,0 +1,7 @@
+{
+  "name": "notion",
+  "version": "0.1.0",
+  "description": "Notion MCP integration for searching, reading, and updating pages and databases",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

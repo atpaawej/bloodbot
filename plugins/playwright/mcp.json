@@ -1,0 +1,10 @@
+[
+  {
+    "name": "playwright",
+    "transport": "stdio",
+    "url": "",
+    "command": ["npx", "-y", "@playwright/mcp@latest"],
+    "headers": [],
+    "disabled": false
+  }
+]

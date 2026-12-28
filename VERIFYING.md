@@ -1983,3 +1983,45 @@ PASS: memory_loop
   - `config get plugins.disabled`: `demo-pack`
   - `plugins enable demo-pack`: `Plugin demo-pack: enabled`
   - `plugins list` (after enable): `demo-pack v1.0.0 [user, enabled]`
+
+## Prebuilt plugins catalog & interactive `/plugins` picker (2026-12-28)
+
+- Exact `bash tools/ci/verify.sh` output (**exit 0**):
+
+```text
+check_skills: OK (10 skills, 10 manifest entries, 10 core, 0 scripts checked)
+check_plugins: OK (5 plugins, 5 manifest entries, 4 mcp.json validated)
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=277 executed=277 passed=277 failed=0 skipped=0 refused=0
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+PASS: mcp
+PASS: web_tools
+PASS: memory_loop
+15/15 scenarios passed
+```
+
+- **Bundled plugins CLI smoke pass** (temp `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR`, `BLOODBOT_BUNDLED_PLUGINS_DIR=/home/aawej/bloodbot/plugins`, removed after):
+  - `plugins catalog`: all 5 listed `[available]` (`playwright`, `github`, `notion`, `linear`, `gmail`)
+  - `plugins install playwright`: installed cleanly
+  - `plugins list`: `playwright v0.1.0 [user, enabled] — Browser automation via Playwright MCP (navigate, snapshot, click, type, persistent profiles) (skills: 1, commands: 0, instructions: 0, mcp: 1)`
+  - `plugins inspect playwright`: `Version: 0.1.0`, `Source: user`, `Status: enabled`, `Skills: 1`, `Commands: 0`, `Instructions: 0`, `MCP: 1`
+  - `plugins install github`: installed cleanly and printed `Note: run 'bloodbot mcp login github' or use /mcp to authenticate.`
+  - `plugins disable playwright`: `Plugin playwright: disabled`
+  - `plugins remove playwright`: `Removed plugin: playwright`
+  - `plugins remove github`: `Removed plugin: github`
+  - `plugins list` (after remove): `No plugins installed.`

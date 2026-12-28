@@ -1,0 +1,10 @@
+[
+  {
+    "name": "notion",
+    "transport": "http",
+    "url": "https://mcp.notion.com/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

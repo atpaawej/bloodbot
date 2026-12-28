@@ -37,6 +37,23 @@ pub struct LoadedPlugin {
     pub mcp_count: u64,
 }
 
+@derive(std.Eq, std.Json)
+pub struct CatalogPluginEntry {
+    pub name: str = "",
+    pub version: str = "",
+    pub category: str = "",
+    pub description: str = "",
+    pub auth: str = "",
+    pub transport: str = "",
+    pub tags: std.Vec<str> = [],
+}
+
+@derive(std.Eq, std.Json)
+pub struct PluginsManifest {
+    pub version: str = "",
+    pub plugins: std.Vec<CatalogPluginEntry> = [],
+}
+
 pub fn is_valid_plugin_name(name: str) -> bool {
     if name.is_empty() || name == "." || name == ".." {
         return false
@@ -520,4 +537,155 @@ pub fn format_plugin_inspect(p: LoadedPlugin) -> str {
     lines.push("Instructions: $instr_label")
     lines.push("MCP: $mcp_label")
     std.text.join(lines, "\n")
+}
+
+pub fn bundled_plugins_root() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("BLOODBOT_BUNDLED_PLUGINS_DIR") is .Some(dir) {
+        if !dir.is_empty() { return dir }
+    }
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(xdg) {
+        if !xdg.is_empty() {
+            return resolve_path(resolve_path(xdg, "bloodbot"), "plugins")
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if !home.is_empty() {
+            return resolve_path(resolve_path(resolve_path(resolve_path(home, ".local"), "share"), "bloodbot"), "plugins")
+        }
+    }
+    ""
+}
+
+pub fn load_plugins_catalog(bundled_root: str) -> PluginsManifest needs { std.sys.Fs } {
+    if bundled_root.is_empty() { return PluginsManifest {} }
+    let path = resolve_path(bundled_root, "manifest.json")
+    try {
+        if !std.sys.Fs.exists(path)? { return PluginsManifest {} }
+        std.json.decode<PluginsManifest>(std.sys.Fs.read_text(path)?)?
+    } catch {
+        std.sys.IoError { .. } => PluginsManifest {},
+        std.Malformed { .. } => PluginsManifest {},
+        std.json.Bad { .. } => PluginsManifest {},
+    }
+}
+
+fn copy_plugin_tree(src: str, dst: str) needs { std.sys.Fs } fails { BotError } {
+    try {
+        std.sys.Fs.make_dir_all(dst)?
+        let entries = std.sys.Fs.list(src)?
+        for entry in entries {
+            let src_path = resolve_path(src, entry.name)
+            let dst_path = resolve_path(dst, entry.name)
+            if entry.kind == std.sys.FileKind.Dir {
+                copy_plugin_tree(src_path, dst_path)?
+            } else {
+                let data = std.sys.Fs.read(src_path)?
+                std.sys.Fs.write(dst_path, data)?
+            }
+        }
+    } catch {
+        std.sys.IoError { .. } => fail bot_err("Failed to copy plugin directory from $src to $dst"),
+        BotError { message } => fail bot_err(message),
+    }
+}
+
+pub fn install_bundled_plugin(bundled_root: str, state_dir: str, name: str) -> str needs { std.sys.Fs } fails { BotError } {
+    if !is_valid_plugin_name(name) {
+        fail bot_err("Invalid plugin name '$name'")
+    }
+    if bundled_root.is_empty() {
+        fail bot_err("Bundled plugins directory is not configured")
+    }
+    if state_dir.is_empty() {
+        fail bot_err("State directory is not configured")
+    }
+    let src_dir = resolve_path(bundled_root, name)
+    let manifest_path = resolve_path(src_dir, "plugin.json")
+    if !plugin_path_exists(manifest_path) {
+        fail bot_err("Bundled plugin '$name' not found at $src_dir")
+    }
+    let plugins_dir = resolve_path(state_dir, "plugins")
+    let dst_dir = resolve_path(plugins_dir, name)
+    let tmp_dir = resolve_path(plugins_dir, ".installing-$name")
+    try {
+        std.sys.Fs.make_dir_all(plugins_dir)?
+        if std.sys.Fs.exists(tmp_dir)? {
+            std.sys.Fs.remove_tree(tmp_dir)?
+        }
+    } catch {
+        std.sys.IoError { .. } => fail bot_err("Failed to prepare plugins directory $plugins_dir"),
+    }
+    let copied = try {
+        copy_plugin_tree(src_dir, tmp_dir)?
+        true
+    } catch {
+        BotError { message } => {
+            try { std.sys.Fs.remove_tree(tmp_dir)? } catch { std.sys.IoError { .. } => () }
+            fail bot_err(message)
+        },
+    }
+    if copied {
+        try {
+            if std.sys.Fs.exists(dst_dir)? {
+                std.sys.Fs.remove_tree(dst_dir)?
+            }
+            std.sys.Fs.rename(tmp_dir, dst_dir)?
+        } catch {
+            std.sys.IoError { .. } => {
+                try { std.sys.Fs.remove_tree(tmp_dir)? } catch { std.sys.IoError { .. } => () }
+                fail bot_err("Failed to finalize plugin '$name' at $dst_dir")
+            },
+        }
+    }
+    dst_dir
+}
+
+pub fn remove_installed_plugin(state_dir: str, name: str) -> bool needs { std.sys.Fs } fails { BotError } {
+    if !is_valid_plugin_name(name) {
+        fail bot_err("Invalid plugin name '$name'")
+    }
+    if state_dir.is_empty() {
+        fail bot_err("State directory is not configured")
+    }
+    let dst_dir = resolve_path(resolve_path(state_dir, "plugins"), name)
+    let exists = try {
+        std.sys.Fs.exists(dst_dir)?
+    } catch {
+        std.sys.IoError { .. } => fail bot_err("Failed to check plugin '$name' at $dst_dir"),
+    }
+    if !exists {
+        return false
+    }
+    try {
+        std.sys.Fs.remove_tree(dst_dir)?
+    } catch {
+        std.sys.IoError { .. } => fail bot_err("Failed to remove plugin '$name' at $dst_dir"),
+    }
+    true
+}
+
+pub fn format_plugins_catalog(entries: std.Vec<CatalogPluginEntry>, installed: std.Vec<LoadedPlugin>) -> str {
+    if entries.is_empty() {
+        return "No bundled plugins catalog found.\n"
+    }
+    let out = "Plugin catalog (${entries.len()}):"
+    for entry in entries {
+        let status = match find_plugin_by_name(installed.clone(), entry.name) {
+            .Some(p) => if p.enabled { "[installed, enabled]" } else { "[installed, disabled]" },
+            .None => "[available]",
+        }
+        let ver = if entry.version.is_empty() { "" } else { " v${entry.version}" }
+        out.push("\n- ${entry.name}$ver $status")
+        let meta: std.Vec<str> = []
+        if !entry.transport.is_empty() { meta.push(entry.transport.clone()) }
+        if !entry.auth.is_empty() { meta.push(entry.auth.clone()) }
+        if !meta.is_empty() {
+            out.push(" (${std.text.join(meta, ", ")})")
+        }
+        if !entry.description.is_empty() {
+            out.push(" — ${entry.description}")
+        }
+    }
+    out.push("\n")
+    out
 }

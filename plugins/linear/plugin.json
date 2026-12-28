@@ -1,0 +1,7 @@
+{
+  "name": "linear",
+  "version": "0.1.0",
+  "description": "Linear MCP integration for issues, projects, cycles, and team triage workflows",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

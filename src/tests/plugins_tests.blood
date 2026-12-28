@@ -164,3 +164,151 @@ test "plugins discover_plugins merges user and project roots and adapters filter
         assert format_plugins_report([]) == "No plugins installed."
     }
 }
+
+test "plugins load_plugins_catalog handles valid missing and invalid manifests" {
+    provide { std.sys.MemFs } {
+        // Empty root and missing manifest return empty catalog
+        assert load_plugins_catalog("").plugins.is_empty()
+        assert load_plugins_catalog("/missing").plugins.is_empty()
+
+        // Invalid JSON returns empty catalog
+        std.sys.Fs.make_dir_all("/bad-catalog")?
+        std.sys.write_text("/bad-catalog/manifest.json", "{not valid json")?
+        assert load_plugins_catalog("/bad-catalog").plugins.is_empty()
+
+        // Valid manifest decodes all fields
+        std.sys.Fs.make_dir_all("/catalog")?
+        std.sys.write_text("/catalog/manifest.json", r#"{
+            "version": "1.0",
+            "plugins": [
+                {
+                    "name": "github",
+                    "version": "0.2.0",
+                    "category": "devtools",
+                    "description": "GitHub integration",
+                    "auth": "token",
+                    "transport": "http",
+                    "tags": ["git", "pr"]
+                }
+            ]
+        }"#)?
+        let manifest = load_plugins_catalog("/catalog")
+        assert manifest.version == "1.0"
+        assert manifest.plugins.len() == 1
+        assert manifest.plugins[0].name == "github"
+        assert manifest.plugins[0].version == "0.2.0"
+        assert manifest.plugins[0].category == "devtools"
+        assert manifest.plugins[0].description == "GitHub integration"
+        assert manifest.plugins[0].auth == "token"
+        assert manifest.plugins[0].transport == "http"
+        assert manifest.plugins[0].tags.len() == 2
+        assert manifest.plugins[0].tags[0] == "git"
+    }
+}
+
+test "plugins install_bundled_plugin and remove_installed_plugin manage nested files and reject invalid names" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/bundled/alpha/skills/foo")?
+        std.sys.write_text("/bundled/alpha/plugin.json", r#"{ "name": "alpha", "version": "1.0.0", "description": "Alpha plugin" }"#)?
+        std.sys.write_text("/bundled/alpha/skills/foo/SKILL.md", "---\nname: foo\ndescription: Foo skill\n---\nHello foo")?
+        std.sys.write_text("/bundled/alpha/mcp.json", r#"[{ "name": "alpha-mcp", "transport": "http", "url": "http://127.0.0.1:8080/mcp", "command": [], "headers": [] }]"#)?
+
+        // Invalid names and empty dirs rejected
+        let bad_name = try { install_bundled_plugin("/bundled", "/state", "../escape")?; false } catch { BotError { .. } => true }
+        assert bad_name
+        let empty_bundled = try { install_bundled_plugin("", "/state", "alpha")?; false } catch { BotError { .. } => true }
+        assert empty_bundled
+        let empty_state = try { install_bundled_plugin("/bundled", "", "alpha")?; false } catch { BotError { .. } => true }
+        assert empty_state
+        let missing = try { install_bundled_plugin("/bundled", "/state", "nope")?; false } catch { BotError { .. } => true }
+        assert missing
+
+        // Install copies plugin.json, nested skills/foo/SKILL.md, and mcp.json
+        let dst = install_bundled_plugin("/bundled", "/state", "alpha")?
+        assert dst == "/state/plugins/alpha"
+        assert std.sys.Fs.exists("/state/plugins/alpha/plugin.json")?
+        assert std.sys.Fs.read_text("/state/plugins/alpha/skills/foo/SKILL.md")? == "---\nname: foo\ndescription: Foo skill\n---\nHello foo"
+        assert std.sys.Fs.exists("/state/plugins/alpha/mcp.json")?
+        assert !std.sys.Fs.exists("/state/plugins/.installing-alpha")?
+
+        // Re-install overwrites cleanly
+        std.sys.write_text("/bundled/alpha/plugin.json", r#"{ "name": "alpha", "version": "1.1.0", "description": "Alpha plugin v2" }"#)?
+        let dst2 = install_bundled_plugin("/bundled", "/state", "alpha")?
+        assert dst2 == "/state/plugins/alpha"
+        assert std.sys.Fs.read_text("/state/plugins/alpha/plugin.json")?.contains("1.1.0")
+
+        // Remove rejects invalid names and empty state_dir
+        let bad_rm = try { remove_installed_plugin("/state", "a/b")?; false } catch { BotError { .. } => true }
+        assert bad_rm
+        let empty_rm = try { remove_installed_plugin("", "alpha")?; false } catch { BotError { .. } => true }
+        assert empty_rm
+
+        // Remove deletes installed plugin and returns true; second call returns false
+        assert remove_installed_plugin("/state", "alpha")?
+        assert !std.sys.Fs.exists("/state/plugins/alpha")?
+        assert !remove_installed_plugin("/state", "alpha")?
+    }
+}
+
+test "plugins format_plugins_catalog renders empty available enabled and disabled states" {
+    assert format_plugins_catalog([], []) == "No bundled plugins catalog found.\n"
+
+    let entries: std.Vec<CatalogPluginEntry> = [
+        CatalogPluginEntry {
+            name: "alpha",
+            version: "1.0.0",
+            description: "Alpha desc",
+            auth: "oauth",
+            transport: "http",
+        },
+        CatalogPluginEntry {
+            name: "beta",
+            version: "0.5.0",
+            description: "Beta desc",
+        },
+        CatalogPluginEntry {
+            name: "gamma",
+            description: "Gamma desc",
+            transport: "stdio",
+        },
+    ]
+    let installed: std.Vec<LoadedPlugin> = [
+        LoadedPlugin {
+            name: "alpha",
+            version: "1.0.0",
+            description: "Alpha desc",
+            dir: "/state/plugins/alpha",
+            source: "user",
+            enabled: true,
+            skills_dir: "",
+            commands_dir: "",
+            instructions_dir: "",
+            mcp_path: "",
+            skill_count: 0,
+            command_count: 0,
+            instruction_count: 0,
+            mcp_count: 0,
+        },
+        LoadedPlugin {
+            name: "beta",
+            version: "0.5.0",
+            description: "Beta desc",
+            dir: "/state/plugins/beta",
+            source: "user",
+            enabled: false,
+            skills_dir: "",
+            commands_dir: "",
+            instructions_dir: "",
+            mcp_path: "",
+            skill_count: 0,
+            command_count: 0,
+            instruction_count: 0,
+            mcp_count: 0,
+        },
+    ]
+    let formatted = format_plugins_catalog(entries, installed)
+    assert formatted.contains("Plugin catalog (3):")
+    assert formatted.contains("- alpha v1.0.0 [installed, enabled] (http, oauth) — Alpha desc")
+    assert formatted.contains("- beta v0.5.0 [installed, disabled] — Beta desc")
+    assert formatted.contains("- gamma [available] (stdio) — Gamma desc")
+}

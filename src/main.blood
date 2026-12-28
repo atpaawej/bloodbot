@@ -398,10 +398,34 @@ priv fn list_remove_value(items: std.Vec<str>, value: str) -> std.Vec<str> {
     out
 }
 
+pub fn set_plugin_enabled_in_file(path: str, name: str, enable: bool) needs { std.sys.Fs } fails { BotError } {
+    let (layer, _) = load_settings_file(path)?
+    let cur_enabled = match layer.plugins_enabled { .Some(v) => v.clone(), .None => [] }
+    let cur_disabled = match layer.plugins_disabled { .Some(v) => v.clone(), .None => [] }
+    if enable {
+        layer.plugins_enabled = .Some(list_add_unique(cur_enabled, name))
+        if layer.plugins_disabled.is_some() {
+            layer.plugins_disabled = .Some(list_remove_value(cur_disabled, name))
+        }
+    } else {
+        layer.plugins_disabled = .Some(list_add_unique(cur_disabled, name))
+        if layer.plugins_enabled.is_some() {
+            layer.plugins_enabled = .Some(list_remove_value(cur_enabled, name))
+        }
+    }
+    save_settings_file(path, layer)?
+}
+
 priv fn run_plugins_cli(args: std.Vec<str>, cfg: Config)
-    needs { std.sys.Stdio, std.sys.Fs } fails { BotError, std.sys.IoError } {
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { BotError, std.sys.IoError } {
     let sub = if args.len() >= 2 { args[1].clone() } else { "list" }
     match sub {
+        "catalog" => {
+            if args.len() != 2 { fail bot_err("Usage: bloodbot plugins catalog") }
+            let catalog = load_plugins_catalog(bundled_plugins_root())
+            let installed = load_active_plugins(cfg.workspace, cfg.state_dir)
+            cli_print(format_plugins_catalog(catalog.plugins, installed))?
+        },
         "list" => {
             if args.len() != 2 { fail bot_err("Usage: bloodbot plugins list") }
             cli_print("${format_plugins_report(load_active_plugins(cfg.workspace, cfg.state_dir))}\n")?
@@ -414,6 +438,29 @@ priv fn run_plugins_cli(args: std.Vec<str>, cfg: Config)
                 .Some(p) => cli_print("${format_plugin_inspect(p)}\n")?,
                 .None => fail bot_err("Unknown plugin: $name"),
             }
+        },
+        "install" => {
+            if args.len() != 3 { fail bot_err("Usage: bloodbot plugins install <name>") }
+            let name = args[2].clone()
+            if !is_valid_plugin_name(name) { fail bot_err("Invalid plugin name: $name") }
+            let root = bundled_plugins_root()
+            let dst = install_bundled_plugin(root, cfg.state_dir, name)?
+            cli_print("Installed plugin: $name ($dst)\n")?
+            let catalog = load_plugins_catalog(root)
+            for entry in catalog.plugins {
+                if entry.name == name && entry.auth == "oauth" {
+                    cli_print("Note: run 'bloodbot mcp login $name' or use /mcp to authenticate.\n")?
+                    break
+                }
+            }
+        },
+        "remove" => {
+            if args.len() != 3 { fail bot_err("Usage: bloodbot plugins remove <name>") }
+            let name = args[2].clone()
+            if !remove_installed_plugin(cfg.state_dir, name)? {
+                fail bot_err("Plugin not installed: $name")
+            }
+            cli_print("Removed plugin: $name\n")?
         },
         "enable" | "disable" => {
             let local = false
@@ -436,24 +483,10 @@ priv fn run_plugins_cli(args: std.Vec<str>, cfg: Config)
             } else {
                 user_settings_path(cfg.state_dir)
             }
-            let (layer, _) = load_settings_file(target)?
-            let cur_enabled = match layer.plugins_enabled { .Some(v) => v.clone(), .None => [] }
-            let cur_disabled = match layer.plugins_disabled { .Some(v) => v.clone(), .None => [] }
-            if sub == "enable" {
-                layer.plugins_enabled = .Some(list_add_unique(cur_enabled, name))
-                if layer.plugins_disabled.is_some() {
-                    layer.plugins_disabled = .Some(list_remove_value(cur_disabled, name))
-                }
-            } else {
-                layer.plugins_disabled = .Some(list_add_unique(cur_disabled, name))
-                if layer.plugins_enabled.is_some() {
-                    layer.plugins_enabled = .Some(list_remove_value(cur_enabled, name))
-                }
-            }
-            save_settings_file(target, layer)?
+            set_plugin_enabled_in_file(target, name, sub == "enable")?
             cli_print("Plugin $name: ${sub}d\n")?
         },
-        _ => fail bot_err("Unknown plugins subcommand: $sub. Use: list, inspect <name>, enable <name> [--local], disable <name> [--local]"),
+        _ => fail bot_err("Unknown plugins subcommand: $sub. Use: catalog, list, inspect <name>, install <name>, remove <name>, enable <name> [--local], disable <name> [--local]"),
     }
 }
 
@@ -481,7 +514,7 @@ pub fn main() fails { BotError } {
             }
             let args = parse_cli_args(raw_args)
             if args.help {
-                cli_print("Usage: bloodbot [--config PATH] [--provider ID] [--model ID] [--session ID] [-c|--continue] [-r|--resume [QUERY]] [--replay-limit N] [--no-color] [--] [PROMPT...]\n       bloodbot config path [--local] | list [--global|--local] [--show-origin] | get <key> [--global|--local] | set <key> <value> [--global|--local] | unset <key> [--global|--local]\n       bloodbot plugins list | inspect <name> | enable <name> [--local] | disable <name> [--local]\n       bloodbot sessions list [--all] | rename <id> <title...> | archive <id> | unarchive <id> | delete <id>\nbloodbot mcp list | add <name> --url <url> | add <name> -- <cmd...> | login <name> | enable <name> | disable <name> | remove <name>\nAliases: -p, -m, -s, -c, -r, -h / --help\nNo prompt starts the inline scrollback REPL.\n\n${format_slash_help()}")?
+                cli_print("Usage: bloodbot [--config PATH] [--provider ID] [--model ID] [--session ID] [-c|--continue] [-r|--resume [QUERY]] [--replay-limit N] [--no-color] [--] [PROMPT...]\n       bloodbot config path [--local] | list [--global|--local] [--show-origin] | get <key> [--global|--local] | set <key> <value> [--global|--local] | unset <key> [--global|--local]\n       bloodbot plugins catalog | list | inspect <name> | install <name> | remove <name> | enable <name> [--local] | disable <name> [--local]\n       bloodbot sessions list [--all] | rename <id> <title...> | archive <id> | unarchive <id> | delete <id>\nbloodbot mcp list | add <name> --url <url> | add <name> -- <cmd...> | login <name> | enable <name> | disable <name> | remove <name>\nAliases: -p, -m, -s, -c, -r, -h / --help\nNo prompt starts the inline scrollback REPL.\n\n${format_slash_help()}")?
                 return
             }
             if !args.error.is_empty() { fail bot_err("${args.error}. Use --help.") }

@@ -1,0 +1,10 @@
+[
+  {
+    "name": "linear",
+    "transport": "http",
+    "url": "https://mcp.linear.app/mcp",
+    "command": [],
+    "headers": [],
+    "disabled": false
+  }
+]

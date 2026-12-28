@@ -859,8 +859,7 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                     cli_commit_out(mut screen, out, live_caps, raw_ok)?
                 },
                 .Plugins => {
-                    let report = format_plugins_report(load_active_plugins(cfg.workspace, cfg.state_dir))
-                    cli_commit_out(mut screen, "$report\n", live_caps, raw_ok)?
+                    cli_plugins_manager(cfg, live_caps, mut screen, mut pending, mut eof, raw_ok)?
                 },
                 .Compact(focus) => {
                     if raw_ok {

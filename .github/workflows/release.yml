@@ -82,10 +82,11 @@ jobs:
             exit 1
           fi
           mkdir -p dist stage
-          rm -rf stage/bloodbot stage/skills
+          rm -rf stage/bloodbot stage/skills stage/plugins
           cp build/bloodbot stage/bloodbot
           cp -a skills stage/skills
-          tar -C stage -czf "dist/bloodbot-${TAG}-${TARGET}.tar.gz" bloodbot skills
+          cp -a plugins stage/plugins
+          tar -C stage -czf "dist/bloodbot-${TAG}-${TARGET}.tar.gz" bloodbot skills plugins
           rm -rf stage
           ls -lh dist/
 

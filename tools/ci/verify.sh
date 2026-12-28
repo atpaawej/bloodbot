@@ -32,6 +32,7 @@ if [ -n "$bad_handoff" ]; then
     failed=1
 fi
 python3 tools/check_skills.py || failed=1
+python3 tools/check_plugins.py || failed=1
 blood check || failed=1
 python3 tools/ci/bloodbot_e2e.py --self-test || failed=1
 compiler=${BLOOD_CC:-clang}

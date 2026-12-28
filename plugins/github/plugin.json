@@ -1,0 +1,7 @@
+{
+  "name": "github",
+  "version": "0.1.0",
+  "description": "GitHub MCP integration for issues, pull requests, repository search, and code review",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}

@@ -1,0 +1,141 @@
+namespace bloodbot;
+
+priv fn find_catalog_plugin(entries: std.Vec<CatalogPluginEntry>, name: str) -> Option<CatalogPluginEntry> {
+    for entry in entries {
+        if entry.name == name {
+            return .Some(entry.clone())
+        }
+    }
+    .None
+}
+
+priv fn plugin_catalog_detail(entry: CatalogPluginEntry) -> str {
+    let meta: std.Vec<str> = []
+    if !entry.transport.is_empty() { meta.push(entry.transport.clone()) }
+    if !entry.auth.is_empty() { meta.push(entry.auth.clone()) }
+    let detail = "available"
+    if !meta.is_empty() {
+        detail.push(" (${std.text.join(meta, ", ")})")
+    }
+    if !entry.description.is_empty() {
+        detail.push(" — ${entry.description}")
+    }
+    detail
+}
+
+priv fn plugin_installed_detail(p: LoadedPlugin) -> str {
+    let status = if p.enabled { "enabled" } else { "disabled" }
+    let detail = "${p.source}, $status"
+    if !p.description.is_empty() {
+        detail.push(" — ${p.description}")
+    } else {
+        detail.push(" (skills: ${p.skill_count}, commands: ${p.command_count}, instructions: ${p.instruction_count}, mcp: ${p.mcp_count})")
+    }
+    detail
+}
+
+pub fn cli_plugins_manager(cfg: Config, caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool, raw_ok: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, C } fails { BotError, std.sys.IoError, std.Malformed } {
+    if !raw_ok {
+        let installed = load_active_plugins(cfg.workspace, cfg.state_dir)
+        let catalog = load_plugins_catalog(bundled_plugins_root())
+        cli_print("${format_plugins_report(installed)}\n\n${format_plugins_catalog(catalog.plugins, installed)}")?
+        return
+    }
+    while true {
+        let bundled_root = bundled_plugins_root()
+        let installed = load_active_plugins(cfg.workspace, cfg.state_dir)
+        let catalog = load_plugins_catalog(bundled_root)
+        let items: std.Vec<PickerItem> = []
+        for p in installed {
+            items.push(PickerItem {
+                value: "installed:${p.name}",
+                label: p.name.clone(),
+                detail: plugin_installed_detail(p),
+            })
+        }
+        for entry in catalog.plugins {
+            if find_plugin_by_name(installed.clone(), entry.name).is_none() {
+                items.push(PickerItem {
+                    value: "catalog:${entry.name}",
+                    label: "+ ${entry.name}",
+                    detail: plugin_catalog_detail(entry),
+                })
+            }
+        }
+        match cli_action_picker("Plugins", "", items, "No matching plugins", "↑↓ select · Enter manage/install · Ctrl+E toggle · Ctrl+D remove · Esc close", caps, mut screen, mut pending, mut eof)? {
+            .Cancel => return,
+            .ToggleArchive(val) => {
+                if val.starts_with("installed:") {
+                    let name = val[10..].clone()
+                    if find_plugin_by_name(installed, name) is .Some(cur) {
+                        set_plugin_enabled_in_file(user_settings_path(cfg.state_dir), name, !cur.enabled)?
+                        let next_state = if cur.enabled { "disabled" } else { "enabled" }
+                        cli_commit_out(mut screen, "Plugin $name: $next_state\n", caps, raw_ok)?
+                    }
+                }
+            },
+            .Delete(val) => {
+                if val.starts_with("installed:") {
+                    let name = val[10..].clone()
+                    if find_plugin_by_name(installed, name) is .Some(cur) {
+                        if cur.source == "user" {
+                            if remove_installed_plugin(cfg.state_dir, name)? {
+                                cli_commit_out(mut screen, "Removed plugin: $name\n", caps, raw_ok)?
+                            }
+                        } else {
+                            cli_commit_out(mut screen, "Project plugin '$name' cannot be deleted from /plugins.\n", caps, raw_ok)?
+                        }
+                    }
+                }
+            },
+            .Resume(val) => {
+                if val.starts_with("catalog:") {
+                    let name = val[8..].clone()
+                    let _ = install_bundled_plugin(bundled_root, cfg.state_dir, name)?
+                    cli_commit_out(mut screen, "Installed plugin: $name\n", caps, raw_ok)?
+                    if find_catalog_plugin(catalog.plugins, name) is .Some(entry) {
+                        if entry.auth == "oauth" {
+                            cli_commit_out(mut screen, "Run 'bloodbot mcp login $name' or use /mcp to authenticate.\n", caps, raw_ok)?
+                        }
+                    }
+                } else if val.starts_with("installed:") {
+                    let name = val[10..].clone()
+                    while true {
+                        let .Some(cur) = find_plugin_by_name(load_active_plugins(cfg.workspace, cfg.state_dir), name) else { break }
+                        let status = if cur.enabled { "enabled" } else { "disabled" }
+                        let actions: std.Vec<PickerItem> = [
+                            PickerItem { value: "toggle", label: if cur.enabled { "Disable" } else { "Enable" }, detail: "" },
+                            PickerItem { value: "inspect", label: "Inspect", detail: "" },
+                        ]
+                        if cur.source == "user" {
+                            actions.push(PickerItem { value: "remove", label: "Remove", detail: "" })
+                        }
+                        actions.push(PickerItem { value: "back", label: "Back", detail: "" })
+                        let action = match cli_action_picker("Plugin · $name · $status", "", actions, "No matching actions", "↑↓ select · Enter select · Esc back", caps, mut screen, mut pending, mut eof)? {
+                            .Resume(v) => v,
+                            .Cancel => break,
+                            _ => continue,
+                        }
+                        if action == "back" { break }
+                        if action == "toggle" {
+                            set_plugin_enabled_in_file(user_settings_path(cfg.state_dir), name, !cur.enabled)?
+                            let next_state = if cur.enabled { "disabled" } else { "enabled" }
+                            cli_commit_out(mut screen, "Plugin $name: $next_state\n", caps, raw_ok)?
+                        }
+                        if action == "inspect" {
+                            cli_commit_out(mut screen, "${format_plugin_inspect(cur)}\n", caps, raw_ok)?
+                        }
+                        if action == "remove" {
+                            if remove_installed_plugin(cfg.state_dir, name)? {
+                                cli_commit_out(mut screen, "Removed plugin: $name\n", caps, raw_ok)?
+                            }
+                            break
+                        }
+                    }
+                }
+            },
+            _ => {},
+        }
+    }
+}

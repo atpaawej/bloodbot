@@ -1,0 +1,50 @@
+{
+  "version": "1",
+  "plugins": [
+    {
+      "name": "playwright",
+      "version": "0.1.0",
+      "category": "browser",
+      "description": "Browser automation via Playwright MCP (navigate, snapshot, click, type, persistent profiles)",
+      "auth": "none",
+      "transport": "stdio",
+      "tags": ["browser", "automation", "playwright", "mcp"]
+    },
+    {
+      "name": "github",
+      "version": "0.1.0",
+      "category": "engineering",
+      "description": "GitHub MCP integration for issues, pull requests, repository search, and code review",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": ["github", "git", "prs", "issues", "mcp"]
+    },
+    {
+      "name": "notion",
+      "version": "0.1.0",
+      "category": "productivity",
+      "description": "Notion MCP integration for searching, reading, and updating pages and databases",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": ["notion", "docs", "notes", "databases", "mcp"]
+    },
+    {
+      "name": "linear",
+      "version": "0.1.0",
+      "category": "productivity",
+      "description": "Linear MCP integration for issues, projects, cycles, and team triage workflows",
+      "auth": "oauth",
+      "transport": "http",
+      "tags": ["linear", "issues", "projects", "triage", "mcp"]
+    },
+    {
+      "name": "gmail",
+      "version": "0.1.0",
+      "category": "communication",
+      "description": "Zero-API-key Gmail workflow using a persistent Playwright browser session",
+      "auth": "browser-session",
+      "transport": "none",
+      "tags": ["gmail", "email", "browser", "playwright"]
+    }
+  ]
+}

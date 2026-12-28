@@ -1,0 +1,7 @@
+{
+  "name": "playwright",
+  "version": "0.1.0",
+  "description": "Browser automation via Playwright MCP (navigate, snapshot, click, type, persistent profiles)",
+  "skills": "skills",
+  "mcp": "mcp.json"
+}
