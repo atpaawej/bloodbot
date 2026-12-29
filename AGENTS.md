@@ -25,11 +25,15 @@ Blood package (`package.blood` + `.blood` files) — lightweight Hermes-style pe
   - CLI entrypoint: `main.blood`
   - Verification harness: `tools/ci/*`, `VERIFYING.md`
 
-## Verification Rule (MANDATORY — No Unproved Ships)
+## Verification & Proof Rule (COMPULSORY — No Unproved Changes, Pushes, or PRs)
 
-- **Hard rule:** Before shipping, committing, or claiming any change is done, it **must be proved to work** on every affected **surface** using a real pass. A passing `blood check` or unit test is **never** proof.
-- Follow `.agents/skills/verify/SKILL.md` and run `bash tools/ci/verify.sh`.
+- **Compulsory rule:** Every time you ship a change, commit, **push to `main`**, **create or update a PR**, or claim work is done, **proving it works is compulsory**. A passing `blood check` or unit test is **never** proof.
+- **Run the real binary & prove it interactively:** Follow `.agents/skills/verify/SKILL.md`:
+  1. Run `bash tools/ci/verify.sh` (runs self-tested ADR-001/non-blocking guards, `check_skills.py`, `check_plugins.py`, `blood check`, native `blood test`, `blood build`, `bloodbot_e2e.py`, and `tools/ci/tui_devtools.py --binary build/bloodbot --scenario all`).
+  2. For any UI, TUI, streaming, or tool-calling change, also drive the real built `build/bloodbot` binary with `tools/ci/tui_devtools.py` (CLI or `--mcp` mode: `tui_launch` / `tui_type` / `tui_key` / `tui_snapshot` / `tui_screenshot` / `tui_wire_log`) and inspect the actual rendered grid/screenshot before shipping.
+- **All interactive tool calls stay non-blocking:** Never add direct `execute_tool_result(` calls inside `cli_turn_owned()` (enforced by `tools/ci/test_guards.py`). Every tool runs through the isolated `--exec-tool` worker loop under `ADR-001`.
+- **PR proof required:** Fill in all headings of `.github/pull_request_template.md` (`### What changed`, `### How you proved it works`, `### ADR-001 & surface checklist`) with exact commands, verified counts, observed behavior, and screenshots/snapshots for UI changes.
 - **Surfaces:** CLI / inline scrollback TUI (`build/bloodbot` binary).
-- **Safe boundary:** run against a temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR` and a local HTTP stand-in for `/chat/completions` inside `tools/ci/bloodbot_e2e.py` so real user files and paid APIs are untouched.
+- **Safe boundary:** run against a temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR` and a local HTTP stand-in for `/chat/completions`, web, and MCP inside `tools/ci/bloodbot_e2e.py` / `tools/ci/tui_devtools.py` so real user files and paid APIs are untouched.
 - **Process rule:** capture PIDs at spawn and stop only processes you started (never `pkill -f`).
 - **Honest reporting:** record exact verified counts and any blocked/unverified items in [VERIFYING.md](VERIFYING.md). Never skip, hide, or fake a refused check.
