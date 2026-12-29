@@ -2,6 +2,60 @@
 
 Before shipping any change, run `bash tools/ci/verify.sh` and record exact observed results here. A passing `blood check` or unit test is never **proof** — every affected surface must be exercised with a real pass.
 
+## Compact `[Image #N]` chips and personal-agent identity (`+ SOUL.md`) — 2026-12-29
+
+Branch: `main`.
+Target: `build/bloodbot` (Linux x86_64) inside temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR` with local HTTP/MCP stand-ins only. Installed atomically to `/home/aawej/.local/bin/bloodbot` (`cmp -s` verified).
+
+Exact observed output from `bash tools/ci/verify.sh` (**exit 0**):
+
+```text
+OK: all 7 ADR-001/structural guards passed on /home/aawej/bloodbot
+Ran 10 tests in 0.015s — OK (test_guards.py self-tests)
+check_skills: OK (11 skills, 11 manifest entries, 11 core, 0 scripts checked)
+check_plugins: OK (58 plugins, 58 manifest entries, 56 mcp.json validated)
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+[PASS] session_lifecycle_and_svg
+[PASS] mcp_stdio_roundtrip
+All 2 tui_devtools self-tests passed.
+ok listed=0 picked=307 executed=307 passed=307 failed=0 skipped=0 refused=0
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+PASS: mcp
+PASS: web_tools
+PASS: memory_loop
+PASS: plugins_tui
+16/16 scenarios passed
+[PASS] slow_bash: delay=1.2s esc=0.0858s zombie=0 probe_on_composer=True composer_row_b='❯ mid'
+[PASS] slow_web_search: delay=1.2s esc=0.0829s zombie=0 probe_on_composer=True composer_row_b='❯ mid'
+[PASS] slow_web_fetch: delay=1.2s esc=0.0826s zombie=0 probe_on_composer=True composer_row_b='❯ mid'
+[PASS] slow_mcp: delay=1.2s esc=0.0848s zombie=0 probe_on_composer=True composer_row_b='❯ mid'
+[PASS] effort_wire: passed=True chat_requests=1 has_effort_field=True last_keys=['messages', 'model', 'reasoning_effort', 'stream', 'tools']
+```
+
+Real-PTY `[Image #1]` chip + assistant response screenshot proof (`tools/ci/tui_devtools.py` `TuiSession`, `cols=100, rows=24`, isolated temp workspace/state + local stand-in server):
+- Sent `[Attached image: /home/aawej/.bloodbot/pasted-images/paste-1.png]hy can you see the img` + `Enter`.
+- Observed row 04: `❯ [Image #1]hy can you see the img` (neither `Attached image:` nor `/pasted-images/` appeared on screen).
+- Observed row 06: `DEVTOOLS_DONE` and row 08: `✳ Worked for 0.0s`.
+- `alt_screen_detected=False`; `close()` reaped cleanly (`child_reaped=True`).
+- Saved and visually inspected PNG screenshot: `/tmp/bloodbot-proof-prompt-reply.png` (17K, rendered via Pillow 12.1.1).
+
+- **Not verified:** live paid-provider inference, live `https://models.dev/api.json` fetch, live remote MCP tool calls / OAuth against third-party hosted services, and macOS / Linux arm64 execution.
+
 ## Universal non-blocking `--exec-tool` worker, `tui_devtools`, CI guards, and effort wire — 2026-12-29
 
 Branch: `feat/nonblocking-tools-and-tui-devtools` (stacked on `feat/claude-code-tui-ux`).

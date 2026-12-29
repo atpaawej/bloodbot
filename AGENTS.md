@@ -1,6 +1,6 @@
 # bloodbot
 
-Blood package (`package.blood` + `.blood` files) — lightweight Hermes-style personal coding agent with typed effects and zero external dependencies.
+Blood package (`package.blood` + `.blood` files) — lightweight Hermes-style personal agent with typed effects and zero external dependencies.
 
 ## Blood Commands
 

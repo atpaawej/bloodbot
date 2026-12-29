@@ -525,9 +525,65 @@ pub fn render_header(state: TuiState, caps: TermCaps) -> str {
     "${heading}${tui_muted(suffix, caps)}\n${tui_muted(metadata, caps)}\n"
 }
 
+priv fn image_marker_chip(path: str, seq: u64) -> str {
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < path.len() {
+        let b = path.byte(i)
+        if b == 47 || b == 92 { start = i + 1 }
+        i = i + 1
+    }
+    let base = path[start..path.len()]
+    if base.starts_with("paste-") {
+        let j: u64 = 6
+        while j < base.len() && base.byte(j) >= 48 && base.byte(j) <= 57 {
+            j = j + 1
+        }
+        if j > 6 && j < base.len() && base.byte(j) == 46 && j + 1 < base.len() {
+            return "[Image #${base[6..j]}]"
+        }
+    }
+    "[Image #${seq}]"
+}
+
+pub fn format_user_display_text(text: str) -> str {
+    let marker = "[Attached image: "
+    if !text.contains(marker) { return text.clone() }
+    let out = ""
+    let i: u64 = 0
+    let seq: u64 = 0
+    let n = text.len()
+    let mlen = marker.len()
+    while i < n {
+        if text.byte(i) == 91 && i + mlen <= n && text[i..i + mlen] == marker {
+            let pstart = i + mlen
+            let close = pstart
+            while close < n && text.byte(close) != 93 {
+                close = close + 1
+            }
+            if close < n {
+                seq = seq + 1
+                let path = text[pstart..close].trim()
+                out.push(image_marker_chip(path, seq))
+                i = close + 1
+                continue
+            }
+            out.push(text[i..n])
+            break
+        }
+        let next = i + 1
+        while next < n && text.byte(next) != 91 {
+            next = next + 1
+        }
+        out.push(text[i..next])
+        i = next
+    }
+    out
+}
+
 pub fn render_user_commit(text: str, caps: TermCaps) -> str {
     let prompt = if caps.unicode { "❯" } else { ">" }
-    "\n${prompt} ${text}\n"
+    "\n${prompt} ${format_user_display_text(text)}\n"
 }
 
 // Token is deliberately raw. Use Done for a complete non-streamed reply;
@@ -833,11 +889,12 @@ pub fn render_prompt_cursor(active_lines: u64, has_title: bool, displayed: str, 
 }
 
 pub fn render_user_block(text: str, caps: TermCaps) -> str {
+    let display = format_user_display_text(text)
     let prompt = if caps.unicode { "❯" } else { ">" }
     if !caps.color {
         let plain = "\n"
         let first = true
-        for row in prompt_rows(text, caps, true) {
+        for row in prompt_rows(display, caps, true) {
             plain.push(if first { tui_row("${prompt} ${row}", caps) } else { row.clone() })
             plain.push("\n")
             first = false
@@ -848,7 +905,7 @@ pub fn render_user_block(text: str, caps: TermCaps) -> str {
     let budget = if caps.width > 0 { caps.width - 1 } else { 0 }
     let out = "\n"
     let first = true
-    for line in prompt_rows(text, caps, true) {
+    for line in prompt_rows(display, caps, true) {
         let prefix = if first { "${prompt} " } else { "  " }
         let row = clamp_cols(tui_inline("${prefix}${line}"), budget)
         out.push(blood_theme().user_bg)
@@ -941,7 +998,7 @@ pub fn render_thought_window(thought: str, max_lines: u64, caps: TermCaps) -> st
 }
 
 pub fn render_queued_line(queued: str, caps: TermCaps) -> str {
-    let clean = tui_inline(queued).trim()
+    let clean = tui_inline(format_user_display_text(queued)).trim()
     if clean.is_empty() { return "" }
     let prefix = if caps.unicode { "↳ queued: " } else { "-> queued: " }
     let budget = if caps.width > 0 { caps.width - 1 } else { 0 }

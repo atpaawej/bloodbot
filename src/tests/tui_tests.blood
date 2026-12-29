@@ -764,3 +764,37 @@ test "tui key parser decodes CtrlO from byte 15" {
     let parser = new_key_parser()
     assert push_key_byte(mut parser, 15) == .Some(.CtrlO)
 }
+
+test "tui format_user_display_text replaces attached image markers with compact chips" {
+    assert format_user_display_text("hello") == "hello"
+    assert format_user_display_text("[Attached image: /home/aawej/.bloodbot/pasted-images/paste-1.png]hy can you see the img") == "[Image #1]hy can you see the img"
+    assert format_user_display_text("[Attached image: /tmp/paste-1.png] and [Attached image: /tmp/paste-2.jpg]") == "[Image #1] and [Image #2]"
+    assert format_user_display_text("[Attached image: /tmp/paste-12.webp]") == "[Image #12]"
+    assert format_user_display_text("[Attached image: /tmp/screenshot.png]") == "[Image #1]"
+    assert format_user_display_text("[Attached image: /tmp/a.png] [Attached image: /tmp/b.png]") == "[Image #1] [Image #2]"
+    assert format_user_display_text("[Attached image: /x") == "[Attached image: /x"
+    assert format_user_display_text("keep [foo] and [bar] untouched") == "keep [foo] and [bar] untouched"
+    assert format_user_display_text("[foo] [Attached image: /x/paste-3.png] [bar]") == "[foo] [Image #3] [bar]"
+}
+
+test "tui render_user_block and render_queued_line display compact image chips" {
+    let raw = "[Attached image: /home/aawej/.bloodbot/pasted-images/paste-1.png]hy can you see the img"
+
+    let plain_block = render_user_block(raw, tui_plain_caps())
+    assert plain_block.contains("[Image #1]hy can you see the img")
+    assert !plain_block.contains("/pasted-images/")
+    assert !plain_block.contains("Attached image:")
+
+    let color_block = render_user_block(raw, default_term_caps())
+    assert color_block.contains("[Image #1]hy can you see the img")
+    assert !color_block.contains("/pasted-images/")
+    assert !color_block.contains("Attached image:")
+
+    let committed = render_user_commit(raw, tui_plain_caps())
+    assert committed == "\n❯ [Image #1]hy can you see the img\n"
+
+    let queued = render_queued_line(raw, tui_plain_caps())
+    assert queued.contains("[Image #1]hy can you see the img")
+    assert !queued.contains("/pasted-images/")
+    assert !queued.contains("Attached image:")
+}

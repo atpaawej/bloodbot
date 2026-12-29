@@ -124,3 +124,36 @@ test "prompt discovers global and git-root AGENTS.md with CLAUDE.md fallback" {
         assert !block.contains("should be ignored")
     }
 }
+
+test "prompt assemble_system_prompt_with_soul replaces only identity intro and keeps sections" {
+    let default_p = assemble_system_prompt_with_soul(ModelFamily.Generic, "", "", "skill-a", "", "env-a")
+    assert default_p.starts_with("You are bloodbot, a fast, lightweight personal agent")
+    assert !default_p.contains("personal coding agent")
+    assert default_p.contains("When working in a code repository:")
+    assert default_p == assemble_system_prompt(ModelFamily.Generic, "", "skill-a", "", "env-a")
+
+    let custom_soul = "You are Ada, a concise personal research assistant."
+    let custom_p = assemble_system_prompt_with_soul(ModelFamily.Generic, "  $custom_soul  ", "", "skill-a", "", "env-a")
+    let (static_part, dyn_part) = split_prompt_for_cache(custom_p)
+    assert static_part.starts_with(custom_soul)
+    assert !static_part.contains(DEFAULT_IDENTITY)
+    assert static_part.contains("## Tone and style")
+    assert static_part.contains("## Tool usage")
+    assert static_part.contains("## Executing actions with care")
+    assert static_part.contains("## Honesty and grounding")
+    assert dyn_part.contains("Available skills:\nskill-a")
+    assert dyn_part.contains("env-a")
+}
+
+test "prompt load_soul_prompt reads trimmed SOUL.md and returns empty when missing" {
+    provide { std.sys.MemFs } {
+        let state = "/mem/bloodbot_soul_test"
+        std.sys.Fs.make_dir_all(state)?
+        assert load_soul_prompt("") == ""
+        assert load_soul_prompt(state) == ""
+        std.sys.write_text("$state/SOUL.md", "  \n  ")?
+        assert load_soul_prompt(state) == ""
+        std.sys.write_text("$state/SOUL.md", "\nYou are Nova, a direct personal agent.\n\n")?
+        assert load_soul_prompt(state) == "You are Nova, a direct personal agent."
+    }
+}
