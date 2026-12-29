@@ -518,6 +518,10 @@ pub fn main() fails { BotError } {
         try {
             // std.os.args() excludes argv[0] in Blood.
             let raw_args = std.os.args()
+            if raw_args.len() >= 2 && raw_args[0] == "--exec-tool" {
+                run_exec_tool_cli(raw_args)?
+                return
+            }
             if raw_args.len() >= 1 && raw_args[0] == "sessions" {
                 let cfg = load_config()
                 run_sessions_cli(raw_args, cfg)?
@@ -711,4 +715,38 @@ priv fn run_mcp_cli(args: std.Vec<str>, cfg: Config) needs { std.sys.Fs, std.sys
         _ => fail bot_err("Unknown MCP subcommand"),
     }
     cli_print("$name: $sub\n")?
+}
+
+priv fn run_exec_tool_cli(args: std.Vec<str>)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio }
+    fails { BotError, std.sys.IoError } {
+    if args.len() < 2 || args[1].is_empty() {
+        fail bot_err("Usage: bloodbot --exec-tool <name> [args_file] [out_file]")
+    }
+    let name = args[1].clone()
+    let args_json = if args.len() >= 3 && !args[2].is_empty() {
+        try {
+            std.sys.Fs.read_text(args[2])?
+        } catch {
+            std.sys.IoError { kind, path, .. } => fail bot_err("cannot read tool args file $path: ${std.sys.IoKind.message(kind)}"),
+            std.Malformed { .. } => fail bot_err("tool args file is not valid UTF-8"),
+        }
+    } else {
+        std.sys.Env.var("BLOODBOT_TOOL_ARGS") ?? "{}"
+    }
+    let cfg = load_config()
+    let state_dir = cfg.state_dir.clone()
+    let tool_out = provide { jsonl_store(state_dir) } {
+        execute_tool_result(name, args_json, cfg)
+    }
+    let payload = encode_tool_output_json(tool_out)
+    if args.len() >= 4 && !args[3].is_empty() {
+        try {
+            std.sys.write_text(args[3], payload)?
+        } catch {
+            std.sys.IoError { kind, path, .. } => fail bot_err("cannot write tool output file $path: ${std.sys.IoKind.message(kind)}"),
+        }
+    } else {
+        cli_print(payload)?
+    }
 }

@@ -16,10 +16,17 @@ Use the canonical terms in [`GLOSSARY.md`](../../GLOSSARY.md): **surface**, **ta
 3. **Pick the real target.** Use the local dev server or built binary by default; use a preview deployment or staging URL when behavior depends on real hosting, auth redirects, webhooks, or edge middleware. Wait for the **readiness signal**.
 4. **Run a real pass.** Exercise the exact flow you changed:
    - **UI:** inspect the rendered result, click through the controls, fill forms, and check layout, hierarchy, alignment, and ergonomics. Confirm the backend or persisted state updated — verify past toasts and optimistic updates. Fix layout, interaction, or state defects you observe before handing back.
-   - **CLI / TUI / API:** run the built command or real request and inspect stdout, stderr, exit code, and real side effects (files written, rows changed, events emitted).
+   - **CLI / TUI / API:** run the built command or real request and inspect stdout, stderr, exit code, and real side effects (files written, rows changed, events emitted). For bloodbot TUI/tool changes, a real-PTY pass on `build/bloodbot` is required before claiming the change is done (never rely on `blood check` or unit tests alone).
 5. **Account for every surface.** For each **surface** the product ships, either verify it with a **real pass** or state the concrete product reason it does not apply (skip bare `"N/A"` or `"deferred"`). Done when zero surfaces are unaccounted for.
 6. **Keep permanent tests lean.** Record your **proof** without automatically adding a test. Commit a **permanent test** only when it clears the **keep bar**.
 7. **Report proof honestly.** State the **target** used, what you ran or clicked, what you observed, visual before/after captures where relevant, permanent tests kept (or `none`), and anything left unchecked with the reason.
+
+## TUI DevTools (`tools/ci/tui_devtools.py`)
+
+Use `tools/ci/tui_devtools.py` to drive `build/bloodbot` over a real PTY inside a temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR` with a local HTTP stand-in:
+
+- **CLI proof mode:** `python3 tools/ci/tui_devtools.py --binary build/bloodbot --scenario all` — runs the automated real-PTY proof scenarios (also invoked by `bash tools/ci/verify.sh`).
+- **Interactive DevTools / MCP mode:** `python3 tools/ci/tui_devtools.py --mcp` — exposes interactive PTY session control and terminal snapshots/screenshots for inspecting live rendering, composer state, and non-blocking tool execution.
 
 ## Improve the setup (deliberate pass)
 

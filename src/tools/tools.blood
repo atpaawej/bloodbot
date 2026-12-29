@@ -19,8 +19,20 @@ pub struct ToolSpec {
     summary_key: SummaryKey,
 }
 
-@derive(std.Eq)
+@derive(std.Eq, std.Json)
 pub struct ToolOutput { ok: bool, summary: str, content: str }
+
+pub fn encode_tool_output_json(out: ToolOutput) -> str {
+    std.json.encode(out)
+}
+
+pub fn decode_tool_output_json(raw: str) -> ToolOutput fails { BotError } {
+    try {
+        std.json.decode<ToolOutput>(raw)?
+    } catch {
+        std.json.Bad { .. } => fail bot_err("invalid tool worker output JSON"),
+    }
+}
 
 pub fn all_tool_ids() -> std.Vec<ToolId> {
     [

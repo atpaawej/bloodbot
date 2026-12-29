@@ -488,3 +488,24 @@ test "tools mcp_search and mcp_call handle deferred tools, unknown names, and re
         }
     }
 }
+
+test "ToolOutput JSON encode and decode round-trip preserves quotes newlines unicode and ok false" {
+    let ok_out = ToolOutput {
+        ok: true,
+        summary: "read \"notes\" · 日本語",
+        content: "line 1\nline \"2\"\t\\slash\\ ✅",
+    }
+    let ok_decoded = decode_tool_output_json(encode_tool_output_json(ok_out.clone()))?
+    assert ok_decoded == ok_out
+
+    let err_out = ToolOutput {
+        ok: false,
+        summary: "exit 1 · \"boom\"",
+        content: "Error: failed with\nnewlines and unicode λ",
+    }
+    let err_decoded = decode_tool_output_json(encode_tool_output_json(err_out.clone()))?
+    assert err_decoded == err_out
+
+    let bad = try { let _ = decode_tool_output_json("{not json")?; false } catch { BotError { .. } => true }
+    assert bad
+}
