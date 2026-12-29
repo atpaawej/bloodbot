@@ -106,20 +106,26 @@ pub fn load_effective_mcp_servers(workspace: str, state_dir: str) -> std.Vec<Mcp
 }
 pub fn mcp_cached_schema_entries_for(workspace: str, state_dir: str) -> std.Vec<str> needs { std.sys.Fs } {
     try {
-        let out: std.Vec<str> = []
-        let cache = load_mcp_cache(state_dir)?
-        for server in load_effective_mcp_servers(workspace, state_dir)? {
-            if !server.disabled {
-                if find_mcp_cache(cache, server.name) is .Some(entry) {
-                    for tool in entry.tools { out.push(mcp_tool_to_openai_schema_json(tool)) }
-                }
-            }
-        }
-        out
+        mcp_eager_schema_entries(load_effective_mcp_servers(workspace, state_dir)?, load_mcp_cache(state_dir)?)
     } catch { BotError { .. } => [] }
 }
 pub fn mcp_cached_schema_entries(state_dir: str) -> std.Vec<str> needs { std.sys.Fs } {
     mcp_cached_schema_entries_for("", state_dir)
+}
+pub fn mcp_search_tools_for(workspace: str, state_dir: str, query: str, limit: u64) -> std.Vec<McpSearchHit> needs { std.sys.Fs } {
+    try {
+        mcp_search_tools(load_effective_mcp_servers(workspace, state_dir)?, load_mcp_cache(state_dir)?, query, limit)
+    } catch { BotError { .. } => [] }
+}
+pub fn mcp_enabled_server_names_for(workspace: str, state_dir: str) -> std.Vec<str> needs { std.sys.Fs } {
+    try {
+        mcp_enabled_server_names(load_effective_mcp_servers(workspace, state_dir)?)
+    } catch { BotError { .. } => [] }
+}
+pub fn mcp_closest_tool_names_for(workspace: str, state_dir: str, target: str, limit: u64) -> std.Vec<str> needs { std.sys.Fs } {
+    try {
+        mcp_closest_tool_names(load_effective_mcp_servers(workspace, state_dir)?, load_mcp_cache(state_dir)?, target, limit)
+    } catch { BotError { .. } => [] }
 }
 pub fn mcp_call_qualified_tool_for(workspace: str, state_dir: str, qualified: str, args_json: str) -> (bool, str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     try {

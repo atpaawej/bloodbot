@@ -312,3 +312,146 @@ test "plugins format_plugins_catalog renders empty available enabled and disable
     assert formatted.contains("- beta v0.5.0 [installed, disabled] — Beta desc")
     assert formatted.contains("- gamma [available] (stdio) — Gamma desc")
 }
+
+test "plugins error collection surfaces malformed plugin.json mcp.json and manifest.json" {
+    provide { std.sys.MemFs } {
+        // Malformed plugin.json
+        std.sys.Fs.make_dir_all("/state/plugins/bad-manifest")?
+        std.sys.write_text("/state/plugins/bad-manifest/plugin.json", "{broken json")?
+
+        // Valid plugin.json with malformed mcp.json
+        std.sys.Fs.make_dir_all("/state/plugins/bad-mcp")?
+        std.sys.write_text("/state/plugins/bad-mcp/plugin.json", r#"{ "name": "bad-mcp", "version": "0.1.0" }"#)?
+        std.sys.write_text("/state/plugins/bad-mcp/mcp.json", "[not valid mcp json")?
+
+        // Malformed catalog manifest.json
+        std.sys.Fs.make_dir_all("/bundled")?
+        std.sys.write_text("/bundled/manifest.json", "{invalid catalog")?
+
+        let disc = discover_plugins_with_errors("/work", "/state", [], [])
+        assert disc.plugins.len() == 1
+        assert disc.plugins[0].name == "bad-mcp"
+        assert disc.errors.len() == 2
+        assert disc.errors[0].plugin == "bad-manifest"
+        assert disc.errors[0].path == "/state/plugins/bad-manifest/plugin.json"
+        assert disc.errors[1].plugin == "bad-mcp"
+        assert disc.errors[1].message.contains("mcp.json")
+
+        let cat = load_plugins_catalog_with_errors("/bundled")
+        assert cat.manifest.plugins.is_empty()
+        assert cat.source_path == "/bundled/manifest.json"
+        assert cat.errors.len() == 1
+        assert cat.errors[0].source == "catalog"
+        assert cat.errors[0].message.contains("manifest.json")
+
+        let snap = reload_plugins_snapshot("/work", "/state", "/bundled")
+        assert snap.installed.len() == 1
+        assert snap.errors.len() == 3
+        let formatted_errors = format_plugin_errors(snap.errors)
+        assert formatted_errors.contains("Plugin errors (3):")
+        assert formatted_errors.contains("bad-manifest")
+        assert formatted_errors.contains("bad-mcp")
+        assert formatted_errors.contains("manifest.json")
+        assert format_plugin_errors([]) == "No plugin load errors."
+    }
+}
+
+test "plugins scope-aware enable and disable across user and project settings" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/state/plugins/alpha/skills/s1")?
+        std.sys.write_text("/state/plugins/alpha/plugin.json", r#"{ "name": "alpha", "version": "1.0.0", "description": "Alpha plugin" }"#)?
+        std.sys.write_text("/state/plugins/alpha/skills/s1/SKILL.md", "ALPHA SKILL")?
+        std.sys.Fs.make_dir_all("/work/.bloodbot")?
+
+        // Layer precedence checks
+        assert plugin_effective_enabled_for_layers("alpha", [], [], [], [])
+        assert !plugin_effective_enabled_for_layers("alpha", [], ["alpha"], [], [])
+        assert plugin_effective_enabled_for_layers("alpha", [], ["alpha"], ["alpha"], [])
+        assert !plugin_effective_enabled_for_layers("alpha", ["alpha"], [], [], ["alpha"])
+        assert plugin_effective_enabled_for_layers("beta", ["alpha"], ["gamma"], [], [])
+
+        // Default status before any settings file exists
+        assert plugin_scope_status_label("/work", "/state", "alpha") == "default:enabled"
+
+        // Disable at user scope
+        let upath = set_plugin_enabled_for_scope("/work", "/state", "user", "alpha", false)?
+        assert upath == "/state/settings.json"
+        let after_user_disable = load_active_plugins_with_errors("/work", "/state")
+        assert after_user_disable.plugins.len() == 1
+        assert !after_user_disable.plugins[0].enabled
+        assert plugin_scope_status_label("/work", "/state", "alpha") == "user:disabled"
+
+        // Re-enable at project scope overrides user disable
+        let ppath = set_plugin_enabled_for_scope("/work", "/state", "project", "alpha", true)?
+        assert ppath == "/work/.bloodbot/settings.json"
+        let after_proj_enable = load_active_plugins_with_errors("/work", "/state")
+        assert after_proj_enable.plugins.len() == 1
+        assert after_proj_enable.plugins[0].enabled
+        assert plugin_scope_status_label("/work", "/state", "alpha") == "user:disabled, project:enabled"
+
+        // Disable at project scope overrides user enable
+        let _ = set_plugin_enabled_for_scope("/work", "/state", "user", "alpha", true)?
+        let _ = set_plugin_enabled_for_scope("/work", "/state", "project", "alpha", false)?
+        let after_proj_disable = load_active_plugins_with_errors("/work", "/state")
+        assert !after_proj_disable.plugins[0].enabled
+        assert plugin_scope_status_label("/work", "/state", "alpha") == "user:enabled, project:disabled"
+
+        // Invalid scope rejected
+        let bad_scope = try { set_plugin_enabled_for_scope("/work", "/state", "global", "alpha", true)?; false } catch { BotError { .. } => true }
+        assert bad_scope
+    }
+}
+
+test "plugins rich inspect catalog preview and marketplace summary" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/bundled/gh/skills/pr-review")?
+        std.sys.Fs.make_dir_all("/bundled/gh/commands")?
+        std.sys.Fs.make_dir_all("/bundled/gh/instructions")?
+        std.sys.write_text("/bundled/gh/plugin.json", r#"{ "name": "gh", "version": "1.2.0", "description": "GitHub pack" }"#)?
+        std.sys.write_text("/bundled/gh/skills/pr-review/SKILL.md", "PR REVIEW")?
+        std.sys.write_text("/bundled/gh/commands/triage.md", "Triage issues")?
+        std.sys.write_text("/bundled/gh/instructions/style.md", "Use terse replies")?
+        std.sys.write_text("/bundled/gh/mcp.json", r#"[{ "name": "github", "transport": "http", "url": "https://example.com/mcp", "command": [], "headers": [] }]"#)?
+        std.sys.write_text("/bundled/manifest.json", r#"{
+            "version": "2.0",
+            "plugins": [{
+                "name": "gh",
+                "version": "1.2.0",
+                "category": "devtools",
+                "description": "GitHub pack",
+                "auth": "oauth",
+                "transport": "http",
+                "tags": ["git", "ci"]
+            }]
+        }"#)?
+
+        let snap = reload_plugins_snapshot("/work", "/state", "/bundled")
+        assert snap.errors.is_empty()
+        assert snap.catalog.plugins.len() == 1
+        let preview = format_catalog_plugin_preview(snap.catalog.plugins[0], "/bundled")
+        assert preview.contains("Category: devtools")
+        assert preview.contains("Tags: git, ci")
+        assert preview.contains("Skills (1): pr-review")
+        assert preview.contains("Commands (1): triage")
+        assert preview.contains("Instructions (1): style.md")
+        assert preview.contains("MCP servers (1): github")
+        assert preview.contains("bloodbot mcp login gh")
+
+        let market = format_plugin_marketplaces(snap)
+        assert market.contains("Root: /bundled")
+        assert market.contains("Bundled plugins: 1 (installed: 0, available: 1)")
+
+        let _ = install_bundled_plugin("/bundled", "/state", "gh")?
+        let installed = load_active_plugins("/work", "/state")
+        assert installed.len() == 1
+        let comp = inspect_plugin_components(installed[0])
+        assert comp.skills == ["pr-review"]
+        assert comp.commands == ["triage"]
+        assert comp.instructions == ["style.md"]
+        assert comp.mcp_servers == ["github"]
+        let rich = format_plugin_inspect_rich(installed[0], comp, "default:enabled", .Some(snap.catalog.plugins[0].clone()))
+        assert rich.contains("Scope: default:enabled")
+        assert rich.contains("Skill names: pr-review")
+        assert rich.contains("MCP servers: github")
+    }
+}

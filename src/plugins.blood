@@ -137,11 +137,148 @@ pub fn parse_plugin_manifest(plugin_dir: str, json: str) -> PluginManifest fails
     }
 }
 
-pub fn plugin_is_enabled(name: str, _enabled: std.Vec<str>, disabled: std.Vec<str>) -> bool {
+@derive(std.Eq, std.Json)
+pub struct PluginLoadError {
+    pub source: str,
+    pub plugin: str,
+    pub path: str,
+    pub message: str,
+}
+
+@derive(std.Eq, std.Json)
+pub struct PluginDiscoveryResult {
+    pub plugins: std.Vec<LoadedPlugin>,
+    pub errors: std.Vec<PluginLoadError>,
+}
+
+@derive(std.Eq, std.Json)
+pub struct CatalogLoadResult {
+    pub manifest: PluginsManifest,
+    pub source_path: str,
+    pub errors: std.Vec<PluginLoadError>,
+}
+
+@derive(std.Eq, std.Json)
+pub struct PluginComponents {
+    pub skills: std.Vec<str> = [],
+    pub commands: std.Vec<str> = [],
+    pub instructions: std.Vec<str> = [],
+    pub mcp_servers: std.Vec<str> = [],
+}
+
+pub struct PluginSnapshot {
+    pub installed: std.Vec<LoadedPlugin>,
+    pub catalog: PluginsManifest,
+    pub catalog_root: str,
+    pub catalog_source_path: str,
+    pub errors: std.Vec<PluginLoadError>,
+}
+
+pub fn plugin_is_enabled(name: str, enabled: std.Vec<str>, disabled: std.Vec<str>) -> bool {
+    // Explicit disable always takes precedence over enable.
     if plugin_vec_contains(disabled, name) {
         return false
     }
+    // Explicit enable records opt-in; plugins remain enabled by default unless disabled.
+    if plugin_vec_contains(enabled, name) {
+        return true
+    }
     true
+}
+
+pub fn plugin_effective_enabled_for_layers(
+    name: str,
+    user_enabled: std.Vec<str>,
+    user_disabled: std.Vec<str>,
+    proj_enabled: std.Vec<str>,
+    proj_disabled: std.Vec<str>,
+) -> bool {
+    // Project scope overrides user scope: project disable beats everything,
+    // and project enable overrides a user-level disable.
+    if plugin_vec_contains(proj_disabled, name) {
+        return false
+    }
+    if plugin_vec_contains(proj_enabled, name) {
+        return true
+    }
+    plugin_is_enabled(name, user_enabled, user_disabled)
+}
+
+pub fn project_settings_path(workspace: str) -> str needs { std.sys.Fs } {
+    match find_project_settings_path(workspace) {
+        .Some(p) => p,
+        .None => resolve_path(resolve_path(workspace, ".bloodbot"), "settings.json"),
+    }
+}
+
+fn plugin_list_add_unique(items: std.Vec<str>, value: str) -> std.Vec<str> {
+    let out = items.clone()
+    for item in out {
+        if item == value { return out }
+    }
+    out.push(value.clone())
+    out
+}
+
+fn plugin_list_remove_value(items: std.Vec<str>, value: str) -> std.Vec<str> {
+    let out: std.Vec<str> = []
+    for item in items {
+        if item != value { out.push(item.clone()) }
+    }
+    out
+}
+
+pub fn set_plugin_enabled_for_scope(workspace: str, state_dir: str, scope: str, name: str, enable: bool) -> str needs { std.sys.Fs } fails { BotError } {
+    if !is_valid_plugin_name(name) {
+        fail bot_err("Invalid plugin name '$name'")
+    }
+    let path = if scope == "project" {
+        if workspace.trim().is_empty() {
+            fail bot_err("Workspace directory is not configured for project scope")
+        }
+        project_settings_path(workspace)
+    } else if scope == "user" {
+        if state_dir.trim().is_empty() {
+            fail bot_err("State directory is not configured for user scope")
+        }
+        user_settings_path(state_dir)
+    } else {
+        fail bot_err("Unknown plugin scope '$scope' (expected 'user' or 'project')")
+    }
+    let (layer, _) = load_settings_file(path)?
+    let cur_enabled = match layer.plugins_enabled { .Some(v) => v.clone(), .None => [] }
+    let cur_disabled = match layer.plugins_disabled { .Some(v) => v.clone(), .None => [] }
+    if enable {
+        layer.plugins_enabled = .Some(plugin_list_add_unique(cur_enabled, name))
+        layer.plugins_disabled = .Some(plugin_list_remove_value(cur_disabled, name))
+    } else {
+        layer.plugins_disabled = .Some(plugin_list_add_unique(cur_disabled, name))
+        layer.plugins_enabled = .Some(plugin_list_remove_value(cur_enabled, name))
+    }
+    save_settings_file(path, layer)?
+    path
+}
+
+pub fn plugin_scope_status_label(workspace: str, state_dir: str, name: str) -> str needs { std.sys.Fs } {
+    let parts: std.Vec<str> = []
+    if !state_dir.trim().is_empty() {
+        let upath = user_settings_path(state_dir)
+        let (ulayer, _): (SettingsLayer, std.Vec<str>) = try { load_settings_file(upath)? } catch { BotError { .. } => (empty_settings_layer(), []) }
+        let uen = match ulayer.plugins_enabled { .Some(v) => v, .None => [] }
+        let udis = match ulayer.plugins_disabled { .Some(v) => v, .None => [] }
+        if plugin_vec_contains(udis, name) { parts.push("user:disabled") }
+        else if plugin_vec_contains(uen, name) { parts.push("user:enabled") }
+    }
+    if !workspace.trim().is_empty() {
+        if find_project_settings_path(workspace) is .Some(ppath) {
+            let (player, _): (SettingsLayer, std.Vec<str>) = try { load_settings_file(ppath)? } catch { BotError { .. } => (empty_settings_layer(), []) }
+            let pen = match player.plugins_enabled { .Some(v) => v, .None => [] }
+            let pdis = match player.plugins_disabled { .Some(v) => v, .None => [] }
+            if plugin_vec_contains(pdis, name) { parts.push("project:disabled") }
+            else if plugin_vec_contains(pen, name) { parts.push("project:enabled") }
+        }
+    }
+    if parts.is_empty() { "default:enabled" } else { std.text.join(parts, ", ") }
 }
 
 pub fn plugin_roots(workspace: str, state_dir: str) -> std.Vec<(str, str)> {
@@ -175,33 +312,52 @@ fn plugin_list_md_files(dir: str) -> std.Vec<str> needs { std.sys.Fs } {
     names
 }
 
-fn plugin_count_skills(skills_dir: str) -> u64 needs { std.sys.Fs } {
-    if skills_dir.is_empty() { return 0 }
-    let count: u64 = 0
+fn plugin_list_skill_names(skills_dir: str) -> std.Vec<str> needs { std.sys.Fs } {
+    let names: std.Vec<str> = []
+    if skills_dir.is_empty() { return names }
     try {
-        if !std.sys.Fs.exists(skills_dir)? { return 0 }
+        if !std.sys.Fs.exists(skills_dir)? { return names }
         let entries = std.sys.Fs.list(skills_dir)?
         for entry in entries {
             if entry.kind == std.sys.FileKind.Dir {
                 let skill_md = resolve_path(resolve_path(skills_dir, entry.name), "SKILL.md")
-                if plugin_path_exists(skill_md) { count = count + 1 }
+                if plugin_path_exists(skill_md) { names.push(entry.name.clone()) }
             }
         }
+        names.sort()
     } catch { std.sys.IoError { .. } => () }
-    count
+    names
 }
 
-fn plugin_load_mcp_file(mcp_path: str) -> std.Vec<McpServer> needs { std.sys.Fs } {
+fn plugin_count_skills(skills_dir: str) -> u64 needs { std.sys.Fs } {
+    plugin_list_skill_names(skills_dir).len()
+}
+
+fn plugin_load_mcp_file_with_error(source: str, plugin: str, mcp_path: str, mut errors: std.Vec<PluginLoadError>) -> std.Vec<McpServer> needs { std.sys.Fs } {
     if mcp_path.is_empty() { return [] }
     try {
         if !std.sys.Fs.exists(mcp_path)? { return [] }
         let raw = std.sys.Fs.read_text(mcp_path)?
         std.json.decode<std.Vec<McpServer>>(raw)?
     } catch {
-        std.sys.IoError { .. } => [],
-        std.Malformed { .. } => [],
-        std.json.Bad { .. } => [],
+        std.sys.IoError { .. } => {
+            errors.push(PluginLoadError { source: source.clone(), plugin: plugin.clone(), path: mcp_path.clone(), message: "Cannot read mcp.json" })
+            []
+        },
+        std.Malformed { .. } => {
+            errors.push(PluginLoadError { source: source.clone(), plugin: plugin.clone(), path: mcp_path.clone(), message: "Invalid UTF-8 in mcp.json" })
+            []
+        },
+        std.json.Bad { .. } => {
+            errors.push(PluginLoadError { source: source.clone(), plugin: plugin.clone(), path: mcp_path.clone(), message: "Malformed JSON in mcp.json" })
+            []
+        },
     }
+}
+
+fn plugin_load_mcp_file(mcp_path: str) -> std.Vec<McpServer> needs { std.sys.Fs } {
+    let ignored: std.Vec<PluginLoadError> = []
+    plugin_load_mcp_file_with_error("", "", mcp_path, mut ignored)
 }
 
 fn resolve_plugin_subpath(plugin_dir: str, declared: str, default_rel: str) -> str needs { std.sys.Fs } {
@@ -236,8 +392,9 @@ fn sort_loaded_plugins(mut plugins: std.Vec<LoadedPlugin>) {
     }
 }
 
-pub fn discover_plugins(workspace: str, state_dir: str, enabled: std.Vec<str>, disabled: std.Vec<str>) -> std.Vec<LoadedPlugin> needs { std.sys.Fs } {
+pub fn discover_plugins_with_errors(workspace: str, state_dir: str, enabled: std.Vec<str>, disabled: std.Vec<str>) -> PluginDiscoveryResult needs { std.sys.Fs } {
     let merged: std.Vec<LoadedPlugin> = []
+    let errors: std.Vec<PluginLoadError> = []
     for root in plugin_roots(workspace, state_dir) {
         let root_dir = root.0
         let source = root.1
@@ -260,13 +417,22 @@ pub fn discover_plugins(workspace: str, state_dir: str, enabled: std.Vec<str>, d
             let raw = try {
                 std.sys.Fs.read_text(manifest_path)?
             } catch {
-                std.sys.IoError { .. } => continue,
-                std.Malformed { .. } => continue,
+                std.sys.IoError { .. } => {
+                    errors.push(PluginLoadError { source: source.clone(), plugin: entry_name.clone(), path: manifest_path.clone(), message: "Cannot read plugin.json" })
+                    continue
+                },
+                std.Malformed { .. } => {
+                    errors.push(PluginLoadError { source: source.clone(), plugin: entry_name.clone(), path: manifest_path.clone(), message: "Invalid UTF-8 in plugin.json" })
+                    continue
+                },
             }
             let manifest = try {
                 parse_plugin_manifest(pdir, raw)?
             } catch {
-                BotError { .. } => continue,
+                BotError { message } => {
+                    errors.push(PluginLoadError { source: source.clone(), plugin: entry_name.clone(), path: manifest_path.clone(), message: message.clone() })
+                    continue
+                },
             }
             let skills_dir = resolve_plugin_subpath(pdir, manifest.skills, "skills")
             let commands_dir = resolve_plugin_subpath(pdir, manifest.commands, "commands")
@@ -275,7 +441,7 @@ pub fn discover_plugins(workspace: str, state_dir: str, enabled: std.Vec<str>, d
             let skill_count = plugin_count_skills(skills_dir)
             let command_count = plugin_list_md_files(commands_dir).len()
             let instruction_count = plugin_list_md_files(instructions_dir).len()
-            let mcp_count = plugin_load_mcp_file(mcp_path).len()
+            let mcp_count = plugin_load_mcp_file_with_error(source, manifest.name, mcp_path, mut errors).len()
             let is_enabled = plugin_is_enabled(manifest.name, enabled.clone(), disabled.clone())
             upsert_loaded_plugin(mut merged, LoadedPlugin {
                 name: manifest.name,
@@ -296,7 +462,11 @@ pub fn discover_plugins(workspace: str, state_dir: str, enabled: std.Vec<str>, d
         }
     }
     sort_loaded_plugins(mut merged)
-    merged
+    PluginDiscoveryResult { plugins: merged, errors: errors }
+}
+
+pub fn discover_plugins(workspace: str, state_dir: str, enabled: std.Vec<str>, disabled: std.Vec<str>) -> std.Vec<LoadedPlugin> needs { std.sys.Fs } {
+    discover_plugins_with_errors(workspace, state_dir, enabled, disabled).plugins
 }
 
 pub fn enabled_plugin_skill_roots(plugins: std.Vec<LoadedPlugin>) -> std.Vec<str> {
@@ -479,14 +649,54 @@ pub fn format_plugins_report(plugins: std.Vec<LoadedPlugin>) -> str {
     out
 }
 
-pub fn load_active_plugins(workspace: str, state_dir: str) -> std.Vec<LoadedPlugin> needs { std.sys.Fs } {
-    let (enabled, disabled): (std.Vec<str>, std.Vec<str>) = try {
-        let resolved = resolve_effective_settings(workspace, state_dir, "", empty_settings_layer(), empty_settings_layer())?
-        (resolved.settings.plugins_enabled, resolved.settings.plugins_disabled)
-    } catch {
-        BotError { .. } => ([], []),
+pub fn load_active_plugins_with_errors(workspace: str, state_dir: str) -> PluginDiscoveryResult needs { std.sys.Fs } {
+    let errors: std.Vec<PluginLoadError> = []
+    let user_enabled: std.Vec<str> = []
+    let user_disabled: std.Vec<str> = []
+    if !state_dir.trim().is_empty() {
+        let upath = user_settings_path(state_dir)
+        let (ulayer, _): (SettingsLayer, std.Vec<str>) = try {
+            load_settings_file(upath)?
+        } catch {
+            BotError { message } => {
+                errors.push(PluginLoadError { source: "user", plugin: "settings.json", path: upath.clone(), message: message.clone() })
+                (empty_settings_layer(), [])
+            },
+        }
+        user_enabled = match ulayer.plugins_enabled { .Some(v) => v, .None => [] }
+        user_disabled = match ulayer.plugins_disabled { .Some(v) => v, .None => [] }
     }
-    discover_plugins(workspace, state_dir, enabled, disabled)
+    let proj_enabled: std.Vec<str> = []
+    let proj_disabled: std.Vec<str> = []
+    if !workspace.trim().is_empty() {
+        if find_project_settings_path(workspace) is .Some(ppath) {
+            let (player, _): (SettingsLayer, std.Vec<str>) = try {
+                load_settings_file(ppath)?
+            } catch {
+                BotError { message } => {
+                    errors.push(PluginLoadError { source: "project", plugin: "settings.json", path: ppath.clone(), message: message.clone() })
+                    (empty_settings_layer(), [])
+                },
+            }
+            proj_enabled = match player.plugins_enabled { .Some(v) => v, .None => [] }
+            proj_disabled = match player.plugins_disabled { .Some(v) => v, .None => [] }
+        }
+    }
+    let res = discover_plugins_with_errors(workspace, state_dir, user_enabled.clone(), user_disabled.clone())
+    for err in res.errors {
+        errors.push(err.clone())
+    }
+    let adjusted: std.Vec<LoadedPlugin> = []
+    for p in res.plugins {
+        let next = p.clone()
+        next.enabled = plugin_effective_enabled_for_layers(p.name, user_enabled.clone(), user_disabled.clone(), proj_enabled.clone(), proj_disabled.clone())
+        adjusted.push(next)
+    }
+    PluginDiscoveryResult { plugins: adjusted, errors: errors }
+}
+
+pub fn load_active_plugins(workspace: str, state_dir: str) -> std.Vec<LoadedPlugin> needs { std.sys.Fs } {
+    load_active_plugins_with_errors(workspace, state_dir).plugins
 }
 
 pub fn merge_mcp_servers(user_servers: std.Vec<McpServer>, plugin_servers: std.Vec<McpServer>) -> std.Vec<McpServer> {
@@ -515,6 +725,56 @@ pub fn find_plugin_by_name(plugins: std.Vec<LoadedPlugin>, name: str) -> Option<
     .None
 }
 
+pub fn inspect_plugin_components_dir(plugin_dir: str, manifest: PluginManifest) -> PluginComponents needs { std.sys.Fs } {
+    let skills_dir = resolve_plugin_subpath(plugin_dir, manifest.skills, "skills")
+    let commands_dir = resolve_plugin_subpath(plugin_dir, manifest.commands, "commands")
+    let instructions_dir = resolve_plugin_subpath(plugin_dir, manifest.instructions, "instructions")
+    let mcp_path = resolve_plugin_subpath(plugin_dir, manifest.mcp, "mcp.json")
+    let skills = plugin_list_skill_names(skills_dir)
+    let commands: std.Vec<str> = []
+    for filename in plugin_list_md_files(commands_dir) {
+        if filename.ends_with(".md") {
+            commands.push(filename[0..filename.len() - 3].clone())
+        } else {
+            commands.push(filename.clone())
+        }
+    }
+    let instructions = plugin_list_md_files(instructions_dir)
+    let mcp_servers: std.Vec<str> = []
+    for srv in plugin_load_mcp_file(mcp_path) {
+        mcp_servers.push(srv.name.clone())
+    }
+    PluginComponents {
+        skills: skills,
+        commands: commands,
+        instructions: instructions,
+        mcp_servers: mcp_servers,
+    }
+}
+
+pub fn inspect_plugin_components(p: LoadedPlugin) -> PluginComponents needs { std.sys.Fs } {
+    let skills = plugin_list_skill_names(p.skills_dir)
+    let commands: std.Vec<str> = []
+    for filename in plugin_list_md_files(p.commands_dir) {
+        if filename.ends_with(".md") {
+            commands.push(filename[0..filename.len() - 3].clone())
+        } else {
+            commands.push(filename.clone())
+        }
+    }
+    let instructions = plugin_list_md_files(p.instructions_dir)
+    let mcp_servers: std.Vec<str> = []
+    for srv in plugin_load_mcp_file(p.mcp_path) {
+        mcp_servers.push(srv.name.clone())
+    }
+    PluginComponents {
+        skills: skills,
+        commands: commands,
+        instructions: instructions,
+        mcp_servers: mcp_servers,
+    }
+}
+
 pub fn format_plugin_inspect(p: LoadedPlugin) -> str {
     let status = if p.enabled { "enabled" } else { "disabled" }
     let ver = if p.version.is_empty() { "(unversioned)" } else { p.version.clone() }
@@ -539,6 +799,90 @@ pub fn format_plugin_inspect(p: LoadedPlugin) -> str {
     std.text.join(lines, "\n")
 }
 
+pub fn format_plugin_inspect_rich(p: LoadedPlugin, components: PluginComponents, scope_status: str, catalog_entry: Option<CatalogPluginEntry>) -> str {
+    let lines: std.Vec<str> = [format_plugin_inspect(p)]
+    if !scope_status.is_empty() {
+        lines.push("Scope: $scope_status")
+    }
+    if catalog_entry is .Some(entry) {
+        if !entry.category.is_empty() { lines.push("Category: ${entry.category}") }
+        if !entry.tags.is_empty() { lines.push("Tags: ${std.text.join(entry.tags, ", ")}") }
+        if !entry.transport.is_empty() { lines.push("Transport: ${entry.transport}") }
+        if !entry.auth.is_empty() { lines.push("Auth: ${entry.auth}") }
+    }
+    if !components.skills.is_empty() { lines.push("Skill names: ${std.text.join(components.skills, ", ")}") }
+    if !components.commands.is_empty() { lines.push("Command names: ${std.text.join(components.commands, ", ")}") }
+    if !components.instructions.is_empty() { lines.push("Instruction files: ${std.text.join(components.instructions, ", ")}") }
+    if !components.mcp_servers.is_empty() { lines.push("MCP servers: ${std.text.join(components.mcp_servers, ", ")}") }
+    std.text.join(lines, "\n")
+}
+
+pub fn format_catalog_plugin_preview(entry: CatalogPluginEntry, bundled_root: str) -> str needs { std.sys.Fs } {
+    let ver = if entry.version.is_empty() { "(unversioned)" } else { entry.version.clone() }
+    let lines: std.Vec<str> = [
+        "Plugin: ${entry.name} [available]",
+        "Version: $ver",
+    ]
+    if !entry.category.is_empty() { lines.push("Category: ${entry.category}") }
+    if !entry.tags.is_empty() { lines.push("Tags: ${std.text.join(entry.tags, ", ")}") }
+    if !entry.transport.is_empty() { lines.push("Transport: ${entry.transport}") }
+    if !entry.auth.is_empty() { lines.push("Auth: ${entry.auth}") }
+    if !entry.description.is_empty() { lines.push("Description: ${entry.description}") }
+    if !bundled_root.is_empty() {
+        let pdir = resolve_path(bundled_root, entry.name)
+        let manifest_path = resolve_path(pdir, "plugin.json")
+        if plugin_path_exists(manifest_path) {
+            let raw = try { std.sys.Fs.read_text(manifest_path)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+            if !raw.is_empty() {
+                let manifest = try { parse_plugin_manifest(pdir, raw)? } catch { BotError { .. } => PluginManifest {} }
+                if !manifest.name.is_empty() {
+                    let comp = inspect_plugin_components_dir(pdir, manifest)
+                    lines.push("Skills (${comp.skills.len()}): ${if comp.skills.is_empty() { "none" } else { std.text.join(comp.skills, ", ") }}")
+                    lines.push("Commands (${comp.commands.len()}): ${if comp.commands.is_empty() { "none" } else { std.text.join(comp.commands, ", ") }}")
+                    lines.push("Instructions (${comp.instructions.len()}): ${if comp.instructions.is_empty() { "none" } else { std.text.join(comp.instructions, ", ") }}")
+                    lines.push("MCP servers (${comp.mcp_servers.len()}): ${if comp.mcp_servers.is_empty() { "none" } else { std.text.join(comp.mcp_servers, ", ") }}")
+                }
+            }
+        }
+    }
+    if entry.auth == "oauth" {
+        lines.push("Note: After installing, run 'bloodbot mcp login ${entry.name}' or use /mcp to authenticate.")
+    }
+    std.text.join(lines, "\n")
+}
+
+pub fn format_plugin_errors(errors: std.Vec<PluginLoadError>) -> str {
+    if errors.is_empty() {
+        return "No plugin load errors."
+    }
+    let out = "Plugin errors (${errors.len()}):"
+    for e in errors {
+        let label = if e.plugin.is_empty() { e.source.clone() } else { "${e.source}:${e.plugin}" }
+        out.push("\n- [$label] ${e.message} (${e.path})")
+    }
+    out
+}
+
+pub fn format_plugin_marketplaces(snap: PluginSnapshot) -> str {
+    let lines: std.Vec<str> = [
+        "Bundled catalog (built-in zero-dep marketplace):",
+        "Root: ${if snap.catalog_root.is_empty() { "(not configured)" } else { snap.catalog_root.clone() }}",
+        "Manifest: ${if snap.catalog_source_path.is_empty() { "(none)" } else { snap.catalog_source_path.clone() }}",
+    ]
+    if !snap.catalog.version.is_empty() {
+        lines.push("Catalog version: ${snap.catalog.version}")
+    }
+    let available: u64 = 0
+    for entry in snap.catalog.plugins {
+        if find_plugin_by_name(snap.installed.clone(), entry.name).is_none() {
+            available = available + 1
+        }
+    }
+    lines.push("Bundled plugins: ${snap.catalog.plugins.len()} (installed: ${snap.installed.len()}, available: $available)")
+    lines.push("Load errors: ${snap.errors.len()}")
+    std.text.join(lines, "\n")
+}
+
 pub fn bundled_plugins_root() -> str needs { std.sys.Env } {
     if std.sys.Env.var("BLOODBOT_BUNDLED_PLUGINS_DIR") is .Some(dir) {
         if !dir.is_empty() { return dir }
@@ -556,16 +900,50 @@ pub fn bundled_plugins_root() -> str needs { std.sys.Env } {
     ""
 }
 
-pub fn load_plugins_catalog(bundled_root: str) -> PluginsManifest needs { std.sys.Fs } {
-    if bundled_root.is_empty() { return PluginsManifest {} }
+pub fn load_plugins_catalog_with_errors(bundled_root: str) -> CatalogLoadResult needs { std.sys.Fs } {
+    let errors: std.Vec<PluginLoadError> = []
+    if bundled_root.is_empty() {
+        return CatalogLoadResult { manifest: PluginsManifest {}, source_path: "", errors: errors }
+    }
     let path = resolve_path(bundled_root, "manifest.json")
-    try {
-        if !std.sys.Fs.exists(path)? { return PluginsManifest {} }
+    let manifest = try {
+        if !std.sys.Fs.exists(path)? {
+            return CatalogLoadResult { manifest: PluginsManifest {}, source_path: path, errors: errors }
+        }
         std.json.decode<PluginsManifest>(std.sys.Fs.read_text(path)?)?
     } catch {
-        std.sys.IoError { .. } => PluginsManifest {},
-        std.Malformed { .. } => PluginsManifest {},
-        std.json.Bad { .. } => PluginsManifest {},
+        std.sys.IoError { .. } => {
+            errors.push(PluginLoadError { source: "catalog", plugin: "manifest.json", path: path.clone(), message: "Cannot read manifest.json" })
+            PluginsManifest {}
+        },
+        std.Malformed { .. } => {
+            errors.push(PluginLoadError { source: "catalog", plugin: "manifest.json", path: path.clone(), message: "Invalid UTF-8 in manifest.json" })
+            PluginsManifest {}
+        },
+        std.json.Bad { .. } => {
+            errors.push(PluginLoadError { source: "catalog", plugin: "manifest.json", path: path.clone(), message: "Malformed JSON in manifest.json" })
+            PluginsManifest {}
+        },
+    }
+    CatalogLoadResult { manifest: manifest, source_path: path, errors: errors }
+}
+
+pub fn load_plugins_catalog(bundled_root: str) -> PluginsManifest needs { std.sys.Fs } {
+    load_plugins_catalog_with_errors(bundled_root).manifest
+}
+
+pub fn reload_plugins_snapshot(workspace: str, state_dir: str, bundled_root: str) -> PluginSnapshot needs { std.sys.Fs } {
+    let disc = load_active_plugins_with_errors(workspace, state_dir)
+    let cat = load_plugins_catalog_with_errors(bundled_root)
+    let errors: std.Vec<PluginLoadError> = []
+    for e in disc.errors { errors.push(e.clone()) }
+    for e in cat.errors { errors.push(e.clone()) }
+    PluginSnapshot {
+        installed: disc.plugins,
+        catalog: cat.manifest,
+        catalog_root: bundled_root.clone(),
+        catalog_source_path: cat.source_path,
+        errors: errors,
     }
 }
 

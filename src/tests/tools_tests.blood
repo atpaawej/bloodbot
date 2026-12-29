@@ -70,9 +70,9 @@ struct TestToolFunction { name: str, description: str, parameters: TestToolParam
 @derive(std.Json)
 struct TestToolDefinition { r#type: str, function: TestToolFunction }
 
-test "tools schema is valid JSON with all fourteen function definitions" {
+test "tools schema is valid JSON with all sixteen function definitions" {
     let definitions = std.json.decode<std.Vec<TestToolDefinition>>(tools_schema_json())?
-    assert definitions.len() == 14
+    assert definitions.len() == 16
     let names: std.Vec<str> = []
     for definition in definitions {
         assert definition.r#type == "function"
@@ -80,13 +80,13 @@ test "tools schema is valid JSON with all fourteen function definitions" {
         assert !definition.function.description.is_empty()
         names.push(definition.function.name.clone())
     }
-    assert names == ["web_search", "web_fetch", "read", "write", "edit", "ls", "search", "bash", "skill_list", "skill_load", "skill_save", "skill_patch", "memory", "memory_search"]
+    assert names == ["web_search", "web_fetch", "read", "write", "edit", "ls", "search", "bash", "skill_list", "skill_load", "skill_save", "skill_patch", "memory", "memory_search", "mcp_search", "mcp_call"]
 }
 
 
 test "tools registry supplies schema and lookup" {
     let specs = builtin_tool_specs()
-    assert specs.len() == 14
+    assert specs.len() == 16
     for spec in specs {
         assert find_tool_spec(spec.name) == .Some(spec.clone())
         assert tools_schema_json().contains(spec.parameters_json)
@@ -101,7 +101,7 @@ test "tools registry supplies schema and lookup" {
 
 test "tools ToolId enum round-trips with display_name and typed SummaryKey" {
     let ids = all_tool_ids()
-    assert ids.len() == 14
+    assert ids.len() == 16
     for id in ids {
         let spec = tool_spec(id)
         assert tool_id_from_name(spec.name) == .Some(id)
@@ -136,6 +136,10 @@ test "tools ToolId enum round-trips with display_name and typed SummaryKey" {
     assert tool_spec(ToolId.Memory).summary_key == SummaryKey.TargetAction
     assert tool_spec(ToolId.MemorySearch).display_name == "MemorySearch"
     assert tool_spec(ToolId.MemorySearch).summary_key == SummaryKey.Query
+    assert tool_spec(ToolId.McpSearch).display_name == "McpSearch"
+    assert tool_spec(ToolId.McpSearch).summary_key == SummaryKey.Query
+    assert tool_spec(ToolId.McpCall).display_name == "McpCall"
+    assert tool_spec(ToolId.McpCall).summary_key == SummaryKey.Name
 }
 
 layer TestHomeEnv(home: str): std.sys.Env {
@@ -400,4 +404,73 @@ test "tools join_tool_schema_entries sorts extra entries deterministically" {
     let joined_b = join_tool_schema_entries(base, order_b)
     assert joined_a == joined_b
     assert joined_a == "[{\"type\":\"function\",\"function\":{\"name\":\"base\"}},{\"name\":\"mcp__a__tool\"},{\"name\":\"mcp__m__tool\"},{\"name\":\"mcp__z__tool\"}]"
+}
+
+test "tools mcp_search and mcp_call handle deferred tools, unknown names, and required args" {
+    let cfg = Config {
+        base_url: "", api_key: "", model: "", state_dir: "/state",
+        workspace: "/work", session_id: "test", max_steps: 1,
+        shell_timeout_ms: 5000, max_output_bytes: 4096,
+    }
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs, TestHomeEnv(""), jsonl_store("/state") } {
+            std.sys.Fs.make_dir_all("/state")?
+            let servers: std.Vec<McpServer> = [
+                McpServer { name: "jira", transport: "http", url: "http://127.0.0.1:9/mcp", command: [], headers: [], disabled: false, r#defer: true },
+                McpServer { name: "docs", transport: "http", url: "http://127.0.0.1:9/mcp", command: [], headers: [], disabled: false, r#defer: false },
+            ]
+            let cache: std.Vec<McpServerCache> = [
+                McpServerCache { server: "jira", fetched_at_ms: 1, tools: [
+                    McpTool { server: "jira", name: "create_issue", description: "Create a Jira issue", input_schema_json: r#"{"type":"object","properties":{"project":{"type":"string"},"summary":{"type":"string"}},"required":["project","summary"]}"# },
+                ] },
+                McpServerCache { server: "docs", fetched_at_ms: 1, tools: [
+                    McpTool { server: "docs", name: "search", description: "Search docs", input_schema_json: r#"{"type":"object","properties":{"q":{"type":"string"}},"required":["q"]}"# },
+                ] },
+            ]
+            std.sys.write_text("/state/mcp.json", std.json.encode(servers))?
+            std.sys.write_text("/state/mcp-cache.json", std.json.encode(cache))?
+
+            // Deferred jira tool omitted from static schema, eager docs tool included, meta-tools present
+            let schema = tools_schema_json_with_plugins("/work", "/state")
+            assert schema.contains("mcp_search")
+            assert schema.contains("mcp_call")
+            assert schema.contains("mcp__docs__search")
+            assert !schema.contains("mcp__jira__create_issue")
+
+            // mcp_search finds deferred tool with full schema
+            let found = execute_tool_result("mcp_search", r#"{"query":"create issue"}"#, cfg)
+            assert found.ok
+            assert found.summary == "1 match"
+            assert found.content.contains("mcp__jira__create_issue")
+            assert found.content.contains("project")
+            assert found.content.contains("summary")
+
+            // mcp_search zero-match lists available enabled MCP servers
+            let empty = execute_tool_result("mcp_search", r#"{"query":"nonexistent_xyz"}"#, cfg)
+            assert empty.ok
+            assert empty.summary == "no matches"
+            assert empty.content.contains("docs")
+            assert empty.content.contains("jira")
+
+            // mcp_call unknown tool returns closest names + mcp_search hint
+            let unknown = execute_tool_result("mcp_call", r#"{"name":"jira__create_issu","arguments":{}}"#, cfg)
+            assert !unknown.ok
+            assert unknown.content.contains("mcp__jira__create_issue")
+            assert unknown.content.contains("mcp_search")
+
+            // mcp_call missing required args includes required keys + schema hint
+            let bad_args = execute_tool_result("mcp_call", r#"{"name":"mcp__jira__create_issue","arguments":{"project":"ENG"}}"#, cfg)
+            assert !bad_args.ok
+            assert bad_args.content.contains("summary")
+            assert bad_args.content.contains("project")
+            assert bad_args.content.contains("Required keys")
+            assert bad_args.content.contains("Schema:")
+
+            // mcp_call non-object arguments includes required keys + schema hint
+            let non_obj = execute_tool_result("mcp_call", r#"{"name":"mcp__jira__create_issue","arguments":"oops"}"#, cfg)
+            assert !non_obj.ok
+            assert non_obj.content.contains("JSON object")
+            assert non_obj.content.contains("Required keys")
+        }
+    }
 }

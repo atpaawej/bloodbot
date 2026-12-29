@@ -2,6 +2,54 @@
 
 Before shipping any change, run `bash tools/ci/verify.sh` and record exact observed results here. A passing `blood check` or unit test is never **proof** — every affected surface must be exercised with a real pass.
 
+## `bloodbot` meta-skill, deferred MCP tool loading, and `/plugins` TUI UX — 2026-12-29
+
+Branch: `feat/bloodbot-skill-plugins-ux-mcp-defer`.
+Target: `build/bloodbot` (Linux x86_64) inside temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR` with local HTTP/OAuth stand-ins only.
+
+Exact observed output from `blood test --engine vm`:
+
+```text
+listed=0 picked=284 executed=248 passed=248 failed=0 skipped=0 refused=36
+EXIT_CODE=2
+```
+
+(36 tests require native execution for host effects; all 248 pure VM tests passed.)
+
+Exact observed output from `bash tools/ci/verify.sh`:
+
+```text
+check_skills: OK (11 skills, 11 manifest entries, 11 core, 0 scripts checked)
+check_plugins: OK (58 plugins, 58 manifest entries, 56 mcp.json validated)
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=284 executed=39 passed=284 failed=0 skipped=0 refused=0 cached=245
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+PASS: mcp
+PASS: web_tools
+PASS: memory_loop
+PASS: plugins_tui
+16/16 scenarios passed
+EXIT_CODE=0
+```
+
+- **First `verify.sh` run (15/16):** `plugins_tui` and `mcp` passed on the first try; `codex_oauth` hit a pre-existing timing race at `tools/ci/bloodbot_e2e.py:1118` where `raw.clear()` ran after `expect('Connected: openai-codex /')` and dropped `\x1b[?2004h` when both arrived in the same `os.read()` chunk. Moved `raw.clear()` before sending `\n` to pick the model; the subsequent full run passed 16/16.
+- **Not verified:** live paid-provider inference, live remote MCP tool calls / OAuth against third-party hosted services, and macOS / Linux arm64 execution.
+
 ## Expanded 57-plugin catalog (`gmail` removed) — 2026-12-28
 
 Rebuilt `plugins/manifest.json` from all 57 plugin directories (`gmail` removed) and validated against `tools/check_plugins.py`, `bash tools/ci/verify.sh`, and an isolated CLI smoke pass (`BLOODBOT_WORKSPACE`/`BLOODBOT_STATE_DIR` temp dirs with `BLOODBOT_BUNDLED_PLUGINS_DIR=/home/aawej/bloodbot/plugins`).
