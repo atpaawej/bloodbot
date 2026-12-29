@@ -1,0 +1,39 @@
+namespace bloodbot;
+
+@derive(std.Json)
+struct McpSearchArgs { query: str, limit: u64 = 0 }
+
+pub fn tool_mcp_search_spec() -> ToolSpec {
+    ToolSpec {
+        name: "mcp_search",
+        display_name: "McpSearch",
+        description: "Search cached MCP tools by keyword, exact name, or select:server__tool1,server__tool2. Returns exact qualified names and full input schemas for mcp_call.",
+        parameters_json: r#"{"type":"object","properties":{"query":{"type":"string","description":"Search query, exact tool name, or select:server__tool1,server__tool2"},"limit":{"type":"integer","minimum":1,"maximum":25,"description":"Maximum matches to return (default 5)"}},"required":["query"],"additionalProperties":false}"#,
+        summary_key: SummaryKey.Query,
+    }
+}
+
+pub fn tool_mcp_search_run(args_json: str, cfg: Config) -> ToolOutput
+    needs { std.sys.Fs }
+{
+    let args = try {
+        std.json.decode<McpSearchArgs>(args_json)?
+    } catch {
+        std.json.Bad { .. } => return tool_error_output("invalid arguments for mcp_search; expected {\"query\":\"...\",\"limit\":5}"),
+    }
+    let hits = mcp_search_tools_for(cfg.workspace, cfg.state_dir, args.query, args.limit)
+    if hits.is_empty() {
+        let servers = mcp_enabled_server_names_for(cfg.workspace, cfg.state_dir)
+        let msg = if servers.is_empty() {
+            "No matching MCP tools for \"${args.query}\". No enabled MCP servers configured.".clone()
+        } else {
+            "No matching MCP tools for \"${args.query}\". Available MCP servers: ${std.text.join(servers, ", ")}."
+        }
+        return ToolOutput { ok: true, summary: "no matches", content: msg }
+    }
+    ToolOutput {
+        ok: true,
+        summary: format_count(hits.len(), "match", "matches"),
+        content: truncate_output(std.json.encode(hits), cfg.max_output_bytes),
+    }
+}

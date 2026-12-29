@@ -1,0 +1,78 @@
+namespace bloodbot;
+
+pub fn tool_mcp_call_spec() -> ToolSpec {
+    ToolSpec {
+        name: "mcp_call",
+        display_name: "McpCall",
+        description: "Invoke an MCP tool by its exact qualified name (mcp__<server>__<tool>) discovered via mcp_search.",
+        parameters_json: r#"{"type":"object","properties":{"name":{"type":"string","description":"Exact qualified MCP tool name (mcp__<server>__<tool>)"},"arguments":{"type":"object","description":"Arguments object matching the tool input_schema_json"}},"required":["name","arguments"],"additionalProperties":false}"#,
+        summary_key: SummaryKey.Name,
+    }
+}
+
+fn mcp_call_extract_args(args_json: str) -> (str, str) fails { BotError } {
+    let trimmed = args_json.trim()
+    try {
+        mcp_validate_json(trimmed)?
+        let bytes = std.bytes.of_str(trimmed)
+        let root = std.json.Cursor.new(bytes)
+        let name = root.field("name")?.as_str()?
+        if name.trim().is_empty() { fail bot_err("name must not be empty") }
+        let raw_args = if root.opt_field("arguments")? is .Some(a) {
+            mcp_raw(a)?
+        } else {
+            "{}".clone()
+        }
+        (name, raw_args)
+    } catch {
+        std.json.Bad { .. } => fail bot_err("invalid arguments for mcp_call; expected {\"name\":\"mcp__<server>__<tool>\",\"arguments\":{...}}"),
+        BotError { message } => fail bot_err(message),
+    }
+}
+
+pub fn tool_mcp_call_run(args_json: str, cfg: Config) -> ToolOutput
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
+{
+    let (name, raw_args) = try {
+        mcp_call_extract_args(args_json)?
+    } catch {
+        BotError { message } => return tool_error_output(message),
+    }
+
+    let servers = try { load_effective_mcp_servers(cfg.workspace, cfg.state_dir)? } catch { BotError { .. } => [] }
+    let cache = try { load_mcp_cache(cfg.state_dir)? } catch { BotError { .. } => [] }
+
+    let known_server = if mcp_parse_qualified_name(name) is .Some((server_name, _)) {
+        if find_mcp_server(servers, server_name) is .Some(s) { !s.disabled } else { false }
+    } else {
+        false
+    }
+
+    if !known_server {
+        let closest = mcp_closest_tool_names(servers, cache, name, 3)
+        let hint = if closest.is_empty() {
+            "Call mcp_search to discover available MCP tools.".clone()
+        } else {
+            "Closest tools: ${std.text.join(closest, ", ")}. Call mcp_search to inspect schemas."
+        }
+        return tool_error_output("Unknown MCP tool \"$name\". $hint")
+    }
+
+    if mcp_find_cached_tool(servers, cache, name) is .Some((_, tool)) {
+        if mcp_check_required_args(tool.input_schema_json, raw_args) is .Some(err) {
+            return tool_error_output("invalid arguments for $name: $err")
+        }
+    }
+
+    let (ok, content) = mcp_call_qualified_tool_for(cfg.workspace, cfg.state_dir, name, raw_args)
+    if !ok && content == "Unknown MCP tool" {
+        let closest = mcp_closest_tool_names(servers, cache, name, 3)
+        let hint = if closest.is_empty() {
+            "Call mcp_search to discover available MCP tools.".clone()
+        } else {
+            "Closest tools: ${std.text.join(closest, ", ")}. Call mcp_search to inspect schemas."
+        }
+        return tool_error_output("Unknown MCP tool \"$name\". $hint")
+    }
+    ToolOutput { ok, summary: name.clone(), content: truncate_output(content, cfg.max_output_bytes) }
+}

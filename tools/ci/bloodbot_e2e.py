@@ -1109,13 +1109,14 @@ for line in sys.stdin:
                                 assert time.monotonic() < deadline, 'callback listener never became ready'
                                 time.sleep(0.05)
                         expect('Choose model')
+                        raw.clear()
                         os.write(master, b'\n')
                         expect('Connected: openai-codex /')
                         assert stat.S_IMODE((state/'auth.json').stat().st_mode) == 0o600
                         entries = json.loads((state/'auth.json').read_text())
                         assert any(e['provider_id'] == 'openai-codex' and e['kind'] == 'oauth' and e['access_token'] == 'fake-codex-access' for e in entries), entries
                         assert token_hits and 'code=fake-code' in token_hits[0][1] and 'code_verifier=' in token_hits[0][1], token_hits
-                        raw.clear(); expect('\x1b[?2004h'); expect('❯')
+                        expect('\x1b[?2004h'); expect('❯')
                         os.write(master, b'/quit\r'); expect('Goodbye.')
                         assert child.wait(timeout=5) == 0
                         assert termios.tcgetattr(slave) == original_attrs
@@ -1331,12 +1332,101 @@ def memory_loop(binary):
         thr.join()
 
 
+def plugins_tui(binary):
+    with server() as (url, _), sandbox(url) as (env, workspace, state):
+        bad_dir = state / 'plugins' / 'broken-plugin'
+        bad_dir.mkdir(parents=True)
+        (bad_dir / 'plugin.json').write_text('{not valid json')
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 36, 120, 0, 0))
+        original_attrs = termios.tcgetattr(slave)
+        def terminal_session():
+            os.setsid()
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+        child = subprocess.Popen([binary, '--no-color'], env=env, stdin=slave, stdout=slave, stderr=slave, preexec_fn=terminal_session)
+        screen = Screen(36, 120)
+        raw = bytearray()
+        all_raw = bytearray()
+        def wait_screen(needle, absent=None):
+            deadline = time.monotonic() + 10
+            while True:
+                if select.select([master], [], [], 0.05)[0]:
+                    data = os.read(master, 65536)
+                    raw.extend(data)
+                    all_raw.extend(data)
+                    screen.feed(data)
+                txt = screen.text()
+                if needle in txt and (absent is None or absent not in txt):
+                    return txt
+                assert time.monotonic() < deadline, f'Timed out waiting for {needle!r} (absent={absent!r}):\n{txt}'
+        def expect_raw(needle):
+            deadline = time.monotonic() + 10
+            while needle not in raw.decode(errors='replace'):
+                assert time.monotonic() < deadline, (needle, raw.decode(errors='replace'))
+                if select.select([master], [], [], 0.05)[0]:
+                    data = os.read(master, 65536)
+                    raw.extend(data)
+                    all_raw.extend(data)
+                    screen.feed(data)
+        try:
+            wait_screen('❯')
+            # 1. Open /plugins and cycle across Discover, Installed, Errors, Marketplaces with Tab / Right / Left.
+            raw.clear()
+            os.write(master, b'/plugins\r')
+            txt = wait_screen('[Discover')
+            assert 'Errors (1)' in txt, txt
+            raw.clear()
+            os.write(master, b'\t')
+            wait_screen('[Installed]')
+            raw.clear()
+            os.write(master, b'\x1b[C')
+            err_txt = wait_screen('[Errors (1)]')
+            assert 'user:broken-plugin' in err_txt, err_txt
+            assert 'Invalid plugin.json manifest' in err_txt, err_txt
+            raw.clear()
+            os.write(master, b'\t')
+            mkt_txt = wait_screen('[Marketplaces]')
+            assert 'bundled' in mkt_txt, mkt_txt
+            raw.clear()
+            os.write(master, b'\x1b[D')
+            err_back = wait_screen('[Errors (1)]')
+            assert 'user:broken-plugin' in err_back, err_back
+            # Exit with Esc back to main prompt.
+            raw.clear()
+            os.write(master, b'\x1b')
+            expect_raw('\x1b[?2004h')
+            wait_screen('❯', absent='[Errors (1)]')
+            # 2. Open /plugins errors directly and exit with Ctrl+C back to main prompt.
+            raw.clear()
+            os.write(master, b'/plugins errors\r')
+            direct_txt = wait_screen('[Errors (1)]')
+            assert 'user:broken-plugin' in direct_txt, direct_txt
+            assert 'Invalid plugin.json manifest' in direct_txt, direct_txt
+            raw.clear()
+            os.write(master, b'\x03')
+            expect_raw('\x1b[?2004h')
+            wait_screen('❯', absent='[Errors (1)]')
+            # Cleanly quit and assert terminal restoration and ADR-001 (no alt-screen).
+            raw.clear()
+            os.write(master, b'/quit\r')
+            expect_raw('Goodbye.')
+            assert child.wait(timeout=5) == 0
+            assert termios.tcgetattr(slave) == original_attrs
+            assert not screen.saw_alt_screen
+            assert not any(seq in all_raw for seq in (b'\x1b[?1049', b'\x1b[?1047', b'\x1b[?47'))
+        finally:
+            stop(child)
+            os.close(master)
+            os.close(slave)
+
+
 def main():
     parser=argparse.ArgumentParser(); parser.add_argument('--self-test',action='store_true'); parser.add_argument('--binary',default='build/bloodbot'); args=parser.parse_args()
     tests=[('terminal screen',self_screen),('HTTP stand-in',self_http)] if args.self_test else [(name,lambda name=name:scenario(str(Path(args.binary).resolve()),name)) for name in ('help','tools','error','codex_responses','anthropic_messages','pty','sessions','login_wizard','slash_menu','codex_oauth','visual_streaming','tui_reliability','mcp')]
     if not args.self_test:
         tests.append(('web_tools',lambda:web_tools(str(Path(args.binary).resolve()))))
         tests.append(('memory_loop',lambda:memory_loop(str(Path(args.binary).resolve()))))
+        tests.append(('plugins_tui',lambda:plugins_tui(str(Path(args.binary).resolve()))))
     failures=0
     for name, test in tests:
         try: test(); print('PASS:',name)

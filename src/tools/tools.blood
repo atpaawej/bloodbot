@@ -7,6 +7,7 @@ pub enum SummaryKey { None, Path, Command, Query, Url, Name, TargetAction }
 pub enum ToolId {
     WebSearch, WebFetch, Read, Write, Edit, Ls, Search, Bash,
     SkillList, SkillLoad, SkillSave, SkillPatch, Memory, MemorySearch,
+    McpSearch, McpCall,
 }
 
 @derive(std.Eq)
@@ -27,6 +28,7 @@ pub fn all_tool_ids() -> std.Vec<ToolId> {
         ToolId.Edit, ToolId.Ls, ToolId.Search, ToolId.Bash,
         ToolId.SkillList, ToolId.SkillLoad, ToolId.SkillSave, ToolId.SkillPatch,
         ToolId.Memory, ToolId.MemorySearch,
+        ToolId.McpSearch, ToolId.McpCall,
     ]
 }
 
@@ -46,6 +48,8 @@ pub fn tool_id_from_name(name: str) -> Option<ToolId> {
         "skill_patch" => .Some(ToolId.SkillPatch),
         "memory" => .Some(ToolId.Memory),
         "memory_search" => .Some(ToolId.MemorySearch),
+        "mcp_search" => .Some(ToolId.McpSearch),
+        "mcp_call" => .Some(ToolId.McpCall),
         _ => .None,
     }
 }
@@ -66,6 +70,8 @@ pub fn tool_spec(id: ToolId) -> ToolSpec {
         ToolId.SkillPatch => tool_skill_patch_spec(),
         ToolId.Memory => tool_memory_spec(),
         ToolId.MemorySearch => tool_memory_search_spec(),
+        ToolId.McpSearch => tool_mcp_search_spec(),
+        ToolId.McpCall => tool_mcp_call_spec(),
     }
 }
 
@@ -165,6 +171,8 @@ fn run_builtin_tool(id: ToolId, args_json: str, cfg: Config) -> ToolOutput
         ToolId.SkillPatch => tool_skill_patch_run(args_json, cfg),
         ToolId.Memory => tool_memory_run(args_json, cfg),
         ToolId.MemorySearch => tool_memory_search_run(args_json, cfg),
+        ToolId.McpSearch => tool_mcp_search_run(args_json, cfg),
+        ToolId.McpCall => tool_mcp_call_run(args_json, cfg),
     }
 }
 

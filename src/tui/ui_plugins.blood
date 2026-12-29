@@ -11,11 +11,15 @@ priv fn find_catalog_plugin(entries: std.Vec<CatalogPluginEntry>, name: str) -> 
 
 priv fn plugin_catalog_detail(entry: CatalogPluginEntry) -> str {
     let meta: std.Vec<str> = []
+    if !entry.category.is_empty() { meta.push(entry.category.clone()) }
     if !entry.transport.is_empty() { meta.push(entry.transport.clone()) }
     if !entry.auth.is_empty() { meta.push(entry.auth.clone()) }
-    let detail = "available"
+    let detail = if entry.version.is_empty() { "available" } else { "v${entry.version} · available" }
     if !meta.is_empty() {
         detail.push(" (${std.text.join(meta, ", ")})")
+    }
+    if !entry.tags.is_empty() {
+        detail.push(" [${std.text.join(entry.tags, ", ")}]")
     }
     if !entry.description.is_empty() {
         detail.push(" — ${entry.description}")
@@ -23,62 +27,381 @@ priv fn plugin_catalog_detail(entry: CatalogPluginEntry) -> str {
     detail
 }
 
-priv fn plugin_installed_detail(p: LoadedPlugin) -> str {
+priv fn plugin_installed_detail(p: LoadedPlugin, scope_label: str) -> str {
     let status = if p.enabled { "enabled" } else { "disabled" }
-    let detail = "${p.source}, $status"
+    let ver = if p.version.is_empty() { "" } else { "v${p.version} · " }
+    let summary = "s:${p.skill_count} c:${p.command_count} i:${p.instruction_count} m:${p.mcp_count}"
+    let detail = "$ver${p.source}, $status ($summary)"
+    if !scope_label.is_empty() && scope_label != "default:enabled" {
+        detail.push(" [$scope_label]")
+    }
     if !p.description.is_empty() {
         detail.push(" — ${p.description}")
-    } else {
-        detail.push(" (skills: ${p.skill_count}, commands: ${p.command_count}, instructions: ${p.instruction_count}, mcp: ${p.mcp_count})")
     }
     detail
 }
 
-pub fn cli_plugins_manager(cfg: Config, caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool, raw_ok: bool)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, C } fails { BotError, std.sys.IoError, std.Malformed } {
-    if !raw_ok {
-        let installed = load_active_plugins(cfg.workspace, cfg.state_dir)
-        let catalog = load_plugins_catalog(bundled_plugins_root())
-        cli_print("${format_plugins_report(installed)}\n\n${format_plugins_catalog(catalog.plugins, installed)}")?
-        return
-    }
-    while true {
-        let bundled_root = bundled_plugins_root()
-        let installed = load_active_plugins(cfg.workspace, cfg.state_dir)
-        let catalog = load_plugins_catalog(bundled_root)
-        let items: std.Vec<PickerItem> = []
-        for p in installed {
-            items.push(PickerItem {
-                value: "installed:${p.name}",
-                label: p.name.clone(),
-                detail: plugin_installed_detail(p),
-            })
+priv fn plugin_mcp_status_lines(state_dir: str, components: PluginComponents) -> std.Vec<str> needs { std.sys.Fs, std.sys.Process } {
+    let lines: std.Vec<str> = []
+    if components.mcp_servers.is_empty() { return lines }
+    let servers = try { load_mcp_servers(state_dir)? } catch { BotError { .. } => [] }
+    let cache = try { load_mcp_cache(state_dir)? } catch { BotError { .. } => [] }
+    let auth_entries = try { load_auth_entries(state_dir)? } catch { BotError { .. } => [] }
+    let now_ms = cli_now_ms()
+    for sname in components.mcp_servers {
+        let found_status = if find_mcp_server(servers, sname) is .Some(srv) {
+            mcp_status_label(cli_mcp_live_status(srv, cache, auth_entries, now_ms))
+        } else if find_mcp_cache(cache, sname) is .Some(entry) {
+            "cached (${entry.tools.len()} tools)"
+        } else if find_auth_entry(auth_entries, "mcp:$sname") is .Some(aentry) {
+            if aentry.kind == "oauth" && token_needs_refresh(aentry, now_ms) { "needs auth (expired)" } else { "auth configured" }
+        } else {
+            "not configured (use /mcp or 'bloodbot mcp login $sname')"
         }
-        for entry in catalog.plugins {
-            if find_plugin_by_name(installed.clone(), entry.name).is_none() {
-                items.push(PickerItem {
-                    value: "catalog:${entry.name}",
-                    label: "+ ${entry.name}",
-                    detail: plugin_catalog_detail(entry),
-                })
+        lines.push("MCP status [$sname]: $found_status")
+    }
+    lines
+}
+
+priv fn format_plugin_tab_bar(active_tab: u64, discover_count: u64, installed_count: u64, error_count: u64, caps: TermCaps) -> str {
+    let labels: std.Vec<str> = [
+        if discover_count > 0 { "Discover ($discover_count)" } else { "Discover" },
+        if installed_count > 0 { "Installed ($installed_count)" } else { "Installed" },
+        if error_count > 0 { "Errors ($error_count)" } else { "Errors" },
+        "Marketplaces",
+    ]
+    let parts: std.Vec<str> = []
+    let i: u64 = 0
+    while i < labels.len() {
+        let lbl = labels[i]
+        if i == active_tab {
+            if caps.color {
+                parts.push(tui_style(blood_theme().primary, "[$lbl]", caps))
+            } else {
+                parts.push("[$lbl]")
+            }
+        } else {
+            if caps.color {
+                parts.push(tui_style(blood_theme().muted, " $lbl ", caps))
+            } else {
+                parts.push(" $lbl ")
             }
         }
-        match cli_action_picker("Plugins", "", items, "No matching plugins", "↑↓ select · Enter manage/install · Ctrl+E toggle · Ctrl+D remove · Esc close", caps, mut screen, mut pending, mut eof)? {
+        i = i + 1
+    }
+    "Plugins  ${std.text.join(parts, " ")}"
+}
+
+priv fn build_discover_items(snap: PluginSnapshot) -> std.Vec<PickerItem> {
+    let items: std.Vec<PickerItem> = []
+    for entry in snap.catalog.plugins {
+        if find_plugin_by_name(snap.installed.clone(), entry.name).is_none() {
+            items.push(PickerItem {
+                value: "catalog:${entry.name}",
+                label: "+ ${entry.name}",
+                detail: plugin_catalog_detail(entry),
+            })
+        }
+    }
+    items
+}
+
+priv fn build_installed_items(cfg: Config, snap: PluginSnapshot, caps: TermCaps) -> std.Vec<PickerItem> needs { std.sys.Fs } {
+    let items: std.Vec<PickerItem> = []
+    for p in snap.installed {
+        let marker = if p.enabled {
+            if caps.unicode { "●" } else { "+" }
+        } else {
+            if caps.unicode { "○" } else { "-" }
+        }
+        let scope_label = plugin_scope_status_label(cfg.workspace, cfg.state_dir, p.name)
+        items.push(PickerItem {
+            value: "installed:${p.name}",
+            label: "$marker ${p.name}",
+            detail: plugin_installed_detail(p, scope_label),
+        })
+    }
+    items
+}
+
+priv fn build_error_items(snap: PluginSnapshot) -> std.Vec<PickerItem> {
+    let items: std.Vec<PickerItem> = []
+    let i: u64 = 0
+    for e in snap.errors {
+        let label = if e.plugin.is_empty() { e.source.clone() } else { "${e.source}:${e.plugin}" }
+        items.push(PickerItem {
+            value: "error:$i",
+            label: label,
+            detail: "${e.message} (${e.path})",
+        })
+        i = i + 1
+    }
+    items
+}
+
+priv fn build_marketplace_items(snap: PluginSnapshot) -> std.Vec<PickerItem> {
+    let avail: u64 = 0
+    for entry in snap.catalog.plugins {
+        if find_plugin_by_name(snap.installed.clone(), entry.name).is_none() {
+            avail = avail + 1
+        }
+    }
+    let root_label = if snap.catalog_root.is_empty() { "(not configured)" } else { snap.catalog_root.clone() }
+    [
+        PickerItem {
+            value: "marketplace:bundled",
+            label: "bundled",
+            detail: "${snap.catalog.plugins.len()} plugins ($avail available) · $root_label",
+        },
+        PickerItem {
+            value: "marketplace:reload",
+            label: "Reload catalog & plugins",
+            detail: "Re-scan user, project, and bundled catalog from disk",
+        },
+    ]
+}
+
+priv fn cli_plugin_discover_preview(cfg: Config, entry: CatalogPluginEntry, bundled_root: str, caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool, raw_ok: bool) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, C } fails { BotError, std.sys.IoError, std.Malformed } {
+    let preview = format_catalog_plugin_preview(entry, bundled_root)
+    cli_commit_out(mut screen, "$preview\n", caps, raw_ok)?
+    let detail_parts: std.Vec<str> = []
+    if !entry.version.is_empty() { detail_parts.push("v${entry.version}") }
+    if !entry.category.is_empty() { detail_parts.push(entry.category.clone()) }
+    if !entry.transport.is_empty() { detail_parts.push(entry.transport.clone()) }
+    if !entry.auth.is_empty() { detail_parts.push(entry.auth.clone()) }
+    let install_detail = if detail_parts.is_empty() { "Install from bundled catalog" } else { std.text.join(detail_parts, " · ") }
+    let actions: std.Vec<PickerItem> = [
+        PickerItem { value: "install", label: "Install ${entry.name}", detail: install_detail },
+        PickerItem { value: "inspect", label: "Show details again", detail: entry.description.clone() },
+        PickerItem { value: "back", label: "Back", detail: "" },
+    ]
+    while true {
+        let choice = match cli_action_picker("Plugin · ${entry.name} (preview)", "", actions, "No matching actions", "↑↓ select · Enter confirm · Esc back", caps, mut screen, mut pending, mut eof)? {
+            .Resume(v) => v,
+            .Cancel => return false,
+            _ => continue,
+        }
+        if choice == "back" { return false }
+        if choice == "inspect" {
+            cli_commit_out(mut screen, "$preview\n", caps, raw_ok)?
+            continue
+        }
+        if choice == "install" {
+            let _ = install_bundled_plugin(bundled_root, cfg.state_dir, entry.name)?
+            cli_commit_out(mut screen, "Installed plugin: ${entry.name}\n", caps, raw_ok)?
+            if entry.auth == "oauth" {
+                cli_commit_out(mut screen, "Note: run 'bloodbot mcp login ${entry.name}' or use /mcp to authenticate.\n", caps, raw_ok)?
+            }
+            return true
+        }
+    }
+    false
+}
+
+priv fn cli_plugin_manage_submenu(cfg: Config, name: str, catalog: PluginsManifest, caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool, raw_ok: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, C } fails { BotError, std.sys.IoError, std.Malformed } {
+    while true {
+        let .Some(cur) = find_plugin_by_name(load_active_plugins(cfg.workspace, cfg.state_dir), name) else { break }
+        let status = if cur.enabled { "enabled" } else { "disabled" }
+        let scope_label = plugin_scope_status_label(cfg.workspace, cfg.state_dir, name)
+        let actions: std.Vec<PickerItem> = [
+            PickerItem {
+                value: "toggle_user",
+                label: if cur.enabled { "Disable (user scope)" } else { "Enable (user scope)" },
+                detail: user_settings_path(cfg.state_dir),
+            },
+            PickerItem {
+                value: "toggle_project",
+                label: if cur.enabled { "Disable (project scope)" } else { "Enable (project scope)" },
+                detail: project_settings_path(cfg.workspace),
+            },
+            PickerItem {
+                value: "inspect",
+                label: "Inspect",
+                detail: "components, metadata, and MCP/OAuth status",
+            },
+            PickerItem {
+                value: "reload",
+                label: "Reload from disk",
+                detail: "re-discover plugins and load errors",
+            },
+        ]
+        if cur.source == "user" {
+            actions.push(PickerItem { value: "remove", label: "Remove", detail: "delete user plugin (asks confirmation)" })
+        }
+        actions.push(PickerItem { value: "back", label: "Back", detail: "" })
+        let action = match cli_action_picker("Plugin · $name · $status [$scope_label]", "", actions, "No matching actions", "↑↓ select · Enter select · Esc back", caps, mut screen, mut pending, mut eof)? {
+            .Resume(v) => v,
+            .Cancel => break,
+            _ => continue,
+        }
+        if action == "back" { break }
+        if action == "toggle_user" {
+            let path = set_plugin_enabled_for_scope(cfg.workspace, cfg.state_dir, "user", name, !cur.enabled)?
+            let next_state = if cur.enabled { "disabled" } else { "enabled" }
+            cli_commit_out(mut screen, "Plugin $name: $next_state (user: $path)\n", caps, raw_ok)?
+        }
+        if action == "toggle_project" {
+            let path = set_plugin_enabled_for_scope(cfg.workspace, cfg.state_dir, "project", name, !cur.enabled)?
+            let next_state = if cur.enabled { "disabled" } else { "enabled" }
+            cli_commit_out(mut screen, "Plugin $name: $next_state (project: $path)\n", caps, raw_ok)?
+        }
+        if action == "inspect" {
+            let comp = inspect_plugin_components(cur)
+            let cat_entry = find_catalog_plugin(catalog.plugins, name)
+            let out = format_plugin_inspect_rich(cur, comp, scope_label, cat_entry)
+            let mcp_lines = plugin_mcp_status_lines(cfg.state_dir, comp)
+            if !mcp_lines.is_empty() {
+                out.push("\n${std.text.join(mcp_lines, "\n")}")
+            }
+            cli_commit_out(mut screen, "$out\n", caps, raw_ok)?
+        }
+        if action == "reload" {
+            let snap = reload_plugins_snapshot(cfg.workspace, cfg.state_dir, bundled_plugins_root())
+            cli_commit_out(mut screen, "Reloaded: ${snap.installed.len()} installed, ${snap.catalog.plugins.len()} catalog, ${snap.errors.len()} error(s).\n", caps, raw_ok)?
+        }
+        if action == "remove" {
+            let choices: std.Vec<PickerItem> = [
+                PickerItem { value: "cancel", label: "Cancel", detail: "keep $name installed" },
+                PickerItem { value: "yes", label: "Yes, remove $name", detail: cur.dir.clone() },
+            ]
+            if cli_action_picker("Remove plugin · $name?", "", choices, "", "↑↓ select · Enter confirm · Esc back", caps, mut screen, mut pending, mut eof)? is .Resume(answer) {
+                if answer == "yes" {
+                    if remove_installed_plugin(cfg.state_dir, name)? {
+                        cli_commit_out(mut screen, "Removed plugin: $name\n", caps, raw_ok)?
+                    }
+                    break
+                }
+            }
+        }
+    }
+}
+
+pub fn cli_plugins_manager_with_args(cfg: Config, args: str, caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool, raw_ok: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, C } fails { BotError, std.sys.IoError, std.Malformed } {
+    let trimmed = args.trim()
+    let initial_tab: u64 = 1
+    let force_tab = false
+    if !trimmed.is_empty() {
+        let lower = trimmed.lower()
+        if lower == "errors" || lower == "error" {
+            initial_tab = 2
+            force_tab = true
+            if !raw_ok {
+                let snap = reload_plugins_snapshot(cfg.workspace, cfg.state_dir, bundled_plugins_root())
+                cli_print("${format_plugin_errors(snap.errors)}\n")?
+                return
+            }
+        } else if lower == "discover" || lower == "catalog" {
+            initial_tab = 0
+            force_tab = true
+        } else if lower == "installed" || lower == "list" {
+            initial_tab = 1
+            force_tab = true
+        } else if lower == "marketplaces" || lower == "marketplace" {
+            initial_tab = 3
+            force_tab = true
+            if !raw_ok {
+                let snap = reload_plugins_snapshot(cfg.workspace, cfg.state_dir, bundled_plugins_root())
+                cli_print("${format_plugin_marketplaces(snap)}\n")?
+                return
+            }
+        } else if lower.starts_with("install ") {
+            let name = trimmed[8..].trim()
+            if !is_valid_plugin_name(name) {
+                cli_commit_out(mut screen, "Invalid plugin name: $name\n", caps, raw_ok)?
+                return
+            }
+            let root = bundled_plugins_root()
+            let dst = install_bundled_plugin(root, cfg.state_dir, name)?
+            cli_commit_out(mut screen, "Installed plugin: $name ($dst)\n", caps, raw_ok)?
+            let cat = load_plugins_catalog(root)
+            if find_catalog_plugin(cat.plugins, name) is .Some(entry) {
+                if entry.auth == "oauth" {
+                    cli_commit_out(mut screen, "Note: run 'bloodbot mcp login $name' or use /mcp to authenticate.\n", caps, raw_ok)?
+                }
+            }
+            return
+        } else {
+            cli_commit_out(mut screen, "Usage: /plugins [discover|installed|errors|marketplaces|install <name>]\n", caps, raw_ok)?
+            return
+        }
+    }
+    if !raw_ok {
+        let snap = reload_plugins_snapshot(cfg.workspace, cfg.state_dir, bundled_plugins_root())
+        let out = "${format_plugins_report(snap.installed)}\n\n${format_plugins_catalog(snap.catalog.plugins, snap.installed)}"
+        if !snap.errors.is_empty() {
+            out.push("\n${format_plugin_errors(snap.errors)}\n")
+        }
+        cli_print(out)?
+        return
+    }
+    let active_tab = initial_tab
+    let first_open = true
+    while true {
+        let bundled_root = bundled_plugins_root()
+        let snap = reload_plugins_snapshot(cfg.workspace, cfg.state_dir, bundled_root)
+        if first_open {
+            first_open = false
+            if !force_tab && snap.installed.is_empty() {
+                active_tab = 0
+            }
+        }
+        let discover_items = build_discover_items(snap)
+        let installed_items = build_installed_items(cfg, snap, caps)
+        let error_items = build_error_items(snap)
+        let marketplace_items = build_marketplace_items(snap)
+        let tab_bar = format_plugin_tab_bar(active_tab, discover_items.len(), installed_items.len(), error_items.len(), caps)
+        let (items, empty_hint, hint): (std.Vec<PickerItem>, str, str) = match active_tab {
+            0 => (
+                discover_items,
+                "All bundled plugins installed (or no catalog found)",
+                "←/→/Tab switch · ↑↓ select · Enter preview & install · Ctrl+R reload · Esc close",
+            ),
+            1 => (
+                installed_items,
+                "No plugins installed — switch to Discover tab",
+                "←/→/Tab switch · ↑↓ select · Enter manage · Ctrl+E toggle · Ctrl+D remove · Ctrl+R reload · Esc close",
+            ),
+            2 => (
+                error_items,
+                "No plugin load errors",
+                "←/→/Tab switch · ↑↓ select · Enter details · Ctrl+R reload · Esc close",
+            ),
+            _ => (
+                marketplace_items,
+                "No marketplaces configured",
+                "←/→/Tab switch · ↑↓ select · Enter inspect/reload · Ctrl+R reload · Esc close",
+            ),
+        }
+        match cli_plugins_tab_picker(tab_bar, "", items, empty_hint, hint, caps, mut screen, mut pending, mut eof)? {
             .Cancel => return,
-            .ToggleArchive(val) => {
+            .PrevTab => {
+                active_tab = (active_tab + 3) % 4
+            },
+            .NextTab => {
+                active_tab = (active_tab + 1) % 4
+            },
+            .Reload => {
+                let fresh = reload_plugins_snapshot(cfg.workspace, cfg.state_dir, bundled_root)
+                cli_commit_out(mut screen, "Reloaded plugins: ${fresh.installed.len()} installed, ${fresh.catalog.plugins.len()} catalog, ${fresh.errors.len()} error(s).\n", caps, raw_ok)?
+            },
+            .ToggleEnable(val) => {
                 if val.starts_with("installed:") {
                     let name = val[10..].clone()
-                    if find_plugin_by_name(installed, name) is .Some(cur) {
-                        set_plugin_enabled_in_file(user_settings_path(cfg.state_dir), name, !cur.enabled)?
+                    if find_plugin_by_name(snap.installed, name) is .Some(cur) {
+                        let scope = if cur.source == "project" { "project" } else { "user" }
+                        let _ = set_plugin_enabled_for_scope(cfg.workspace, cfg.state_dir, scope, name, !cur.enabled)?
                         let next_state = if cur.enabled { "disabled" } else { "enabled" }
-                        cli_commit_out(mut screen, "Plugin $name: $next_state\n", caps, raw_ok)?
+                        cli_commit_out(mut screen, "Plugin $name: $next_state ($scope scope)\n", caps, raw_ok)?
                     }
                 }
             },
             .Delete(val) => {
                 if val.starts_with("installed:") {
                     let name = val[10..].clone()
-                    if find_plugin_by_name(installed, name) is .Some(cur) {
+                    if find_plugin_by_name(snap.installed, name) is .Some(cur) {
                         if cur.source == "user" {
                             if remove_installed_plugin(cfg.state_dir, name)? {
                                 cli_commit_out(mut screen, "Removed plugin: $name\n", caps, raw_ok)?
@@ -89,53 +412,36 @@ pub fn cli_plugins_manager(cfg: Config, caps: TermCaps, mut screen: ScreenState,
                     }
                 }
             },
-            .Resume(val) => {
+            .Select(val) => {
                 if val.starts_with("catalog:") {
                     let name = val[8..].clone()
-                    let _ = install_bundled_plugin(bundled_root, cfg.state_dir, name)?
-                    cli_commit_out(mut screen, "Installed plugin: $name\n", caps, raw_ok)?
-                    if find_catalog_plugin(catalog.plugins, name) is .Some(entry) {
-                        if entry.auth == "oauth" {
-                            cli_commit_out(mut screen, "Run 'bloodbot mcp login $name' or use /mcp to authenticate.\n", caps, raw_ok)?
+                    if find_catalog_plugin(snap.catalog.plugins, name) is .Some(entry) {
+                        let installed_now = cli_plugin_discover_preview(cfg, entry, bundled_root, caps, mut screen, mut pending, mut eof, raw_ok)?
+                        if installed_now {
+                            active_tab = 1
                         }
                     }
                 } else if val.starts_with("installed:") {
                     let name = val[10..].clone()
-                    while true {
-                        let .Some(cur) = find_plugin_by_name(load_active_plugins(cfg.workspace, cfg.state_dir), name) else { break }
-                        let status = if cur.enabled { "enabled" } else { "disabled" }
-                        let actions: std.Vec<PickerItem> = [
-                            PickerItem { value: "toggle", label: if cur.enabled { "Disable" } else { "Enable" }, detail: "" },
-                            PickerItem { value: "inspect", label: "Inspect", detail: "" },
-                        ]
-                        if cur.source == "user" {
-                            actions.push(PickerItem { value: "remove", label: "Remove", detail: "" })
-                        }
-                        actions.push(PickerItem { value: "back", label: "Back", detail: "" })
-                        let action = match cli_action_picker("Plugin · $name · $status", "", actions, "No matching actions", "↑↓ select · Enter select · Esc back", caps, mut screen, mut pending, mut eof)? {
-                            .Resume(v) => v,
-                            .Cancel => break,
-                            _ => continue,
-                        }
-                        if action == "back" { break }
-                        if action == "toggle" {
-                            set_plugin_enabled_in_file(user_settings_path(cfg.state_dir), name, !cur.enabled)?
-                            let next_state = if cur.enabled { "disabled" } else { "enabled" }
-                            cli_commit_out(mut screen, "Plugin $name: $next_state\n", caps, raw_ok)?
-                        }
-                        if action == "inspect" {
-                            cli_commit_out(mut screen, "${format_plugin_inspect(cur)}\n", caps, raw_ok)?
-                        }
-                        if action == "remove" {
-                            if remove_installed_plugin(cfg.state_dir, name)? {
-                                cli_commit_out(mut screen, "Removed plugin: $name\n", caps, raw_ok)?
-                            }
-                            break
-                        }
+                    cli_plugin_manage_submenu(cfg, name, snap.catalog, caps, mut screen, mut pending, mut eof, raw_ok)?
+                } else if val.starts_with("error:") {
+                    let idx = std.num.parse_u64(val[6..].clone()) ?? 0
+                    if idx < snap.errors.len() {
+                        let e = snap.errors[idx]
+                        cli_commit_out(mut screen, "Plugin load error\nSource: ${e.source}\nPlugin: ${e.plugin}\nPath: ${e.path}\nError: ${e.message}\n", caps, raw_ok)?
                     }
+                } else if val == "marketplace:bundled" {
+                    cli_commit_out(mut screen, "${format_plugin_marketplaces(snap)}\n", caps, raw_ok)?
+                } else if val == "marketplace:reload" {
+                    let fresh = reload_plugins_snapshot(cfg.workspace, cfg.state_dir, bundled_root)
+                    cli_commit_out(mut screen, "Reloaded plugins: ${fresh.installed.len()} installed, ${fresh.catalog.plugins.len()} catalog, ${fresh.errors.len()} error(s).\n", caps, raw_ok)?
                 }
             },
-            _ => {},
         }
     }
+}
+
+pub fn cli_plugins_manager(cfg: Config, caps: TermCaps, mut screen: ScreenState, mut pending: std.Vec<u8>, mut eof: bool, raw_ok: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, C } fails { BotError, std.sys.IoError, std.Malformed } {
+    cli_plugins_manager_with_args(cfg, "", caps, mut screen, mut pending, mut eof, raw_ok)?
 }

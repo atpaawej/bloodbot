@@ -47,6 +47,16 @@ pub enum SessionPickerOutcome {
     Cancel,
 }
 
+pub enum PluginTabOutcome {
+    Select(str),
+    PrevTab,
+    NextTab,
+    ToggleEnable(str),
+    Delete(str),
+    Reload,
+    Cancel,
+}
+
 pub fn merge_command_skill_and_plugin_items(prefix: str, skills: std.Vec<SkillInfo>, plugin_cmds: std.Vec<PluginCommand>) -> std.Vec<PickerItem> {
     let items = command_picker_items(prefix)
     for plugin_item in plugin_command_picker_items(plugin_cmds, prefix) {
@@ -468,6 +478,167 @@ pub fn cli_action_picker(title: str, initial: str, items: std.Vec<PickerItem>, e
                 .CtrlS => {
                     if !confirm_delete_id.is_empty() { confirm_delete_id = ""; continue }
                     return .ToggleShowArchived
+                },
+                .CtrlD => {
+                    if !choices.is_empty() {
+                        let cur_id = choices[selected].value.clone()
+                        if !confirm_delete_id.is_empty() && confirm_delete_id == cur_id {
+                            return .Delete(cur_id)
+                        }
+                        confirm_delete_id = cur_id
+                    }
+                },
+                .Escape | .CtrlC => {
+                    if !confirm_delete_id.is_empty() { confirm_delete_id = ""; continue }
+                    return .Cancel
+                },
+                _ => {
+                    if !confirm_delete_id.is_empty() { confirm_delete_id = "" }
+                },
+            },
+        }
+    }
+    .Cancel
+}
+
+pub fn cli_plugins_tab_picker(
+    tab_bar: str,
+    initial: str,
+    items: std.Vec<PickerItem>,
+    empty_hint: str,
+    hint_override: str,
+    caps: TermCaps,
+    mut screen: ScreenState,
+    mut pending: std.Vec<u8>,
+    mut eof: bool,
+) -> PluginTabOutcome
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Env, C } fails { std.sys.IoError, std.Malformed } {
+    if C.term_is_tty() != 1 { return .Cancel }
+    let caps = caps.clone()
+    let input: std.Vec<u8> = []
+    let j: u64 = 0
+    while j < initial.len() { input.push(initial.byte(j)); j = j + 1 }
+    let selected: u64 = 0
+    let confirm_delete_id = ""
+    let parser = new_key_parser()
+    let escape_wait = false
+    let in_buf = std.bytes.Bytes.zeroed(1024)
+    defer {
+        let erased = erase_screen(mut screen)
+        if !erased.is_empty() { let _ = C.term_write(erased) }
+    }
+    let _ = C.term_write(render_bracketed_paste_on())
+    while true {
+        let text = decode_display_utf8(input)
+        let choices = filter_picker_items(items, text)
+        if selected >= choices.len() { selected = 0 }
+        let packed = C.term_size()
+        let size = TermSize { cols: term_cols_from(packed), rows: term_rows_from(packed) }
+        caps.width = size.cols
+        let budget = if size.cols > 0 { size.cols - 1 } else { 0 }
+        let displayed = prompt_displayed(text, false, caps)
+        let rendered = render_prompt_sized(PromptSpec { title: "", input: text.clone(), mask: false, items: choices.clone(), selected, empty_hint: empty_hint.clone() }, caps, size)
+        let hint_text = if !confirm_delete_id.is_empty() && !choices.is_empty() && choices[selected].value == confirm_delete_id {
+            "Press Ctrl+D again to remove \"${choices[selected].label}\" (any other key cancels)"
+        } else {
+            confirm_delete_id = ""
+            hint_override.clone()
+        }
+        let next_rows: std.Vec<str> = [tab_bar.clone()]
+        for r in screen_split_rows(rendered) { next_rows.push(r.clone()) }
+        next_rows.push(tui_style(blood_theme().muted, clamp_cols(hint_text, budget), caps))
+        let cursor_up = prompt_cursor_up_sized(next_rows.len(), true, displayed, caps)
+        let cursor_col = prompt_cursor_col(displayed, caps)
+        let frame = paint_diff(mut screen, [], next_rows, size.cols, cursor_up, cursor_col)
+        if !frame.is_empty() { let _ = C.term_write(frame) }
+        if pending.is_empty() {
+            let cur_wait: i32 = if escape_wait { 100 } else { -1 }
+            let ev = C.wait(cur_wait)
+            if (ev & EV_QUIT) != 0 { return .Cancel }
+            if (ev & EV_RESIZE) != 0 {
+                if (ev & EV_STDIN) == 0 { continue }
+            }
+            let rn = C.term_read(mut in_buf.slice_mut(0, 1024))
+            if rn < 0 {
+                eof = true
+                if escape_wait {
+                    escape_wait = false
+                    if flush_lone_escape(mut parser).is_some() {
+                        if !confirm_delete_id.is_empty() { confirm_delete_id = ""; continue }
+                        return .Cancel
+                    }
+                    continue
+                }
+                return .Cancel
+            }
+            if rn == 0 {
+                if escape_wait {
+                    escape_wait = false
+                    if flush_lone_escape(mut parser).is_some() {
+                        if !confirm_delete_id.is_empty() { confirm_delete_id = ""; continue }
+                        return .Cancel
+                    }
+                }
+                continue
+            }
+            let k: u64 = 0
+            let count = rn.to_u64()
+            let view = in_buf.view_of()
+            while k < count { pending.push(view[k]); k = k + 1 }
+        }
+        let raw_byte = pending[0]
+        pending = pending.slice(1, pending.len())
+        if escape_wait { escape_wait = false }
+        let event = push_key_byte(mut parser, raw_byte)
+        if raw_byte == 27 && parser.in_esc && parser.esc_buf.is_empty() {
+            escape_wait = true
+        }
+        match event {
+            .None => { continue },
+            .Some(key) => match key {
+                .Char(value) | .Paste(value) => {
+                    confirm_delete_id = ""
+                    let clean = value.replace("\n", " ").replace("\r", " ")
+                    let j: u64 = 0
+                    while j < clean.len() { input.push(clean.byte(j)); j = j + 1 }
+                    selected = 0
+                },
+                .Up | .CtrlP => {
+                    confirm_delete_id = ""
+                    if !choices.is_empty() { selected = (selected + choices.len() - 1) % choices.len() }
+                },
+                .Down | .CtrlN => {
+                    confirm_delete_id = ""
+                    if !choices.is_empty() { selected = (selected + 1) % choices.len() }
+                },
+                .Tab | .Right => {
+                    confirm_delete_id = ""
+                    return .NextTab
+                },
+                .Left => {
+                    confirm_delete_id = ""
+                    return .PrevTab
+                },
+                .Backspace => {
+                    confirm_delete_id = ""
+                    if !input.is_empty() {
+                        let end = input.len() - 1
+                        while end > 0 && input[end] >= 128 && input[end] < 192 { end = end - 1 }
+                        input = input.slice(0, end)
+                    }
+                    selected = 0
+                },
+                .Enter | .Newline => {
+                    if !confirm_delete_id.is_empty() { confirm_delete_id = ""; continue }
+                    if !choices.is_empty() { return .Select(choices[selected].value.clone()) }
+                },
+                .CtrlE => {
+                    if !confirm_delete_id.is_empty() { confirm_delete_id = ""; continue }
+                    if !choices.is_empty() { return .ToggleEnable(choices[selected].value.clone()) }
+                },
+                .CtrlR => {
+                    confirm_delete_id = ""
+                    return .Reload
                 },
                 .CtrlD => {
                     if !choices.is_empty() {

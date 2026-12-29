@@ -61,6 +61,12 @@
       "category": "meta",
       "core": true,
       "tags": ["architecture", "design", "subagent", "production"]
+    },
+    {
+      "name": "bloodbot",
+      "category": "meta",
+      "core": true,
+      "tags": ["bloodbot", "config", "providers", "mcp", "plugins", "skills"]
     }
   ]
 }

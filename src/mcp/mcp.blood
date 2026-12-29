@@ -1,11 +1,13 @@
 namespace bloodbot;
 
 @derive(std.Eq, std.Json)
-pub struct McpServer { name: str, transport: str, url: str, command: std.Vec<str>, headers: std.Vec<str>, disabled: bool = false }
+pub struct McpServer { name: str, transport: str, url: str, command: std.Vec<str>, headers: std.Vec<str>, disabled: bool = false, r#defer: bool = false }
 @derive(std.Eq, std.Json)
 pub struct McpTool { server: str, name: str, description: str, input_schema_json: str }
 @derive(std.Eq, std.Json)
 pub struct McpServerCache { server: str, fetched_at_ms: u64, tools: std.Vec<McpTool> }
+@derive(std.Eq, std.Json)
+pub struct McpSearchHit { qualified_name: str, server: str, name: str, description: str, deferred: bool, input_schema_json: str }
 @derive(std.Eq)
 pub enum McpStatus { Connected(u64), NeedsAuth, Disabled, Error(str), Idle }
 @derive(std.Eq, std.Json)
@@ -186,4 +188,372 @@ pub fn mcp_extract_session_id(headers: str) -> str {
         if line.lower().starts_with("mcp-session-id:") { found = line[15..line.len()].trim() }
     }
     found
+}
+
+pub fn mcp_eager_schema_entries(servers: std.Vec<McpServer>, cache: std.Vec<McpServerCache>) -> std.Vec<str> {
+    let out: std.Vec<str> = []
+    for server in servers {
+        if !server.disabled && !server.r#defer {
+            if find_mcp_cache(cache, server.name) is .Some(entry) {
+                for tool in entry.tools { out.push(mcp_tool_to_openai_schema_json(tool)) }
+            }
+        }
+    }
+    out
+}
+
+pub fn mcp_enabled_server_names(servers: std.Vec<McpServer>) -> std.Vec<str> {
+    let names: std.Vec<str> = []
+    for server in servers {
+        if !server.disabled {
+            let seen = false
+            for n in names { if n == server.name { seen = true } }
+            if !seen { names.push(server.name.clone()) }
+        }
+    }
+    names.sort()
+    names
+}
+
+pub fn mcp_find_cached_tool(servers: std.Vec<McpServer>, cache: std.Vec<McpServerCache>, qualified: str) -> Option<(McpServer, McpTool)> {
+    if mcp_parse_qualified_name(qualified) is .Some((server_name, tool_name)) {
+        if find_mcp_server(servers, server_name) is .Some(server) {
+            if !server.disabled {
+                if find_mcp_cache(cache, server.name) is .Some(entry) {
+                    for tool in entry.tools {
+                        if tool.name == tool_name { return .Some((server.clone(), tool.clone())) }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+fn mcp_is_token_byte(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b >= 128
+}
+
+fn mcp_tokenize(text: str) -> std.Vec<str> {
+    let lowered = text.lower()
+    let tokens: std.Vec<str> = []
+    let start: u64 = 0
+    let in_tok = false
+    let i: u64 = 0
+    while i < lowered.len() {
+        if mcp_is_token_byte(lowered.byte(i)) {
+            if !in_tok { start = i; in_tok = true }
+        } else if in_tok {
+            let tok = lowered[start..i].clone()
+            let seen = false
+            for t in tokens { if t == tok { seen = true } }
+            if !seen { tokens.push(tok) }
+            in_tok = false
+        }
+        i = i + 1
+    }
+    if in_tok {
+        let tok = lowered[start..lowered.len()].clone()
+        let seen = false
+        for t in tokens { if t == tok { seen = true } }
+        if !seen { tokens.push(tok) }
+    }
+    tokens
+}
+
+fn mcp_extract_param_text(input_schema_json: str) -> str {
+    try {
+        mcp_validate_json(input_schema_json)?
+        let bytes = std.bytes.of_str(input_schema_json)
+        let root = std.json.Cursor.new(bytes)
+        if root.opt_field("properties")? is .Some(props) {
+            let p = props
+            let parts: std.Vec<str> = []
+            while p.next_field()? is .Some(field) {
+                let key = cursor_key_str(field.key_raw)?
+                parts.push(key)
+                let val = field.value
+                let desc = try { val.str_or("description", "")? } catch { std.json.Bad { .. } => "" }
+                if !desc.is_empty() { parts.push(desc) }
+            }
+            return std.text.join(parts, " ").lower()
+        }
+        ""
+    } catch {
+        std.json.Bad { .. } => input_schema_json.lower(),
+        BotError { .. } => input_schema_json.lower(),
+    }
+}
+
+fn mcp_has_exact_token(tokens: std.Vec<str>, needle: str) -> bool {
+    for t in tokens { if t == needle { return true } }
+    false
+}
+
+struct McpScoredHit { score: u64, hit: McpSearchHit }
+
+fn mcp_sort_scored_hits(hits: std.Vec<McpScoredHit>) -> std.Vec<McpScoredHit> {
+    let out = hits.clone()
+    let i: u64 = 0
+    while i < out.len() {
+        let j = i + 1
+        while j < out.len() {
+            let swap = if out[j].score > out[i].score {
+                true
+            } else if out[j].score == out[i].score && out[j].hit.qualified_name < out[i].hit.qualified_name {
+                true
+            } else {
+                false
+            }
+            if swap {
+                let tmp = out[i].clone()
+                out[i] = out[j].clone()
+                out[j] = tmp
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    out
+}
+
+pub fn mcp_search_tools(servers: std.Vec<McpServer>, cache: std.Vec<McpServerCache>, query: str, limit: u64) -> std.Vec<McpSearchHit> {
+    let cap = if limit == 0 { 5 } else if limit > 25 { 25 } else { limit }
+    let trimmed = query.trim()
+    let q_lower = trimmed.lower()
+
+    let candidates: std.Vec<McpSearchHit> = []
+    for server in servers {
+        if server.disabled { continue }
+        if find_mcp_cache(cache, server.name) is .Some(entry) {
+            for tool in entry.tools {
+                candidates.push(McpSearchHit {
+                    qualified_name: mcp_qualified_name(server.name, tool.name),
+                    server: server.name.clone(),
+                    name: tool.name.clone(),
+                    description: tool.description.clone(),
+                    deferred: server.r#defer,
+                    input_schema_json: tool.input_schema_json.clone(),
+                })
+            }
+        }
+    }
+
+    if trimmed.is_empty() { return [] }
+
+    // Handle select:server__tool1,server__tool2 (or select:mcp__server__tool1,...)
+    if q_lower.starts_with("select:") {
+        let raw_list = trimmed[7..trimmed.len()].clone()
+        let selected: std.Vec<McpSearchHit> = []
+        for part in raw_list.split(",") {
+            let sel = part.trim().lower()
+            if sel.is_empty() { continue }
+            for hit in candidates {
+                if selected.len() >= cap { return selected }
+                let qn = hit.qualified_name.lower()
+                let short = "${hit.server.lower()}__${hit.name.lower()}"
+                let tn = hit.name.lower()
+                if sel == qn || sel == short || sel == tn {
+                    let already = false
+                    for s in selected { if s.qualified_name == hit.qualified_name { already = true } }
+                    if !already { selected.push(hit.clone()) }
+                }
+            }
+        }
+        return selected
+    }
+
+    // Exact qualified/short name match pass: mcp__server__tool or server__tool
+    let exact_matches: std.Vec<McpSearchHit> = []
+    for hit in candidates {
+        let qn_l = hit.qualified_name.lower()
+        let server_l = hit.server.lower()
+        let name_l = hit.name.lower()
+        let short_l = "${server_l}__${name_l}"
+        if q_lower == qn_l || q_lower == short_l {
+            exact_matches.push(hit.clone())
+        }
+    }
+    if !exact_matches.is_empty() {
+        let exact_scored: std.Vec<McpScoredHit> = []
+        for hit in exact_matches {
+            exact_scored.push(McpScoredHit { score: 10000, hit: hit.clone() })
+        }
+        let sorted_exact = mcp_sort_scored_hits(exact_scored)
+        let out_exact: std.Vec<McpSearchHit> = []
+        for entry in sorted_exact {
+            if out_exact.len() >= cap { break }
+            out_exact.push(entry.hit.clone())
+        }
+        return out_exact
+    }
+
+    let q_tokens = mcp_tokenize(trimmed)
+    let scored: std.Vec<McpScoredHit> = []
+    for hit in candidates {
+        let server_l = hit.server.lower()
+        let name_l = hit.name.lower()
+        let desc_l = hit.description.lower()
+        let param_l = mcp_extract_param_text(hit.input_schema_json)
+        let score: u64 = 0
+
+        if q_lower == name_l {
+            score = 10000
+        } else {
+            if name_l.contains(q_lower) { score = score + 500 }
+            if server_l.contains(q_lower) { score = score + 250 }
+            if desc_l.contains(q_lower) { score = score + 100 }
+            if !param_l.is_empty() && param_l.contains(q_lower) { score = score + 50 }
+
+            let name_tokens = mcp_tokenize(hit.name)
+            let server_tokens = mcp_tokenize(hit.server)
+            for tok in q_tokens {
+                if name_l.contains(tok) {
+                    score = score + 100
+                    if mcp_has_exact_token(name_tokens, tok) { score = score + 50 }
+                }
+                if server_l.contains(tok) {
+                    score = score + 40
+                    if mcp_has_exact_token(server_tokens, tok) { score = score + 20 }
+                }
+                if desc_l.contains(tok) { score = score + 15 }
+                if !param_l.is_empty() && param_l.contains(tok) { score = score + 5 }
+            }
+        }
+
+        if score > 0 {
+            scored.push(McpScoredHit { score, hit: hit.clone() })
+        }
+    }
+
+    let sorted = mcp_sort_scored_hits(scored)
+    let out: std.Vec<McpSearchHit> = []
+    for entry in sorted {
+        if out.len() >= cap { break }
+        out.push(entry.hit.clone())
+    }
+    out
+}
+
+fn mcp_bigram_overlap(a: str, b: str) -> u64 {
+    if a.len() < 2 || b.len() < 2 { return 0 }
+    let matches: u64 = 0
+    let i: u64 = 0
+    while i + 1 < a.len() {
+        let b0 = a.byte(i)
+        let b1 = a.byte(i + 1)
+        let j: u64 = 0
+        while j + 1 < b.len() {
+            if b.byte(j) == b0 && b.byte(j + 1) == b1 {
+                matches = matches + 1
+                break
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    matches
+}
+
+pub fn mcp_closest_tool_names(servers: std.Vec<McpServer>, cache: std.Vec<McpServerCache>, target: str, limit: u64) -> std.Vec<str> {
+    let cap = if limit == 0 { 3 } else { limit }
+    let t_lower = target.trim().lower()
+    let t_tokens = mcp_tokenize(t_lower)
+    let scored: std.Vec<McpScoredHit> = []
+
+    for server in servers {
+        if server.disabled { continue }
+        if find_mcp_cache(cache, server.name) is .Some(entry) {
+            for tool in entry.tools {
+                let qn = mcp_qualified_name(server.name, tool.name)
+                let qn_l = qn.lower()
+                let name_l = tool.name.lower()
+                let server_l = server.name.lower()
+                let score: u64 = 0
+
+                if !t_lower.is_empty() {
+                    if qn_l == t_lower || name_l == t_lower { score = score + 1000 }
+                    if qn_l.contains(t_lower) || t_lower.contains(name_l) { score = score + 200 }
+                    for tok in t_tokens {
+                        if tok.len() >= 2 && name_l.contains(tok) { score = score + 60 }
+                        if tok.len() >= 2 && server_l.contains(tok) { score = score + 30 }
+                    }
+                    score = score + mcp_bigram_overlap(t_lower, name_l) * 10
+                    score = score + mcp_bigram_overlap(t_lower, qn_l) * 2
+                }
+
+                scored.push(McpScoredHit {
+                    score,
+                    hit: McpSearchHit {
+                        qualified_name: qn,
+                        server: server.name.clone(),
+                        name: tool.name.clone(),
+                        description: "",
+                        deferred: server.r#defer,
+                        input_schema_json: "",
+                    },
+                })
+            }
+        }
+    }
+
+    let sorted = mcp_sort_scored_hits(scored)
+    let out: std.Vec<str> = []
+    for entry in sorted {
+        if out.len() >= cap { break }
+        out.push(entry.hit.qualified_name.clone())
+    }
+    out
+}
+
+pub fn mcp_required_keys_from_schema(input_schema_json: str) -> std.Vec<str> {
+    try {
+        mcp_validate_json(input_schema_json)?
+        let bytes = std.bytes.of_str(input_schema_json)
+        let root = std.json.Cursor.new(bytes)
+        let out: std.Vec<str> = []
+        if root.opt_field("required")? is .Some(req) {
+            let r = req
+            while r.next_elem()? is .Some(item) {
+                let key = item.as_str()?
+                if !key.is_empty() { out.push(key) }
+            }
+        }
+        out
+    } catch {
+        std.json.Bad { .. } => [],
+        BotError { .. } => [],
+    }
+}
+
+pub fn mcp_check_required_args(input_schema_json: str, args_json: str) -> Option<str> {
+    let required = mcp_required_keys_from_schema(input_schema_json)
+    let trimmed = args_json.trim()
+    let bytes = std.bytes.of_str(trimmed)
+    let invalid_obj = try {
+        mcp_validate_json(trimmed)?
+        if !trimmed.starts_with("{") { true } else { false }
+    } catch {
+        std.json.Bad { .. } => true,
+        BotError { .. } => true,
+    }
+    if invalid_obj {
+        let req_hint = if required.is_empty() { "" } else { " Required keys: ${std.text.join(required, ", ")}." }
+        return .Some("arguments must be a valid JSON object.${req_hint} Schema: ${input_schema_json}")
+    }
+    if required.is_empty() { return .None }
+    let missing: std.Vec<str> = []
+    for key in required {
+        let present = try {
+            let root = std.json.Cursor.new(bytes)
+            root.opt_field(key)?.is_some()
+        } catch {
+            std.json.Bad { .. } => false,
+        }
+        if !present { missing.push(key.clone()) }
+    }
+    if !missing.is_empty() {
+        return .Some("missing required argument(s): ${std.text.join(missing, ", ")}. Required keys: ${std.text.join(required, ", ")}. Schema: ${input_schema_json}")
+    }
+    .None
 }

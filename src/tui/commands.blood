@@ -7,7 +7,7 @@ pub enum SlashAction {
     Mcp, Help, Models(str), SetModel(str), Providers, SetProvider(str),
     Login(str), Logout(str), NewSession(str), Session(str), Sessions(str),
     Fork(str), Title(str), DeleteSession(str), Undo, Redo,
-    Skills, Plugins, SkillLoad(str), Memory(str), Config, Status, Compact(str), Clear(str), Quit,
+    Skills, Plugins, PluginsArgs(str), SkillLoad(str), Memory(str), Config, Status, Compact(str), Clear(str), Quit,
     Unknown(str), Prompt(str),
 }
 
@@ -63,7 +63,7 @@ pub fn parse_slash_input(line: str) -> SlashAction {
         "/rename" | "/title" => .Title(args),
         "/delete" => .DeleteSession(args),
         "/skills" => .Skills,
-        "/plugins" | "/plugin" => .Plugins,
+        "/plugins" | "/plugin" => if args.is_empty() { .Plugins } else { .PluginsArgs(args) },
         "/memory" => .Memory(args),
         "/config" => .Config,
         "/status" => .Status,

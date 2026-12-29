@@ -162,3 +162,102 @@ test "mcp session headers" {
     assert mcp_extract_session_id("HTTP/1.1 200 OK\r\nMcP-SeSsIoN-Id:  ses-proof-42 \r\n") == "ses-proof-42"
     assert mcp_extract_session_id("Content-Type: application/json\n") == ""
 }
+
+test "mcp server defer flag defaults false and round trips" {
+    let legacy = std.json.decode<McpServer>(r#"{"name":"docs","transport":"http","url":"http://localhost/mcp","command":[],"headers":[]}"#)?
+    assert !legacy.disabled
+    assert !legacy.r#defer
+
+    let deferred = std.json.decode<McpServer>(r#"{"name":"jira","transport":"http","url":"http://localhost/jira","command":[],"headers":[],"disabled":false,"defer":true}"#)?
+    assert deferred.r#defer
+    let encoded = std.json.encode(deferred)
+    assert encoded.contains(r#""defer":true"#)
+    assert std.json.decode<McpServer>(encoded)? == deferred
+}
+
+test "mcp eager schema filtering skips deferred and disabled servers" {
+    let eager = mcp_test_server("docs")
+    let deferred = mcp_test_server("jira")
+    deferred.r#defer = true
+    let disabled = mcp_test_server("off")
+    disabled.disabled = true
+
+    let cache: std.Vec<McpServerCache> = [
+        McpServerCache { server: "docs", fetched_at_ms: 1, tools: [
+            McpTool { server: "docs", name: "read_doc", description: "Read docs", input_schema_json: r#"{"type":"object","properties":{}}"# },
+        ] },
+        McpServerCache { server: "jira", fetched_at_ms: 1, tools: [
+            McpTool { server: "jira", name: "create_issue", description: "Create issue", input_schema_json: r#"{"type":"object","properties":{}}"# },
+        ] },
+        McpServerCache { server: "off", fetched_at_ms: 1, tools: [
+            McpTool { server: "off", name: "hidden", description: "Disabled", input_schema_json: r#"{"type":"object","properties":{}}"# },
+        ] },
+    ]
+    let entries = mcp_eager_schema_entries([eager, deferred, disabled], cache)
+    assert entries.len() == 1
+    assert entries[0].contains("mcp__docs__read_doc")
+    assert !entries[0].contains("mcp__jira__create_issue")
+    assert !entries[0].contains("mcp__off__hidden")
+}
+
+test "mcp search ranking, exact match, select syntax, and limit cap" {
+    let docs = mcp_test_server("docs")
+    let github = mcp_test_server("github")
+    github.r#defer = true
+    let disabled = mcp_test_server("off")
+    disabled.disabled = true
+
+    let cache: std.Vec<McpServerCache> = [
+        McpServerCache { server: "docs", fetched_at_ms: 1, tools: [
+            McpTool { server: "docs", name: "deploy", description: "Deploy docs site", input_schema_json: r#"{"type":"object","properties":{"env":{"type":"string"}},"required":["env"]}"# },
+            McpTool { server: "docs", name: "alpha", description: "Mentions deploy in description", input_schema_json: r#"{"type":"object","properties":{}}"# },
+            McpTool { server: "docs", name: "beta", description: "No keyword in desc", input_schema_json: r#"{"type":"object","properties":{"deploy_target":{"type":"string"}}}"# },
+            McpTool { server: "docs", name: "gamma", description: "Extra tool 1", input_schema_json: r#"{"type":"object","properties":{}}"# },
+            McpTool { server: "docs", name: "delta", description: "Extra tool 2", input_schema_json: r#"{"type":"object","properties":{}}"# },
+            McpTool { server: "docs", name: "epsilon", description: "Extra tool 3", input_schema_json: r#"{"type":"object","properties":{}}"# },
+        ] },
+        McpServerCache { server: "github", fetched_at_ms: 1, tools: [
+            McpTool { server: "github", name: "list_prs", description: "List pull requests", input_schema_json: r#"{"type":"object","properties":{"repo":{"type":"string"}},"required":["repo"]}"# },
+            McpTool { server: "github", name: "create_issue", description: "Create a GitHub issue", input_schema_json: r#"{"type":"object","properties":{"title":{"type":"string"}}}"# },
+        ] },
+        McpServerCache { server: "off", fetched_at_ms: 1, tools: [
+            McpTool { server: "off", name: "deploy", description: "Should never appear", input_schema_json: r#"{"type":"object"}"# },
+        ] },
+    ]
+    let servers: std.Vec<McpServer> = [docs, github, disabled]
+
+    // Field weighting: tool_name > description > params
+    let ranked = mcp_search_tools(servers.clone(), cache.clone(), "deploy", 5)
+    assert ranked.len() == 3
+    assert ranked[0].qualified_name == "mcp__docs__deploy"
+    assert ranked[1].qualified_name == "mcp__docs__alpha"
+    assert ranked[2].qualified_name == "mcp__docs__beta"
+    assert ranked[0].input_schema_json.contains("env")
+    assert !ranked[0].deferred
+
+    // Exact match via qualified name and short name
+    let exact = mcp_search_tools(servers.clone(), cache.clone(), "mcp__github__list_prs", 5)
+    assert exact.len() == 1
+    assert exact[0].qualified_name == "mcp__github__list_prs"
+    assert exact[0].deferred
+    let exact_short = mcp_search_tools(servers.clone(), cache.clone(), "github__list_prs", 5)
+    assert exact_short.len() == 1
+    assert exact_short[0].qualified_name == "mcp__github__list_prs"
+
+    // select: syntax with mixed short and qualified names
+    let selected = mcp_search_tools(servers.clone(), cache.clone(), "select:github__list_prs,mcp__docs__gamma", 5)
+    assert selected.len() == 2
+    assert selected[0].qualified_name == "mcp__github__list_prs"
+    assert selected[1].qualified_name == "mcp__docs__gamma"
+
+    // Limit cap
+    let capped = mcp_search_tools(servers.clone(), cache.clone(), "docs", 2)
+    assert capped.len() == 2
+
+    // Zero matches + enabled server list + closest tool helper
+    assert mcp_search_tools(servers.clone(), cache.clone(), "zzznomatch", 5).is_empty()
+    assert mcp_enabled_server_names(servers.clone()) == ["docs", "github"]
+    let closest = mcp_closest_tool_names(servers.clone(), cache.clone(), "github__list_pr", 3)
+    assert closest.len() == 3
+    assert closest[0] == "mcp__github__list_prs"
+}
