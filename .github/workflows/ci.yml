@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+
+env:
+  BLOOD_VERSION: "0.0.26"
+  BLOOD_ASSET: "blood-0.0.26-linux-x86_64.tar.gz"
+
+jobs:
+  verify:
+    name: Verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install clang
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y clang
+          fi
+          clang --version
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${BLOOD_ASSET}"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL "$url" -o "$tmp/$BLOOD_ASSET"
+          mkdir -p "$HOME/.blood"
+          tar -xzf "$tmp/$BLOOD_ASSET" -C "$HOME/.blood"
+          blood_bin="$(find "$HOME/.blood" -type f -name blood | head -n 1)"
+          if [ -z "$blood_bin" ]; then
+            echo "::error::Could not locate blood binary after extracting $BLOOD_ASSET" >&2
+            find "$HOME/.blood" -maxdepth 3 >&2
+            exit 1
+          fi
+          chmod +x "$blood_bin"
+          echo "$(dirname "$blood_bin")" >> "$GITHUB_PATH"
+          "$blood_bin" --version
+
+      - name: Run verification suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash tools/ci/verify.sh
+
+  pr-proof-check:
+    name: PR Proof Check
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check required PR template sections
+        shell: bash
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import sys
+
+          body = os.environ.get("PR_BODY") or ""
+          required = [
+              "### What changed",
+              "### How you proved it works",
+              "### ADR-001 & surface checklist",
+          ]
+          missing = [h for h in required if h not in body]
+          if missing:
+              print("FAIL: PR body is missing required section heading(s):", file=sys.stderr)
+              for h in missing:
+                  print(f"  - {h}", file=sys.stderr)
+              sys.exit(1)
+          print("OK: PR body contains all required proof headings.")
+          PY

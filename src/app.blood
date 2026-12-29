@@ -359,9 +359,388 @@ priv fn cli_commit_live_event(mut screen: ScreenState, draft_bytes: std.Vec<u8>,
     cli_commit_live_event_with_activity(mut screen, draft_bytes, line, "", caps, raw_ok)?
 }
 
+priv fn sh_single_quote(s: str) -> str {
+    let out = "'"
+    out.push(s.replace("'", "'\"'\"'"))
+    out.push("'")
+    out
+}
+
+priv fn current_exe_path() -> str needs { std.sys.Process, std.sys.Env } {
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "readlink -f /proc/$$PPID/exe 2>/dev/null || readlink /proc/$$PPID/exe 2>/dev/null")
+    let out = try { std.sys.Process.run_status(cmd)?.stdout.trim() }
+        catch { std.sys.IoError { .. } => "" }
+    if !out.is_empty() { return out }
+    match std.sys.Env.arg(0) {
+        .Some(a0) => if !a0.is_empty() { a0 } else { "bloodbot" },
+        .None => "bloodbot",
+    }
+}
+
+priv fn worker_queued_summary(queued: std.Vec<str>) -> str {
+    if queued.is_empty() { return "" }
+    if queued.len() == 1 { return queued[0].clone() }
+    "${queued[0]} (+${queued.len() - 1} more)"
+}
+
+priv fn worker_term_cols(packed: i32) -> u64 {
+    let c = unpack_cols(packed)
+    if c < 12 { 12 } else { c.to_u64() }
+}
+
+priv fn worker_term_rows(packed: i32) -> u64 {
+    let r = unpack_rows(packed)
+    if r < 1 { 24 } else { r.to_u64() }
+}
+
+priv fn worker_build_footer(
+    tool_name: str,
+    args_json: str,
+    queued: std.Vec<str>,
+    draft_text: str,
+    cursor_bytes: u64,
+    verb_idx: u64,
+    elapsed_ms: u64,
+    caps: TermCaps,
+    cols: u64,
+    rows: u64,
+) -> (std.Vec<str>, u64, u64) {
+    let frame_idx = elapsed_ms / 125
+    let out: std.Vec<str> = []
+    out.push(render_tool_call(tool_name, args_json, .Running, "", caps))
+    out.push(render_task_activity_line(frame_idx, verb_idx, elapsed_ms, 0, "", caps))
+    out.push("")
+    if !queued.is_empty() {
+        let ql = render_queued_line(worker_queued_summary(queued), caps)
+        if !ql.is_empty() { out.push(ql) }
+    }
+    let comp = render_prompt_sized(
+        PromptSpec { title: "", input: draft_text.clone(), mask: false, items: [], selected: 0, empty_hint: "" },
+        caps,
+        TermSize { cols, rows },
+    )
+    let comp_rows = screen_split_rows(comp)
+    let (base_up, cursor_col) = prompt_cursor_pos_at(comp_rows.len(), false, draft_text, cursor_bytes, caps)
+    for r in comp_rows { out.push(r.clone()) }
+    let extra_below: u64 = 0
+    let hint_text = if !queued.is_empty() && draft_text.is_empty() {
+        "Press up to edit queued messages · esc to interrupt"
+    } else {
+        "esc to interrupt"
+    }
+    let status_row = render_status_footer("", hint_text, caps)
+    if !status_row.is_empty() {
+        out.push(status_row)
+        extra_below = 1
+    }
+    (out, base_up + extra_below, cursor_col)
+}
+
+priv fn cleanup_worker_file(path: str) needs { std.sys.Fs } {
+    if path.is_empty() { return }
+    try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => {} }
+}
+
+priv fn run_tool_sync_fallback(name: str, args_json: str, cfg: Config) -> ToolOutput
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, Store } {
+    execute_tool_result(name, args_json, cfg)
+}
+
+priv fn run_tool_worker_live(
+    name: str,
+    args_json: str,
+    cfg: Config,
+    task_base_ms: u64,
+    mut worker_seq: u64,
+    mut screen: ScreenState,
+    mut draft_bytes: std.Vec<u8>,
+    mut queued: std.Vec<str>,
+    caps: TermCaps,
+    raw_ok: bool,
+) -> (ToolOutput, bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, C, ProcC }
+{
+    worker_seq = worker_seq + 1
+    let base_dir = if !cfg.state_dir.is_empty() {
+        std.path.join(cfg.state_dir, "tmp")
+    } else {
+        "/tmp".clone()
+    }
+    try { std.sys.Fs.make_dir_all(base_dir)? } catch { std.sys.IoError { .. } => {} }
+    let stamp = "${cli_now_ms()}_${worker_seq}"
+    let args_path = std.path.join(base_dir, "tool_${stamp}.args.json")
+    let out_path = std.path.join(base_dir, "tool_${stamp}.out.json")
+    try {
+        std.sys.write_text(args_path, args_json)?
+    } catch {
+        std.sys.IoError { kind, path, .. } => {
+            return (tool_error_output("failed to write worker args file $path: ${std.sys.IoKind.message(kind)}"), false)
+        },
+    }
+
+    let exe = current_exe_path()
+    let cmd_str = "BLOODBOT_WORKSPACE=${sh_single_quote(cfg.workspace)} "
+    cmd_str.push("BLOODBOT_STATE_DIR=${sh_single_quote(cfg.state_dir)} ")
+    cmd_str.push("BLOODBOT_SHELL_TIMEOUT_MS=${sh_single_quote(std.text.show(cfg.shell_timeout_ms))} ")
+    cmd_str.push("BLOODBOT_MAX_OUTPUT_BYTES=${sh_single_quote(std.text.show(cfg.max_output_bytes))} ")
+    cmd_str.push("BLOODBOT_SESSION=${sh_single_quote(cfg.session_id)} ")
+    cmd_str.push("BLOODBOT_BASE_URL=${sh_single_quote(cfg.base_url)} ")
+    cmd_str.push("BLOODBOT_MODEL=${sh_single_quote(cfg.model)} ")
+    cmd_str.push("exec ${sh_single_quote(exe)} --exec-tool ${sh_single_quote(name)} ${sh_single_quote(args_path)} ${sh_single_quote(out_path)}")
+
+    let h = ProcC.proc_start(std.bytes.of_str(cmd_str), std.bytes.of_str(cfg.workspace))
+    if h < 0 {
+        cleanup_worker_file(args_path)
+        cleanup_worker_file(out_path)
+        return (tool_error_output("failed to spawn tool worker for $name"), false)
+    }
+
+    let sp0 = if raw_ok { C.term_size() } else { 0 }
+    let cols: u64 = if raw_ok { worker_term_cols(sp0) } else { caps.width }
+    let rows: u64 = if raw_ok { worker_term_rows(sp0) } else { 24 }
+    let cur_caps = caps
+    cur_caps.width = cols
+
+    let timer = std.time.Timer.start()
+    let ed = EditorBuf { bytes: draft_bytes.clone(), cursor: draft_bytes.len() }
+    let pastes = new_paste_store()
+    let key_parser = new_key_parser()
+    let escape_wait = false
+    let verb_idx: u64 = 0
+    let verb_bucket_prev: u64 = 0
+    let last_frame_idx: u64 = 999999999
+    let last_render_ms: u64 = 0
+    let force_render = false
+    let rendered_any = false
+    let cancelled = false
+    let timed_out = false
+    let eof = false
+    let exit_code: i32 = -1
+    let stdout_tail = ""
+    let out_buf = std.bytes.Bytes.zeroed(4096)
+    let in_buf = std.bytes.Bytes.zeroed(1024)
+    let max_wait_ms: u64 = if cfg.shell_timeout_ms > 0 {
+        if name == "bash" { cfg.shell_timeout_ms + 1000 } else { cfg.shell_timeout_ms }
+    } else { 0 }
+
+    while true {
+        let elapsed_ms = std.time.Timer.elapsed_ms(timer)
+        if max_wait_ms > 0 && elapsed_ms >= max_wait_ms {
+            timed_out = true
+            ProcC.proc_kill(h)
+            exit_code = 137
+            break
+        }
+
+        if raw_ok {
+            let show_running = rendered_any || elapsed_ms >= 40
+            let frame_idx = elapsed_ms / 125
+            let verb_bucket = elapsed_ms / 5000
+            if show_running && frame_idx != last_frame_idx {
+                last_frame_idx = frame_idx
+                force_render = true
+            }
+            if show_running && verb_bucket != verb_bucket_prev {
+                verb_bucket_prev = verb_bucket
+                verb_idx = pick_activity_verb(verb_idx, verb_bucket + elapsed_ms)
+                force_render = true
+            }
+            let since_render = if elapsed_ms > last_render_ms { elapsed_ms - last_render_ms } else { 0 }
+            if force_render && (!rendered_any || since_render >= 30) {
+                cur_caps.width = cols
+                let draft_text = editor_buf_text(ed)
+                let (next_rows, cursor_up, cursor_col) = worker_build_footer(
+                    name, args_json, queued, draft_text, ed.cursor,
+                    verb_idx, task_base_ms + elapsed_ms, cur_caps, cols, rows,
+                )
+                let frame = paint_diff(mut screen, [], next_rows, cols, cursor_up, cursor_col)
+                term_write_tty(frame)
+                last_render_ms = elapsed_ms
+                force_render = false
+                rendered_any = true
+            }
+        }
+
+        let cur_wait: i32 = if !rendered_any && raw_ok { 20 } else { 80 }
+        let ev = C.wait(cur_wait)
+        if (ev & EV_RESIZE) != 0 && raw_ok {
+            let sp = C.term_size()
+            cols = worker_term_cols(sp)
+            rows = worker_term_rows(sp)
+            force_render = true
+        }
+        if (ev & EV_QUIT) != 0 {
+            cancelled = true
+            ProcC.proc_kill(h)
+            break
+        }
+
+        if raw_ok {
+            let got_stdin = false
+            while true {
+                let rn = C.term_read(mut in_buf.slice_mut(0, 1024))
+                if rn <= 0 { break }
+                got_stdin = true
+                force_render = true
+                let i: u64 = 0
+                let count = rn.to_u64()
+                while i < count {
+                    let b = in_buf.view_of()[i]
+                    i = i + 1
+                    if escape_wait { escape_wait = false }
+                    let kev = push_key_byte(mut key_parser, b)
+                    if b == 27 && key_parser.in_esc && key_parser.esc_buf.is_empty() {
+                        escape_wait = true
+                    }
+                    match kev {
+                        .None => {},
+                        .Some(key) => match key {
+                            .Char(s) => {
+                                editor_insert_str(mut ed, s)
+                                draft_bytes = ed.bytes.clone()
+                            },
+                            .Paste(s) => {
+                                if should_collapse_paste(s) {
+                                    editor_insert_str(mut ed, register_text_paste(mut pastes, s))
+                                } else {
+                                    editor_insert_str(mut ed, s)
+                                }
+                                draft_bytes = ed.bytes.clone()
+                            },
+                            .Newline => {
+                                editor_insert_str(mut ed, "\n")
+                                draft_bytes = ed.bytes.clone()
+                            },
+                            .Backspace => {
+                                editor_backspace(mut ed)
+                                draft_bytes = ed.bytes.clone()
+                            },
+                            .Delete => {
+                                editor_delete(mut ed)
+                                draft_bytes = ed.bytes.clone()
+                            },
+                            .Left => { editor_move_left(mut ed) },
+                            .Right => { editor_move_right(mut ed) },
+                            .WordLeft => { editor_move_word_left(mut ed) },
+                            .WordRight => { editor_move_word_right(mut ed) },
+                            .Home | .CtrlA => { editor_move_home(mut ed) },
+                            .End | .CtrlE => { editor_move_end(mut ed) },
+                            .CtrlW | .AltBackspace => {
+                                editor_delete_word_left(mut ed)
+                                draft_bytes = ed.bytes.clone()
+                            },
+                            .CtrlU => {
+                                editor_kill_to_start(mut ed)
+                                draft_bytes = ed.bytes.clone()
+                            },
+                            .CtrlK => {
+                                editor_kill_to_end(mut ed)
+                                draft_bytes = ed.bytes.clone()
+                            },
+                            .Enter => {
+                                let q = expand_pastes(pastes, editor_buf_text(ed)).trim()
+                                if !q.is_empty() {
+                                    queued.push(q)
+                                    editor_clear(mut ed)
+                                    draft_bytes.clear()
+                                    clear_pastes(mut pastes)
+                                }
+                            },
+                            .Up => {
+                                if ed.bytes.is_empty() && !queued.is_empty() {
+                                    try {
+                                        let qtext = queued.pop()?
+                                        editor_insert_str(mut ed, qtext)
+                                        draft_bytes = ed.bytes.clone()
+                                    } catch { std.NotFound { .. } => {} }
+                                }
+                            },
+                            .CtrlC | .Escape => {
+                                cancelled = true
+                                ProcC.proc_kill(h)
+                                break
+                            },
+                            _ => {},
+                        },
+                    }
+                }
+                if cancelled { break }
+            }
+            if cancelled { break }
+            if !got_stdin && escape_wait {
+                escape_wait = false
+                if flush_lone_escape(mut key_parser).is_some() {
+                    cancelled = true
+                    ProcC.proc_kill(h)
+                    break
+                }
+            }
+        }
+
+        if !eof {
+            while true {
+                let n = ProcC.proc_read(h, mut out_buf.slice_mut(0, 4096))
+                if n > 0 {
+                    let chunk = std.text.from_utf8_lossy(out_buf.view_range(0, n.to_u64()))
+                    if stdout_tail.len() < 4096 {
+                        stdout_tail.push(chunk)
+                    }
+                } else if n == 0 {
+                    break
+                } else {
+                    eof = true
+                    break
+                }
+            }
+        }
+
+        if exit_code < 0 {
+            let st = ProcC.proc_status(h)
+            if st >= 0 { exit_code = st }
+        }
+        if eof && exit_code >= 0 {
+            ProcC.proc_close(h)
+            break
+        }
+    }
+
+    let raw_out = try {
+        if std.sys.Fs.exists(out_path)? { std.sys.Fs.read_text(out_path)? } else { "" }
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => "",
+    }
+    cleanup_worker_file(args_path)
+    cleanup_worker_file(out_path)
+
+    if cancelled {
+        return (tool_error_output("interrupted"), true)
+    }
+    if timed_out {
+        return (tool_error_output("tool $name timed out"), false)
+    }
+    if !raw_out.trim().is_empty() {
+        try {
+            return (decode_tool_output_json(raw_out)?, false)
+        } catch {
+            BotError { .. } => {
+                return (tool_error_output("invalid tool worker output for $name"), false)
+            },
+        }
+    }
+    let detail = stdout_tail.trim()
+    if detail.is_empty() {
+        (tool_error_output("tool worker for $name exited with code $exit_code"), false)
+    } else {
+        (tool_error_output("tool worker for $name failed (exit $exit_code): $detail"), false)
+    }
+}
+
 priv fn cli_turn_owned(
     text: str,
     cfg: Config,
+    effort: str,
     instructions_block: str,
     memory_block: str,
     env_block: str,
@@ -399,7 +778,8 @@ priv fn cli_turn_owned(
         messages = compact_messages_watermark(messages, active_settings.compaction_high_water, active_settings.compaction_low_water)
         let is_final_step = cfg.max_steps > 0 && step + 1 == cfg.max_steps
         let tools_json = if is_final_step { "" } else { Tools.schema() }
-        let res = llm_complete_owned_with_timer(messages, tools_json, cfg, std.time.Timer.elapsed_ms(task_timer), mut screen, mut draft_bytes, mut queued, caps, raw_ok)?
+        let effective_effort = if !effort.is_empty() { effort.clone() } else { active_settings.effort.clone() }
+        let res = llm_complete_owned_with_timer_effort(messages, tools_json, cfg, std.time.Timer.elapsed_ms(task_timer), effective_effort, mut screen, mut draft_bytes, mut queued, caps, raw_ok)?
         if res.cancelled { return true }
         let resp = res.response
         if resp.tool_calls.is_empty() {
@@ -416,19 +796,22 @@ priv fn cli_turn_owned(
         let assistant = msg_assistant_calls(resp.content, resp.tool_calls)
         Store.append_message(cfg.session_id, assistant)?
         messages.push(move assistant)
+        let worker_seq: u64 = 0
         for tc in resp.tool_calls {
             tools_used.push(tc.name.clone())
-            let start_activity = render_task_activity_line(step_frame, step_frame, std.time.Timer.elapsed_ms(task_timer), 0, "", caps)
-            step_frame = step_frame + 1
-            let running_line = render_tool_call(tc.name, tc.args_json, .Running, "", caps)
-            cli_commit_live_event_with_activity(mut screen, draft_bytes, "", "${running_line}\n${start_activity}", caps, raw_ok)?
+            if !raw_ok {
+                let start_activity = render_task_activity_line(step_frame, step_frame, std.time.Timer.elapsed_ms(task_timer), 0, "", caps)
+                step_frame = step_frame + 1
+                let running_line = render_tool_call(tc.name, tc.args_json, .Running, "", caps)
+                cli_commit_live_event_with_activity(mut screen, draft_bytes, "", "${running_line}\n${start_activity}", caps, raw_ok)?
+            }
             let tool_timer = std.time.Timer.start()
-            let tool_res = if tc.name == "bash" && raw_ok {
-                let (live_out, cancelled) = tool_bash_run_live(tc.args_json, cfg, std.time.Timer.elapsed_ms(task_timer), mut screen, mut draft_bytes, mut queued, caps, raw_ok)
+            let tool_res = if raw_ok {
+                let (live_out, cancelled) = run_tool_worker_live(tc.name, tc.args_json, cfg, std.time.Timer.elapsed_ms(task_timer), mut worker_seq, mut screen, mut draft_bytes, mut queued, caps, raw_ok)
                 if cancelled { return true }
                 live_out
             } else {
-                execute_tool_result(tc.name, tc.args_json, cfg)
+                run_tool_sync_fallback(tc.name, tc.args_json, cfg)
             }
             let tool_elapsed_ms = std.time.Timer.elapsed_ms(tool_timer)
             if !tool_res.content.trim().is_empty() {
@@ -458,6 +841,7 @@ priv fn str_to_bytes_vec(s: str) -> std.Vec<u8> {
 
 priv fn cli_run_repl_turn(
     mut cfg: Config,
+    effort: str,
     display: str,
     prompt_text: str,
     mut draft_title: str,
@@ -491,7 +875,7 @@ priv fn cli_run_repl_turn(
             env_block = format_env_block(detect_env_context(cfg, active_provider_id(cfg)))
             env_key = cur_key
         }
-        let cancelled = cli_turn_owned(prompt_text, cfg, instructions_block, memory_block, env_block, mut screen, mut draft_bytes, mut queued_prompts, mut last_expandable_title, mut last_expandable_body, turn_caps, raw_ok)?
+        let cancelled = cli_turn_owned(prompt_text, cfg, effort, instructions_block, memory_block, env_block, mut screen, mut draft_bytes, mut queued_prompts, mut last_expandable_title, mut last_expandable_body, turn_caps, raw_ok)?
         next_draft = decode_display_utf8(draft_bytes)
         if raw_ok { cli_sync_screen_composer(mut screen, next_draft, turn_caps, ts.rows) }
         if cancelled {
@@ -998,7 +1382,7 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                         let qualified = "${pcmd.plugin}:${pcmd.name}"
                         let display = if user_req.is_empty() { "/$qualified" } else { "/$qualified $user_req" }
                         cli_run_repl_turn(
-                            mut cfg, display, injected, mut draft_title, has_custom_title, mut seq, mut turn_step,
+                            mut cfg, session_effort, display, injected, mut draft_title, has_custom_title, mut seq, mut turn_step,
                             instructions_block, memory_block, mut env_block, mut env_key,
                             mut next_draft, mut queued_prompts, mut last_expandable_title, mut last_expandable_body, mut screen, caps, raw_ok,
                         )?
@@ -1017,7 +1401,7 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                                 }
                                 let display = if user_req.is_empty() { "/${skill.name}" } else { "/${skill.name} $user_req" }
                                 cli_run_repl_turn(
-                                    mut cfg, display, injected, mut draft_title, has_custom_title, mut seq, mut turn_step,
+                                    mut cfg, session_effort, display, injected, mut draft_title, has_custom_title, mut seq, mut turn_step,
                                     instructions_block, memory_block, mut env_block, mut env_key,
                                     mut next_draft, mut queued_prompts, mut last_expandable_title, mut last_expandable_body, mut screen, caps, raw_ok,
                                 )?
@@ -1029,7 +1413,7 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                 .Prompt(text) => {
                     if !text.is_empty() {
                         cli_run_repl_turn(
-                            mut cfg, text.clone(), text, mut draft_title, has_custom_title, mut seq, mut turn_step,
+                            mut cfg, session_effort, text.clone(), text, mut draft_title, has_custom_title, mut seq, mut turn_step,
                             instructions_block, memory_block, mut env_block, mut env_key,
                             mut next_draft, mut queued_prompts, mut last_expandable_title, mut last_expandable_body, mut screen, caps, raw_ok,
                         )?

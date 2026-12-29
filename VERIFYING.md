@@ -2,6 +2,67 @@
 
 Before shipping any change, run `bash tools/ci/verify.sh` and record exact observed results here. A passing `blood check` or unit test is never **proof** — every affected surface must be exercised with a real pass.
 
+## Universal non-blocking `--exec-tool` worker, `tui_devtools`, CI guards, and effort wire — 2026-12-29
+
+Branch: `feat/nonblocking-tools-and-tui-devtools` (stacked on `feat/claude-code-tui-ux`).
+Target: `build/bloodbot` (Linux x86_64) inside temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR` with local HTTP/MCP stand-ins only.
+
+Exact observed output from `blood test --engine vm`:
+
+```text
+listed=0 picked=303 executed=266 passed=266 failed=0 skipped=0 refused=37
+```
+
+(37 tests require native execution for host effects; all 266 pure VM tests passed.)
+
+Exact observed output from `bash tools/ci/verify.sh` (**exit 0**):
+
+```text
+OK: all 7 ADR-001/structural guards passed on /home/aawej/bloodbot
+Ran 10 tests in 0.022s — OK (test_guards.py self-tests)
+check_skills: OK (11 skills, 11 manifest entries, 11 core, 0 scripts checked)
+check_plugins: OK (58 plugins, 58 manifest entries, 56 mcp.json validated)
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+[PASS] session_lifecycle_and_svg
+[PASS] mcp_stdio_roundtrip
+All 2 tui_devtools self-tests passed.
+ok listed=0 picked=303 executed=40 passed=303 failed=0 skipped=0 refused=0 cached=263
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+PASS: mcp
+PASS: web_tools
+PASS: memory_loop
+PASS: plugins_tui
+16/16 scenarios passed
+[PASS] slow_bash: delay=1.2s esc=0.0815s zombie=0 probe_on_composer=True composer_row_b='❯ mid'
+[PASS] slow_web_search: delay=1.2s esc=0.0826s zombie=0 probe_on_composer=True composer_row_b='❯ mid'
+[PASS] slow_web_fetch: delay=1.2s esc=0.0853s zombie=0 probe_on_composer=True composer_row_b='❯ mid'
+[PASS] slow_mcp: delay=1.2s esc=0.0827s zombie=0 probe_on_composer=True composer_row_b='❯ mid'
+[PASS] effort_wire: passed=True chat_requests=1 has_effort_field=True last_keys=['messages', 'model', 'reasoning_effort', 'stream', 'tools']
+```
+
+Screenshot generation check (`python3 tools/ci/tui_devtools.py --binary build/bloodbot --scenario all --out-dir /tmp/bloodbot-tui-proof`): **5/5 passed** (`slow_bash.svg`, `slow_web_search.svg`, `slow_web_fetch.svg`, `slow_mcp.svg`, `effort_wire.svg`, 1959–2014 bytes each).
+
+- **Real bugs caught & fixed during this pass:**
+  1. `src/app.blood` (`current_exe_path`): running `readlink /proc/self/exe` as a subprocess resolved to `readlink` itself, causing `--exec-tool` to fail with `unexpected argument '--exec-tool'`. Fixed to resolve the parent binary via `sh -c 'readlink -f /proc/$$PPID/exe 2>/dev/null || readlink /proc/$$PPID/exe 2>/dev/null'`.
+  2. `tools/ci/tui_devtools.py` (`launch`): relative binary paths like `build/bloodbot` failed when spawned with `cwd=workspace`. Fixed with `os.path.abspath(binary) if os.sep in binary else binary`.
+  3. `src/net/llm.blood` + `src/app.blood` (`effort_wire`): `llm_complete_owned_with_timer` sent `build_chat_request_json` without forwarding `session_effort` / `active_settings.effort`. Added `llm_complete_owned_with_timer_effort` using `build_chat_request_json_for_wire(..., chat_wire_kind_for_url(cfg.base_url), effort)` and threaded `session_effort` through `cli_run_repl_turn` → `cli_turn_owned`.
+- **Not verified:** live paid-provider inference, live `https://models.dev/api.json` fetch, live remote MCP tool calls / OAuth against third-party hosted services, and macOS / Linux arm64 execution. Note: `tui_devtools` HTTP stand-in logs a harmless `BrokenPipeError` on stderr when `Esc` cancels a slow in-flight request mid-response.
+
 ## Final TUI / MCP / Effort integration (OAuth cleanup, live bash, streaming slash parity, `Ctrl+O`, `Ctrl+T` / effort) — 2026-12-29
 
 Branch: `feat/claude-code-tui-ux`.
