@@ -19,7 +19,7 @@ pub layer InlineTuiUi(caps: TermCaps): Ui needs { std.sys.Stdio } {
 }
 
 pub struct CliArgs {
-    help: bool, provider: str, model: str, session: str, config_path: str,
+    help: bool, provider: str, model: str, effort: str, session: str, config_path: str,
     continue_last: bool, resume: bool, resume_query: str, replay_limit: u64,
     has_replay_limit: bool, no_color: bool, prompt: str, error: str,
 }
@@ -27,7 +27,7 @@ pub struct CliArgs {
 // args excludes argv[0]; -- ends option parsing.
 pub fn parse_cli_args(args: std.Vec<str>) -> CliArgs {
     let out = CliArgs {
-        help: false, provider: "", model: "", session: "", config_path: "",
+        help: false, provider: "", model: "", effort: "", session: "", config_path: "",
         continue_last: false, resume: false, resume_query: "", replay_limit: 12,
         has_replay_limit: false, no_color: false, prompt: "", error: "",
     }
@@ -69,6 +69,13 @@ pub fn parse_cli_args(args: std.Vec<str>) -> CliArgs {
             }
             i = i + 1
             out.config_path = args[i].clone()
+        } else if arg == "--effort" {
+            if i + 1 >= args.len() || args[i + 1].starts_with("-") {
+                out.error = "Missing value for --effort"
+                return out
+            }
+            i = i + 1
+            out.effort = args[i].clone()
         } else if arg == "--provider" || arg == "-p" || arg == "--model" ||
             arg == "-m" || arg == "--session" || arg == "-s" {
             if i + 1 >= args.len() || args[i + 1].starts_with("-") {
@@ -112,6 +119,9 @@ pub fn build_env_settings_layer() -> SettingsLayer needs { std.sys.Env } {
     if std.sys.Env.var("BLOODBOT_MODEL") is .Some(v) {
         if !v.is_empty() { layer.model = .Some(v) }
     }
+    if std.sys.Env.var("BLOODBOT_EFFORT") is .Some(v) {
+        if !v.trim().is_empty() { layer.effort = .Some(v.trim().clone()) }
+    }
     if env_u64_opt("BLOODBOT_MAX_STEPS") is .Some(n) { layer.max_steps = .Some(n) }
     if env_u64_opt("BLOODBOT_SHELL_TIMEOUT_MS") is .Some(n) { layer.shell_timeout_ms = .Some(n) }
     if env_u64_opt("BLOODBOT_MAX_OUTPUT_BYTES") is .Some(n) { layer.max_output_bytes = .Some(n) }
@@ -124,7 +134,17 @@ pub fn build_env_settings_layer() -> SettingsLayer needs { std.sys.Env } {
 priv fn build_cli_settings_layer(args: CliArgs) -> SettingsLayer {
     let layer = empty_settings_layer()
     if !args.provider.is_empty() { layer.provider = .Some(args.provider.clone()) }
-    if !args.model.is_empty() { layer.model = .Some(args.model.clone()) }
+    if !args.model.is_empty() {
+        let (clean_model, shorthand_effort) = parse_model_effort_shorthand(args.model)
+        if !clean_model.is_empty() { layer.model = .Some(clean_model) }
+        if !shorthand_effort.is_empty() && args.effort.is_empty() {
+            layer.effort = .Some(shorthand_effort)
+        }
+    }
+    if !args.effort.is_empty() {
+        let norm = normalize_effort(args.effort)
+        layer.effort = .Some(if !norm.is_empty() { norm } else { args.effort.clone() })
+    }
     if args.no_color { layer.no_color = .Some(true) }
     if args.has_replay_limit { layer.replay_limit = .Some(args.replay_limit) }
     layer
@@ -153,12 +173,15 @@ priv fn layer_has_key(layer: SettingsLayer, key: str) -> bool {
         "provider" => layer.provider.is_some(),
         "base_url" => layer.base_url.is_some(),
         "model" => layer.model.is_some(),
+        "effort" => layer.effort.is_some(),
+        "effort_overrides" => layer.effort_overrides.is_some(),
         "auxiliary_model" => layer.auxiliary_model.is_some(),
         "max_steps" => layer.max_steps.is_some(),
         "shell_timeout_ms" => layer.shell_timeout_ms.is_some(),
         "max_output_bytes" => layer.max_output_bytes.is_some(),
         "stream.stall_timeout_sec" => layer.stream_stall_timeout_sec.is_some(),
         "display.no_color" => layer.no_color.is_some(),
+        "display.show_reasoning" => layer.show_reasoning.is_some(),
         "display.replay_limit" => layer.replay_limit.is_some(),
         "memory.reflect" => layer.memory_reflect.is_some(),
         "memory.max_chars_user" => layer.memory_max_chars_user.is_some(),
@@ -514,7 +537,7 @@ pub fn main() fails { BotError } {
             }
             let args = parse_cli_args(raw_args)
             if args.help {
-                cli_print("Usage: bloodbot [--config PATH] [--provider ID] [--model ID] [--session ID] [-c|--continue] [-r|--resume [QUERY]] [--replay-limit N] [--no-color] [--] [PROMPT...]\n       bloodbot config path [--local] | list [--global|--local] [--show-origin] | get <key> [--global|--local] | set <key> <value> [--global|--local] | unset <key> [--global|--local]\n       bloodbot plugins catalog | list | inspect <name> | install <name> | remove <name> | enable <name> [--local] | disable <name> [--local]\n       bloodbot sessions list [--all] | rename <id> <title...> | archive <id> | unarchive <id> | delete <id>\nbloodbot mcp list | add <name> --url <url> | add <name> -- <cmd...> | login <name> | enable <name> | disable <name> | remove <name>\nAliases: -p, -m, -s, -c, -r, -h / --help\nNo prompt starts the inline scrollback REPL.\n\n${format_slash_help()}")?
+                cli_print("Usage: bloodbot [--config PATH] [--provider ID] [--model ID] [--effort LEVEL] [--session ID] [-c|--continue] [-r|--resume [QUERY]] [--replay-limit N] [--no-color] [--] [PROMPT...]\n       bloodbot config path [--local] | list [--global|--local] [--show-origin] | get <key> [--global|--local] | set <key> <value> [--global|--local] | unset <key> [--global|--local]\n       bloodbot plugins catalog | list | inspect <name> | install <name> | remove <name> | enable <name> [--local] | disable <name> [--local]\n       bloodbot sessions list [--all] | rename <id> <title...> | archive <id> | unarchive <id> | delete <id>\nbloodbot mcp list | add <name> --url <url> | add <name> -- <cmd...> | login <name> | enable <name> | disable <name> | remove <name>\nAliases: -p, -m, -s, -c, -r, -h / --help\nNo prompt starts the inline scrollback REPL.\n\n${format_slash_help()}")?
                 return
             }
             if !args.error.is_empty() { fail bot_err("${args.error}. Use --help.") }
@@ -531,7 +554,10 @@ pub fn main() fails { BotError } {
             if !args.provider.is_empty() {
                 cfg = apply_provider(cfg, args.provider, "")?
                 cfg.api_key = std.sys.Env.var("BLOODBOT_API_KEY") ?? ""
-                if !args.model.is_empty() { cfg.model = args.model.clone() }
+                if !args.model.is_empty() {
+                    let (clean_model, _) = parse_model_effort_shorthand(args.model)
+                    cfg.model = if !clean_model.is_empty() { clean_model } else { args.model.clone() }
+                }
             } else {
                 if !resolved.settings.base_url.is_empty() {
                     cfg.base_url = resolved.settings.base_url.clone()
@@ -571,7 +597,7 @@ pub fn main() fails { BotError } {
                 resume_query: args.resume_query.clone(),
                 replay_limit: resolved.settings.replay_limit,
             }
-            provide { C, jsonl_store(state_dir.clone()), OpenAiCurlLlm, DirectTools(workspace.clone(), state_dir.clone()), InlineTuiUi(caps) } {
+            provide { C, ProcC, jsonl_store(state_dir.clone()), OpenAiCurlLlm, DirectTools(workspace.clone(), state_dir.clone()), InlineTuiUi(caps) } {
                 if args.prompt.is_empty() { cli_repl_with_options(mut cfg, caps, opts)? }
                 else { cli_turn(args.prompt, cfg)? }
             }

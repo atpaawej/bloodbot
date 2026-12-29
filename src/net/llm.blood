@@ -15,8 +15,53 @@ pub fn chat_endpoint(base_url: str) -> str {
     if base.ends_with("/chat/completions") { base } else { "$base/chat/completions" }
 }
 
+pub fn reasoning_effort_field(wire_kind: str, model: str, effort: str) -> str {
+    let norm = normalize_effort(effort)
+    if norm.is_empty() || norm == "auto" { return "" }
+    let provider_hint = match wire_kind {
+        "openrouter" => "openrouter",
+        "responses" => "openai-codex",
+        "anthropic" => "anthropic",
+        "gemini" => "google",
+        _ => "openai",
+    }
+    if !model_supports_reasoning(provider_hint, model) { return "" }
+    match wire_kind {
+        "openrouter" => ",\"reasoning\":{\"effort\":${std.json.encode(norm)}}",
+        "openai_chat" => ",\"reasoning_effort\":${std.json.encode(norm)}",
+        "responses" => ",\"effort\":${std.json.encode(norm)}",
+        "anthropic" => {
+            if norm == "none" { "" }
+            else if anthropic_uses_adaptive(model) {
+                ",\"thinking\":{\"type\":\"adaptive\"},\"output_config\":{\"effort\":${std.json.encode(norm)}}"
+            } else {
+                let budget = effort_to_budget_tokens(norm)
+                if budget == 0 { "" } else { ",\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":${std.text.show(budget)}}" }
+            }
+        },
+        "gemini" => {
+            if norm == "none" {
+                ",\"thinkingConfig\":{\"thinkingBudget\":0}"
+            } else if model.trim().lower().starts_with("gemini-3") {
+                ",\"thinkingConfig\":{\"thinkingLevel\":${std.json.encode(norm)}}"
+            } else {
+                let budget = effort_to_budget_tokens(norm)
+                ",\"thinkingConfig\":{\"thinkingBudget\":${std.text.show(budget)}}"
+            }
+        },
+        _ => "",
+    }
+}
+
+pub fn chat_wire_kind_for_url(base_url: str) -> str {
+    let lower = base_url.trim().lower()
+    if lower.contains("openrouter.ai") { "openrouter" }
+    else if lower.contains("generativelanguage.googleapis.com") { "gemini" }
+    else { "openai_chat" }
+}
+
 /// `tools_json` is an already encoded OpenAI tools array, or empty to omit tools.
-pub fn build_chat_request_json(messages: std.Vec<Message>, tools_json: str, model: str) -> str {
+pub fn build_chat_request_json_for_wire(messages: std.Vec<Message>, tools_json: str, model: str, wire_kind: str, effort: str) -> str {
     let encoded: std.Vec<str> = []
     for msg in messages {
         let item = "{\"role\":"
@@ -56,8 +101,18 @@ pub fn build_chat_request_json(messages: std.Vec<Message>, tools_json: str, mode
         out.push(",\"tools\":")
         out.push(tools_json)
     }
+    out.push(reasoning_effort_field(wire_kind, model, effort))
     out.push("}")
     out
+}
+
+pub fn build_chat_request_json_with_effort(messages: std.Vec<Message>, tools_json: str, model: str, effort: str) -> str {
+    build_chat_request_json_for_wire(messages, tools_json, model, "openai_chat", effort)
+}
+
+/// `tools_json` is an already encoded OpenAI tools array, or empty to omit tools.
+pub fn build_chat_request_json(messages: std.Vec<Message>, tools_json: str, model: str) -> str {
+    build_chat_request_json_for_wire(messages, tools_json, model, "openai_chat", "")
 }
 
 pub fn parse_chat_response_json(body: str) -> LlmResponse fails { BotError } {
@@ -305,7 +360,7 @@ fn native_tools(tools_json: str, anthropic: bool) -> str {
     } catch { std.json.Bad { .. } => "[]" }
 }
 
-pub fn build_codex_responses_request_json_cached(messages: std.Vec<Message>, tools_json: str, model: str, cache_key: str) -> str {
+pub fn build_codex_responses_request_json_cached_with_effort(messages: std.Vec<Message>, tools_json: str, model: str, cache_key: str, effort: str) -> str {
     let instructions: std.Vec<str> = []
     let input: std.Vec<str> = []
     for msg in messages {
@@ -322,14 +377,19 @@ pub fn build_codex_responses_request_json_cached(messages: std.Vec<Message>, too
     }
     let instructions_text = strip_prompt_cache_marker(std.text.join(instructions, "\n"))
     let cache_wire = if !cache_key.is_empty() { ",\"prompt_cache_key\":${std.json.encode(cache_key)}" } else { "" }
-    "{\"model\":${std.json.encode(model)},\"instructions\":${std.json.encode(instructions_text)},\"input\":[${std.text.join(input, ",")}],\"tools\":${native_tools(tools_json, false)},\"reasoning\":{\"summary\":\"auto\"},\"store\":false,\"stream\":true$cache_wire}"
+    let effort_wire = reasoning_effort_field("responses", model, effort)
+    "{\"model\":${std.json.encode(model)},\"instructions\":${std.json.encode(instructions_text)},\"input\":[${std.text.join(input, ",")}],\"tools\":${native_tools(tools_json, false)},\"reasoning\":{\"summary\":\"auto\"$effort_wire},\"store\":false,\"stream\":true$cache_wire}"
+}
+
+pub fn build_codex_responses_request_json_cached(messages: std.Vec<Message>, tools_json: str, model: str, cache_key: str) -> str {
+    build_codex_responses_request_json_cached_with_effort(messages, tools_json, model, cache_key, "")
 }
 
 pub fn build_codex_responses_request_json(messages: std.Vec<Message>, tools_json: str, model: str) -> str {
-    build_codex_responses_request_json_cached(messages, tools_json, model, "")
+    build_codex_responses_request_json_cached_with_effort(messages, tools_json, model, "", "")
 }
 
-pub fn build_anthropic_request_json(messages: std.Vec<Message>, tools_json: str, model: str) -> str {
+pub fn build_anthropic_request_json_with_effort(messages: std.Vec<Message>, tools_json: str, model: str, effort: str) -> str {
     let system: std.Vec<str> = []
     let msg_roles: std.Vec<str> = []
     let msg_blocks: std.Vec<std.Vec<str>> = []
@@ -384,7 +444,12 @@ pub fn build_anthropic_request_json(messages: std.Vec<Message>, tools_json: str,
         input.push("{\"role\":${std.json.encode(msg_roles[j])},\"content\":[${std.text.join(msg_blocks[j], ",")}]}")
         j += 1
     }
-    "{\"model\":${std.json.encode(model)},\"system\":$system_wire,\"messages\":[${std.text.join(input, ",")}],\"tools\":$tools_wire,\"max_tokens\":4096}"
+    let effort_wire = reasoning_effort_field("anthropic", model, effort)
+    "{\"model\":${std.json.encode(model)},\"system\":$system_wire,\"messages\":[${std.text.join(input, ",")}],\"tools\":$tools_wire,\"max_tokens\":4096$effort_wire}"
+}
+
+pub fn build_anthropic_request_json(messages: std.Vec<Message>, tools_json: str, model: str) -> str {
+    build_anthropic_request_json_with_effort(messages, tools_json, model, "")
 }
 
 pub fn parse_openai_sse_body(body: str) -> LlmResponse fails { BotError } {

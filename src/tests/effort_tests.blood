@@ -1,0 +1,201 @@
+namespace bloodbot;
+
+test "effort normalization validation and shorthand parsing" {
+    let levels = valid_effort_levels()
+    assert levels == ["auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
+
+    assert normalize_effort("") == "auto"
+    assert normalize_effort("  AUTO ") == "auto"
+    assert normalize_effort("default") == "auto"
+    assert normalize_effort("off") == "none"
+    assert normalize_effort("none") == "none"
+    assert normalize_effort("minimal") == "minimal"
+    assert normalize_effort("low") == "low"
+    assert normalize_effort("medium") == "medium"
+    assert normalize_effort("HIGH") == "high"
+    assert normalize_effort("xhigh") == "xhigh"
+    assert normalize_effort("max") == "max"
+    assert normalize_effort("turbo") == ""
+
+    assert is_valid_effort("high")
+    assert is_valid_effort("default")
+    assert !is_valid_effort("turbo")
+
+    let (m1, e1) = parse_model_effort_shorthand("openai/gpt-5#xhigh")
+    assert m1 == "openai/gpt-5"
+    assert e1 == "xhigh"
+    let (m2, e2) = parse_model_effort_shorthand("claude-sonnet-4")
+    assert m2 == "claude-sonnet-4"
+    assert e2 == ""
+    let (m3, e3) = parse_model_effort_shorthand("openai/o3#")
+    assert m3 == "openai/o3"
+    assert e3 == ""
+}
+
+test "effort cycling wraps cleanly and handles unknown current value" {
+    let supported: std.Vec<str> = ["auto", "low", "medium", "high"]
+    assert next_effort_level("auto", supported) == "low"
+    assert next_effort_level("low", supported) == "medium"
+    assert next_effort_level("high", supported) == "auto"
+    assert next_effort_level("max", supported) == "auto"
+    assert next_effort_level("auto", []) == "none"
+}
+
+test "effort default family fallback table and reasoning helpers" {
+    assert default_supported_efforts("openai", "gpt-5") == ["auto", "minimal", "low", "medium", "high", "xhigh"]
+    assert default_supported_efforts("openai-codex", "gpt-5-codex") == ["auto", "minimal", "low", "medium", "high", "xhigh"]
+    assert default_supported_efforts("openai", "o3-mini") == ["auto", "low", "medium", "high"]
+    assert default_supported_efforts("anthropic", "claude-opus-4-6") == ["auto", "none", "low", "medium", "high", "max"]
+    assert default_supported_efforts("anthropic", "claude-sonnet-4-20250514") == ["auto", "none", "low", "medium", "high"]
+    assert default_supported_efforts("google", "gemini-3-pro") == ["auto", "none", "minimal", "low", "medium", "high"]
+    assert default_supported_efforts("google", "gemini-2.5-flash") == ["auto", "none", "low", "medium", "high"]
+    assert default_supported_efforts("deepseek", "deepseek-reasoner") == ["auto", "low", "medium", "high"]
+    assert default_supported_efforts("xai", "grok-3-mini") == ["auto", "low", "high"]
+    assert default_supported_efforts("openai", "gpt-4o-mini") == ["auto"]
+
+    assert model_supports_reasoning("openai", "o3")
+    assert model_supports_reasoning("openrouter", "anthropic/claude-sonnet-4")
+    assert !model_supports_reasoning("openai", "gpt-4o-mini")
+    assert !model_supports_reasoning("ollama", "llama3.2:3b")
+
+    assert anthropic_uses_adaptive("claude-opus-4-6")
+    assert anthropic_uses_adaptive("anthropic/claude-sonnet-4.6")
+    assert !anthropic_uses_adaptive("claude-sonnet-4-20250514")
+    assert !anthropic_uses_adaptive("claude-3-7-sonnet")
+
+    assert effort_to_budget_tokens("none") == 0
+    assert effort_to_budget_tokens("auto") == 0
+    assert effort_to_budget_tokens("minimal") == 1024
+    assert effort_to_budget_tokens("low") == 4096
+    assert effort_to_budget_tokens("medium") == 10240
+    assert effort_to_budget_tokens("high") == 16384
+    assert effort_to_budget_tokens("xhigh") == 24576
+    assert effort_to_budget_tokens("max") == 32768
+}
+
+test "resolve_effective_effort prefers per-model override then configured then auto" {
+    let overrides: std.Vec<EffortOverride> = [
+        EffortOverride { model: "openai/o3", effort: "high" },
+        EffortOverride { model: "claude-opus-4-6", effort: "max" },
+    ]
+    assert resolve_effective_effort("low", overrides, "openai/o3") == "high"
+    assert resolve_effective_effort("low", overrides, "gpt-5") == "low"
+    assert resolve_effective_effort("", overrides, "gpt-5") == "auto"
+    assert resolve_effective_effort("bogus", overrides, "gpt-5") == "auto"
+}
+
+test "parse_models_dev_efforts handles variants arrays false and malformed json" {
+    let sample = r#"{
+        "openai": {
+            "models": {
+                "o3": { "reasoning": true, "variants": { "low": {}, "medium": {}, "high": {} } },
+                "gpt-4o-mini": { "reasoning": false },
+                "gpt-5": { "reasoning": true, "reasoning_effort": ["minimal", "low", "high", "xhigh"] }
+            }
+        },
+        "anthropic": {
+            "models": {
+                "claude-opus-4-6": { "reasoning": true, "efforts": ["low", "medium", "high", "max"] }
+            }
+        }
+    }"#
+    assert parse_models_dev_efforts(sample, "openai", "o3") == .Some(["auto", "low", "medium", "high"])
+    assert parse_models_dev_efforts(sample, "openai", "gpt-4o-mini") == .Some(["auto"])
+    assert parse_models_dev_efforts(sample, "openai", "gpt-5") == .Some(["auto", "minimal", "low", "high", "xhigh"])
+    assert parse_models_dev_efforts(sample, "anthropic", "anthropic/claude-opus-4-6") == .Some(["auto", "low", "medium", "high", "max"])
+    assert parse_models_dev_efforts(sample, "openai", "missing-model").is_none()
+    assert parse_models_dev_efforts("{broken", "openai", "o3").is_none()
+}
+
+test "provider wire mapping emits effort fields and omits on auto or non-reasoning" {
+    let msgs: std.Vec<Message> = [msg_user("hello")]
+
+    // Auto / empty always omit
+    assert reasoning_effort_field("openrouter", "openai/o3", "auto") == ""
+    assert reasoning_effort_field("openrouter", "openai/o3", "") == ""
+    assert reasoning_effort_field("openai_chat", "o3", "auto") == ""
+    assert reasoning_effort_field("anthropic", "claude-opus-4-6", "auto") == ""
+    assert reasoning_effort_field("gemini", "gemini-2.5-flash", "auto") == ""
+
+    // Non-reasoning model always omits
+    assert reasoning_effort_field("openrouter", "openai/gpt-4o-mini", "high") == ""
+    assert reasoning_effort_field("openai_chat", "gpt-4o-mini", "high") == ""
+
+    // OpenRouter
+    let or_req = build_chat_request_json_for_wire(msgs, "", "openai/o3", "openrouter", "high")
+    assert or_req.contains("\"reasoning\":{\"effort\":\"high\"}")
+
+    // OpenAI Chat
+    let oa_req = build_chat_request_json_with_effort(msgs, "", "o3", "medium")
+    assert oa_req.contains("\"reasoning_effort\":\"medium\"")
+    let oa_default = build_chat_request_json(msgs, "", "o3")
+    assert !oa_default.contains("reasoning_effort")
+
+    // Codex Responses
+    let rx_req = build_codex_responses_request_json_cached_with_effort(msgs, "", "gpt-5-codex", "ses_1", "xhigh")
+    assert rx_req.contains("\"reasoning\":{\"summary\":\"auto\",\"effort\":\"xhigh\"}")
+    let rx_default = build_codex_responses_request_json_cached(msgs, "", "gpt-5-codex", "ses_1")
+    assert rx_default.contains("\"reasoning\":{\"summary\":\"auto\"}")
+    assert !rx_default.contains("\"effort\"")
+
+    // Anthropic adaptive vs legacy vs none
+    let an_adapt = build_anthropic_request_json_with_effort(msgs, "", "claude-opus-4-6", "max")
+    assert an_adapt.contains("\"thinking\":{\"type\":\"adaptive\"}")
+    assert an_adapt.contains("\"output_config\":{\"effort\":\"max\"}")
+    let an_legacy = build_anthropic_request_json_with_effort(msgs, "", "claude-sonnet-4-20250514", "high")
+    assert an_legacy.contains("\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":16384}")
+    assert !an_legacy.contains("output_config")
+    let an_none = build_anthropic_request_json_with_effort(msgs, "", "claude-opus-4-6", "none")
+    assert !an_none.contains("thinking")
+    let an_default = build_anthropic_request_json(msgs, "", "claude-opus-4-6")
+    assert !an_default.contains("thinking")
+
+    // Gemini 3 vs 2.5 vs none
+    let gm3 = build_chat_request_json_for_wire(msgs, "", "gemini-3-pro", "gemini", "high")
+    assert gm3.contains("\"thinkingConfig\":{\"thinkingLevel\":\"high\"}")
+    let gm25 = build_chat_request_json_for_wire(msgs, "", "gemini-2.5-flash", "gemini", "medium")
+    assert gm25.contains("\"thinkingConfig\":{\"thinkingBudget\":10240}")
+    let gm0 = build_chat_request_json_for_wire(msgs, "", "gemini-2.5-flash", "gemini", "none")
+    assert gm0.contains("\"thinkingConfig\":{\"thinkingBudget\":0}")
+}
+
+test "settings effort effort_overrides and show_reasoning round trip and validate" {
+    let raw = r#"{
+  "effort": "high",
+  "effort_overrides": { "openai/o3": "medium", "claude-opus-4-6": "max" },
+  "display": { "show_reasoning": false }
+}"#
+    let (layer, warnings) = parse_settings_layer(raw)?
+    assert warnings.is_empty()
+    assert layer.effort == .Some("high")
+    assert layer.show_reasoning == .Some(false)
+    let encoded = encode_settings_layer(layer)
+    let (reparsed, warnings2) = parse_settings_layer(encoded)?
+    assert warnings2.is_empty()
+    assert reparsed == layer
+
+    let merged = merge_settings_layer(default_settings(), layer)
+    assert merged.effort == "high"
+    assert merged.show_reasoning == false
+    assert get_setting_value(merged, "effort")? == "high"
+    assert get_setting_value(merged, "display.show_reasoning")? == "false"
+    validate_settings(merged)?
+
+    let bad = default_settings()
+    bad.effort = "ultra"
+    assert try { validate_settings(bad)?; false } catch { BotError { .. } => true }
+}
+
+test "effort slash command CtrlT key and CLI flag" {
+    assert parse_slash_input("/effort") == .Effort("")
+    assert parse_slash_input("/effort high") == .Effort("high")
+
+    let p = new_key_parser()
+    assert push_key_byte(mut p, 20) == .Some(.CtrlT)
+
+    let a1 = parse_cli_args(["--effort", "high", "solve it"])
+    assert a1.effort == "high"
+    assert a1.prompt == "solve it"
+    assert a1.error == ""
+    assert parse_cli_args(["--effort"]).error == "Missing value for --effort"
+}

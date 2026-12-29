@@ -7,7 +7,7 @@ pub enum SlashAction {
     Mcp, Help, Models(str), SetModel(str), Providers, SetProvider(str),
     Login(str), Logout(str), NewSession(str), Session(str), Sessions(str),
     Fork(str), Title(str), DeleteSession(str), Undo, Redo,
-    Skills, Plugins, PluginsArgs(str), SkillLoad(str), Memory(str), Config, Status, Compact(str), Clear(str), Quit,
+    Skills, Plugins, PluginsArgs(str), SkillLoad(str), Memory(str), Effort(str), Config, Status, Compact(str), Clear(str), Quit,
     Unknown(str), Prompt(str),
 }
 
@@ -29,6 +29,7 @@ pub fn builtin_commands() -> std.Vec<CommandSpec> {
         CommandSpec { name: "/skills", alias: "", args_hint: "", summary: "list installed skills" },
         CommandSpec { name: "/plugins", alias: "/plugin", args_hint: "", summary: "list installed plugins" },
         CommandSpec { name: "/memory", alias: "", args_hint: "<query>", summary: "search past sessions" },
+        CommandSpec { name: "/effort", alias: "", args_hint: "[level]", summary: "set or inspect reasoning effort" },
         CommandSpec { name: "/config", alias: "", args_hint: "", summary: "Show effective settings and origins" },
         CommandSpec { name: "/status", alias: "", args_hint: "", summary: "show provider, model, session, workspace" },
         CommandSpec { name: "/compact", alias: "", args_hint: "[focus]", summary: "summarize history into checkpoint" },
@@ -65,6 +66,7 @@ pub fn parse_slash_input(line: str) -> SlashAction {
         "/skills" => .Skills,
         "/plugins" | "/plugin" => if args.is_empty() { .Plugins } else { .PluginsArgs(args) },
         "/memory" => .Memory(args),
+        "/effort" => .Effort(args),
         "/config" => .Config,
         "/status" => .Status,
         "/compact" | "/summarize" => .Compact(args),

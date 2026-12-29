@@ -172,6 +172,13 @@ priv fn stream_tool_preview(name: str, args_json: str, caps: TermCaps) -> str {
     }
 }
 
+priv fn stream_slash_items(draft_text: str, dismissed: bool) -> std.Vec<PickerItem> {
+    if dismissed || !draft_text.starts_with("/") || draft_text.contains("\n") || draft_text.contains(" ") {
+        return []
+    }
+    command_picker_items(draft_text)
+}
+
 priv fn stream_build_footer(
     live_tail: str,
     tool_previews: std.Vec<LiveToolPreview>,
@@ -180,6 +187,8 @@ priv fn stream_build_footer(
     queued: std.Vec<str>,
     draft_text: str,
     cursor_bytes: u64,
+    slash_items: std.Vec<PickerItem>,
+    slash_selected: u64,
     has_answer: bool,
     output_tokens: u64,
     verb_idx: u64,
@@ -223,7 +232,7 @@ priv fn stream_build_footer(
         let ql = render_queued_line(stream_queued_summary(queued), caps)
         if !ql.is_empty() { out.push(ql) }
     }
-    let comp = render_prompt_sized(PromptSpec { title: "", input: draft_text.clone(), mask: false, items: [], selected: 0, empty_hint: "" }, caps, TermSize { cols, rows })
+    let comp = render_prompt_sized(PromptSpec { title: "", input: draft_text.clone(), mask: false, items: slash_items.clone(), selected: slash_selected, empty_hint: "" }, caps, TermSize { cols, rows })
     let comp_rows = screen_split_rows(comp)
     let (base_up, cursor_col) = prompt_cursor_pos_at(comp_rows.len(), false, draft_text, cursor_bytes, caps)
     for r in comp_rows { out.push(r.clone()) }
@@ -241,8 +250,8 @@ priv fn stream_build_footer(
     (out, base_up + extra_below, cursor_col)
 }
 
-priv fn stream_build_post_composer(draft_text: str, cursor_bytes: u64, caps: TermCaps, cols: u64, rows: u64) -> (std.Vec<str>, u64, u64) {
-    let comp = render_prompt_sized(PromptSpec { title: "", input: draft_text.clone(), mask: false, items: [], selected: 0, empty_hint: "" }, caps, TermSize { cols, rows })
+priv fn stream_build_post_composer(draft_text: str, cursor_bytes: u64, slash_items: std.Vec<PickerItem>, slash_selected: u64, caps: TermCaps, cols: u64, rows: u64) -> (std.Vec<str>, u64, u64) {
+    let comp = render_prompt_sized(PromptSpec { title: "", input: draft_text.clone(), mask: false, items: slash_items.clone(), selected: slash_selected, empty_hint: "" }, caps, TermSize { cols, rows })
     let comp_rows = screen_split_rows(comp)
     let (cursor_up, cursor_col) = prompt_cursor_pos_at(comp_rows.len(), false, draft_text, cursor_bytes, caps)
     (comp_rows, cursor_up, cursor_col)
@@ -363,6 +372,8 @@ pub fn http_post_json_stream_owned_with_timer(
     let ed = EditorBuf { bytes: draft_bytes.clone(), cursor: draft_bytes.len() }
     let pastes = new_paste_store()
     let key_parser = new_key_parser()
+    let slash_selected: u64 = 0
+    let slash_dismissed = false
     let escape_wait = false
     let verb_idx: u64 = 0
     let verb_bucket_prev: u64 = 0
@@ -394,10 +405,12 @@ pub fn http_post_json_stream_owned_with_timer(
             if force_render || (dirty_render && since_render >= 30) {
                 cur_caps.width = cols
                 let draft_text = editor_buf_text(ed)
+                let slash_items = stream_slash_items(draft_text, slash_dismissed)
+                if slash_selected >= slash_items.len() { slash_selected = 0 }
                 let live_tail = if committed_len < answer.len() { answer[committed_len..answer.len()].clone() } else { "" }
                 let (next_rows, cursor_up, cursor_col) = stream_build_footer(
                     live_tail, tool_previews, thought, collapsed,
-                    queued, draft_text, ed.cursor, !answer.is_empty(), output_chars / 4, verb_idx, task_base_ms + elapsed_ms, cur_caps, cols, rows,
+                    queued, draft_text, ed.cursor, slash_items, slash_selected, !answer.is_empty(), output_chars / 4, verb_idx, task_base_ms + elapsed_ms, cur_caps, cols, rows,
                 )
                 let frame = paint_diff(mut screen, [], next_rows, cols, cursor_up, cursor_col)
                 stream_write_tty(frame)
@@ -448,6 +461,8 @@ pub fn http_post_json_stream_owned_with_timer(
                             .Char(s) => {
                                 editor_insert_str(mut ed, s)
                                 draft_bytes = ed.bytes.clone()
+                                slash_selected = 0
+                                slash_dismissed = false
                             },
                             .Paste(s) => {
                                 if should_collapse_paste(s) {
@@ -456,18 +471,26 @@ pub fn http_post_json_stream_owned_with_timer(
                                     editor_insert_str(mut ed, s)
                                 }
                                 draft_bytes = ed.bytes.clone()
+                                slash_selected = 0
+                                slash_dismissed = false
                             },
                             .Newline => {
                                 editor_insert_str(mut ed, "\n")
                                 draft_bytes = ed.bytes.clone()
+                                slash_selected = 0
+                                slash_dismissed = false
                             },
                             .Backspace => {
                                 editor_backspace(mut ed)
                                 draft_bytes = ed.bytes.clone()
+                                slash_selected = 0
+                                slash_dismissed = false
                             },
                             .Delete => {
                                 editor_delete(mut ed)
                                 draft_bytes = ed.bytes.clone()
+                                slash_selected = 0
+                                slash_dismissed = false
                             },
                             .Left => { editor_move_left(mut ed) },
                             .Right => { editor_move_right(mut ed) },
@@ -478,31 +501,86 @@ pub fn http_post_json_stream_owned_with_timer(
                             .CtrlW | .AltBackspace => {
                                 editor_delete_word_left(mut ed)
                                 draft_bytes = ed.bytes.clone()
+                                slash_selected = 0
+                                slash_dismissed = false
                             },
                             .CtrlU => {
                                 editor_kill_to_start(mut ed)
                                 draft_bytes = ed.bytes.clone()
+                                slash_selected = 0
+                                slash_dismissed = false
                             },
                             .CtrlK => {
                                 editor_kill_to_end(mut ed)
                                 draft_bytes = ed.bytes.clone()
+                                slash_selected = 0
+                                slash_dismissed = false
+                            },
+                            .Tab => {
+                                let draft_text = editor_buf_text(ed)
+                                let slash_items = stream_slash_items(draft_text, slash_dismissed)
+                                if !slash_items.is_empty() {
+                                    let idx = if slash_selected < slash_items.len() { slash_selected } else { 0 }
+                                    let completed = slash_items[idx].value.clone()
+                                    for command in builtin_commands() {
+                                        if command.name == completed && !command.args_hint.is_empty() {
+                                            completed.push(" ")
+                                        }
+                                    }
+                                    ed = editor_buf_from_str(completed)
+                                    draft_bytes = ed.bytes.clone()
+                                    slash_selected = 0
+                                    slash_dismissed = true
+                                }
                             },
                             .Enter => {
-                                let q = expand_pastes(pastes, editor_buf_text(ed)).trim()
+                                let raw_text = editor_buf_text(ed)
+                                let slash_items = stream_slash_items(raw_text, slash_dismissed)
+                                let q = if !slash_items.is_empty() && (parse_slash_input(raw_text) is .Unknown(_)) {
+                                    let idx = if slash_selected < slash_items.len() { slash_selected } else { 0 }
+                                    slash_items[idx].value.clone()
+                                } else {
+                                    expand_pastes(pastes, raw_text).trim()
+                                }
                                 if !q.is_empty() {
                                     queued.push(q)
                                     editor_clear(mut ed)
                                     draft_bytes.clear()
                                     clear_pastes(mut pastes)
+                                    slash_selected = 0
+                                    slash_dismissed = false
                                 }
                             },
                             .Up => {
-                                if ed.bytes.is_empty() && !queued.is_empty() {
+                                let draft_text = editor_buf_text(ed)
+                                let slash_items = stream_slash_items(draft_text, slash_dismissed)
+                                if !slash_items.is_empty() {
+                                    let idx = if slash_selected < slash_items.len() { slash_selected } else { 0 }
+                                    slash_selected = (idx + slash_items.len() - 1) % slash_items.len()
+                                } else if ed.bytes.is_empty() && !queued.is_empty() {
                                     try {
                                         let qtext = queued.pop()?
                                         editor_insert_str(mut ed, qtext)
                                         draft_bytes = ed.bytes.clone()
+                                        slash_selected = 0
+                                        slash_dismissed = false
                                     } catch { std.NotFound { .. } => {} }
+                                }
+                            },
+                            .CtrlP => {
+                                let draft_text = editor_buf_text(ed)
+                                let slash_items = stream_slash_items(draft_text, slash_dismissed)
+                                if !slash_items.is_empty() {
+                                    let idx = if slash_selected < slash_items.len() { slash_selected } else { 0 }
+                                    slash_selected = (idx + slash_items.len() - 1) % slash_items.len()
+                                }
+                            },
+                            .Down | .CtrlN => {
+                                let draft_text = editor_buf_text(ed)
+                                let slash_items = stream_slash_items(draft_text, slash_dismissed)
+                                if !slash_items.is_empty() {
+                                    let idx = if slash_selected < slash_items.len() { slash_selected } else { 0 }
+                                    slash_selected = (idx + 1) % slash_items.len()
                                 }
                             },
                             .CtrlC | .Escape => {
@@ -601,10 +679,12 @@ pub fn http_post_json_stream_owned_with_timer(
                         cur_caps.width = cols
                         let elapsed_ms = std.time.Timer.elapsed_ms(timer)
                         let draft_text = editor_buf_text(ed)
+                        let slash_items = stream_slash_items(draft_text, slash_dismissed)
+                        if slash_selected >= slash_items.len() { slash_selected = 0 }
                         let live_tail = if committed_len < answer.len() { answer[committed_len..answer.len()].clone() } else { "" }
                         let (next_rows, cursor_up, cursor_col) = stream_build_footer(
                             live_tail, tool_previews, thought, collapsed,
-                            queued, draft_text, ed.cursor, !answer.is_empty(), output_chars / 4, verb_idx, task_base_ms + elapsed_ms, cur_caps, cols, rows,
+                            queued, draft_text, ed.cursor, slash_items, slash_selected, !answer.is_empty(), output_chars / 4, verb_idx, task_base_ms + elapsed_ms, cur_caps, cols, rows,
                         )
                         let frame = paint_diff(mut screen, pending_commits, next_rows, cols, cursor_up, cursor_col)
                         stream_write_tty(frame)
@@ -640,7 +720,9 @@ pub fn http_post_json_stream_owned_with_timer(
             cur_caps.width = cols
             let eof_commits: std.Vec<str> = []
             let draft_text = editor_buf_text(ed)
-            let (post_rows, post_up, post_col) = stream_build_post_composer(draft_text, ed.cursor, cur_caps, cols, rows)
+            let slash_items = stream_slash_items(draft_text, slash_dismissed)
+            if slash_selected >= slash_items.len() { slash_selected = 0 }
+            let (post_rows, post_up, post_col) = stream_build_post_composer(draft_text, ed.cursor, slash_items, slash_selected, cur_caps, cols, rows)
             let frame = paint_diff(mut screen, eof_commits, post_rows, cols, post_up, post_col)
             stream_write_tty(frame)
         }
@@ -693,7 +775,9 @@ pub fn http_post_json_stream_owned_with_timer(
             }
         }
         let draft_text = editor_buf_text(ed)
-        let (post_rows, post_up, post_col) = stream_build_post_composer(draft_text, ed.cursor, cur_caps, cols, rows)
+        let slash_items = stream_slash_items(draft_text, slash_dismissed)
+        if slash_selected >= slash_items.len() { slash_selected = 0 }
+        let (post_rows, post_up, post_col) = stream_build_post_composer(draft_text, ed.cursor, slash_items, slash_selected, cur_caps, cols, rows)
         let frame = paint_diff(mut screen, eof_commits, post_rows, cols, post_up, post_col)
         stream_write_tty(frame)
     }
