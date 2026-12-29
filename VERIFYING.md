@@ -2,6 +2,70 @@
 
 Before shipping any change, run `bash tools/ci/verify.sh` and record exact observed results here. A passing `blood check` or unit test is never **proof** — every affected surface must be exercised with a real pass.
 
+## Sandboxed `ptywright` proving engine (`tools/ci/prove.sh`) — 2026-12-29
+
+Branch: `main`.
+Target: `build/bloodbot` (Linux x86_64) inside throwaway temp `HOME`, `BLOODBOT_WORKSPACE`, and `BLOODBOT_STATE_DIR` (zero clutter in `~/.bloodbot`).
+
+Exact observed output from `bash tools/ci/prove.sh --live --screenshots /tmp/bloodbot-prove-live` (**exit 0**, 27s):
+
+```text
+[PASS] core
+/tmp/bloodbot-prove-live/core-1-boot.png
+/tmp/bloodbot-prove-live/core-2-task-done.png
+SUMMARY: 1/1 passed
+```
+
+- **Live proof screenshots visually inspected:**
+  - `/tmp/bloodbot-prove-live/core-1-boot.png`: clean boot banner (`openai-codex · gpt-6.1-sol · new session`), sandboxed temp workspace path, and hairline composer.
+  - `/tmp/bloodbot-prove-live/core-2-task-done.png`: full-width gray user prompt band (`Read notes.txt, count the words, write ONLY the integer count into count.txt, and verify count.txt using bash. Reply DONE when finished.`), green tool dots for `Read(notes.txt)`, `Write(count.txt)`, `Bash(...)`, `DONE`, `* Worked for 11s`, and restored composer.
+
+Exact observed output from `bash tools/ci/verify.sh` (**exit 0**, 1m24s):
+
+```text
+OK: all 7 ADR-001/structural guards passed on /home/aawej/bloodbot
+Ran 10 tests in 0.016s — OK (test_guards.py self-tests)
+check_skills: OK (11 skills, 11 manifest entries, 11 core, 0 scripts checked)
+check_plugins: OK (58 plugins, 58 manifest entries, 56 mcp.json validated)
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+[PASS] session_lifecycle_and_svg
+[PASS] mcp_stdio_roundtrip
+All 2 tui_devtools self-tests passed.
+ok listed=0 picked=307 executed=41 passed=307 failed=0 skipped=0 refused=0 cached=266
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+PASS: mcp
+PASS: web_tools
+PASS: memory_loop
+PASS: plugins_tui
+16/16 scenarios passed
+[PASS] slow_bash: delay=1.2s esc=0.0865s zombie=0 probe_on_composer=True composer_row_b='❯ mid'
+[PASS] slow_web_search: delay=1.2s esc=0.0831s zombie=0 probe_on_composer=True composer_row_b='❯ mid'
+[PASS] slow_web_fetch: delay=1.2s esc=0.0836s zombie=0 probe_on_composer=True composer_row_b='❯ mid'
+[PASS] slow_mcp: delay=1.2s esc=0.0834s zombie=0 probe_on_composer=True composer_row_b='❯ mid'
+[PASS] effort_wire: passed=True chat_requests=1 has_effort_field=True last_keys=['messages', 'model', 'reasoning_effort', 'stream', 'tools']
+[PASS] core
+[PASS] responsive
+[PASS] ui
+SUMMARY: 3/3 passed
+```
+
+- **Not verified:** live `https://models.dev/api.json` fetch, live remote MCP tool calls / OAuth against third-party hosted services, `prove.sh --suite responsive` / `--suite ui` in `--live` mode (mock mode verified in `verify.sh`), and macOS / Linux arm64 execution. Note: `tui_devtools` HTTP stand-in logs a harmless `BrokenPipeError` on stderr when `Esc` cancels a slow in-flight request mid-response.
+
 ## Compact `[Image #N]` chips and personal-agent identity (`+ SOUL.md`) — 2026-12-29
 
 Branch: `main`.

@@ -32,4 +32,9 @@ python3 tools/ci/bloodbot_e2e.py --binary build/bloodbot || exit 1
 if [ -f tools/ci/tui_devtools.py ]; then
     python3 tools/ci/tui_devtools.py --binary build/bloodbot --scenario all || exit 1
 fi
+if command -v node >/dev/null 2>&1 && command -v npx >/dev/null 2>&1; then
+    bash tools/ci/prove.sh --suite all --mode mock || exit 1
+else
+    echo 'SKIP: tools/ci/prove.sh skipped because node/npx are not available on PATH.'
+fi
 exit "$failed"

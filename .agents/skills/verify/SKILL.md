@@ -21,12 +21,22 @@ Use the canonical terms in [`GLOSSARY.md`](../../GLOSSARY.md): **surface**, **ta
 6. **Keep permanent tests lean.** Record your **proof** without automatically adding a test. Commit a **permanent test** only when it clears the **keep bar**.
 7. **Report proof honestly.** State the **target** used, what you ran or clicked, what you observed, visual before/after captures where relevant, permanent tests kept (or `none`), and anything left unchecked with the reason.
 
-## TUI DevTools (`tools/ci/tui_devtools.py`)
+## Step 1: Easy Proving Workflow (`tools/ci/prove.sh` + `atpaawej/ptywright`)
 
-Use `tools/ci/tui_devtools.py` to drive `build/bloodbot` over a real PTY inside a temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR` with a local HTTP stand-in:
+Start every verification pass with the single deterministic proving command powered by `atpaawej/ptywright` inside a throwaway temp `HOME`, `BLOODBOT_WORKSPACE`, and `BLOODBOT_STATE_DIR` (zero clutter in `~/.bloodbot`):
 
-- **CLI proof mode:** `python3 tools/ci/tui_devtools.py --binary build/bloodbot --scenario all` — runs the automated real-PTY proof scenarios (also invoked by `bash tools/ci/verify.sh`).
-- **Interactive DevTools / MCP mode:** `python3 tools/ci/tui_devtools.py --mcp` — exposes interactive PTY session control and terminal snapshots/screenshots for inspecting live rendering, composer state, and non-blocking tool execution.
+- **Default sandboxed mock proof:** `bash tools/ci/prove.sh` — runs the core task flow, non-blocking responsiveness, and UI proofs against the built `build/bloodbot` binary using a local HTTP stand-in.
+- **Capture primary visual proof screenshots:** `bash tools/ci/prove.sh --screenshots /tmp/bloodbot-proof` — saves real rendered `ptywright` terminal screenshots for inspection before shipping any UI/TUI change.
+- **Live read-only proof:** `bash tools/ci/prove.sh --live` — runs the same throwaway sandbox using the user's real configured LLM read-only.
+
+## Wire & Guard Checks (`tools/ci/bloodbot_e2e.py`, `tools/ci/tui_devtools.py`)
+
+Keep `bloodbot_e2e.py` and `tui_devtools.py` for end-to-end protocol assertions, ADR-001/non-blocking guard checks, and low-level PTY wire-log inspection:
+
+- **Full CI suite:** `bash tools/ci/verify.sh` — runs ADR-001/non-blocking guards, `check_skills.py`, `check_plugins.py`, `blood check`, native `blood test`, `blood build`, `bloodbot_e2e.py`, `tui_devtools.py --scenario all`, and `bash tools/ci/prove.sh --suite all --mode mock` (when `node` and `npx` are on `PATH`).
+- **E2E protocol checks:** `python3 tools/ci/bloodbot_e2e.py --binary build/bloodbot`
+- **PTY wire-log / DevTools CLI:** `python3 tools/ci/tui_devtools.py --binary build/bloodbot --scenario all`
+- **Interactive DevTools / MCP mode:** `python3 tools/ci/tui_devtools.py --mcp` — exposes interactive PTY session control and `tui_wire_log` / `tui_snapshot` for debugging live rendering, composer state, and non-blocking tool execution.
 
 ## Improve the setup (deliberate pass)
 
