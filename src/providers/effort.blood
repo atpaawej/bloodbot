@@ -1,0 +1,291 @@
+namespace bloodbot;
+
+@derive(std.Eq)
+pub struct EffortOverride { model: str, effort: str }
+
+pub fn valid_effort_levels() -> std.Vec<str> {
+    ["auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
+}
+
+pub fn normalize_effort(raw: str) -> str {
+    let lower = raw.trim().lower()
+    match lower {
+        "" | "auto" | "default" => "auto",
+        "none" | "off" => "none",
+        "minimal" => "minimal",
+        "low" => "low",
+        "medium" => "medium",
+        "high" => "high",
+        "xhigh" => "xhigh",
+        "max" => "max",
+        _ => "",
+    }
+}
+
+pub fn is_valid_effort(raw: str) -> bool {
+    !normalize_effort(raw).is_empty()
+}
+
+pub fn parse_model_effort_shorthand(spec: str) -> (str, str) {
+    let trimmed = spec.trim()
+    let hash_opt: Option<u64> = try { .Some(trimmed.find("#")?) } catch { std.NotFound { .. } => .None }
+    if hash_opt is .Some(pos) {
+        let model = trimmed[0..pos].trim().clone()
+        let raw_effort = trimmed[pos + 1..].trim().clone()
+        if raw_effort.is_empty() {
+            return (model, "")
+        }
+        (model, normalize_effort(raw_effort))
+    } else {
+        (trimmed, "")
+    }
+}
+
+pub fn next_effort_level(current: str, supported: std.Vec<str>) -> str {
+    let levels = if supported.is_empty() { valid_effort_levels() } else { supported.clone() }
+    let norm = normalize_effort(current)
+    let cur = if norm.is_empty() { "auto" } else { norm }
+    let i: u64 = 0
+    while i < levels.len() {
+        if levels[i] == cur {
+            let next_idx = (i + 1) % levels.len()
+            return levels[next_idx].clone()
+        }
+        i = i + 1
+    }
+    levels[0].clone()
+}
+
+priv fn model_basename(model_id: str) -> str {
+    let lower = model_id.trim().lower()
+    let slash_opt: Option<u64> = try { .Some(lower.find("/")?) } catch { std.NotFound { .. } => .None }
+    if slash_opt is .Some(pos) {
+        lower[pos + 1..].clone()
+    } else {
+        lower
+    }
+}
+
+pub fn anthropic_uses_adaptive(model_id: str) -> bool {
+    let base = model_basename(model_id)
+    base.contains("4-6") || base.contains("4.6") ||
+        base.contains("4-7") || base.contains("4.7") ||
+        base.contains("4-8") || base.contains("4.8")
+}
+
+pub fn effort_to_budget_tokens(effort: str) -> u64 {
+    match normalize_effort(effort) {
+        "minimal" => 1024,
+        "low" => 4096,
+        "medium" => 10240,
+        "high" => 16384,
+        "xhigh" => 24576,
+        "max" => 32768,
+        _ => 0,
+    }
+}
+
+pub fn default_supported_efforts(provider_id: str, model_id: str) -> std.Vec<str> {
+    let p = provider_id.trim().lower()
+    let m = model_basename(model_id)
+
+    // OpenAI GPT-5 / Codex family
+    if m.starts_with("gpt-5") || m.contains("codex") || p == "openai-codex" {
+        return ["auto", "minimal", "low", "medium", "high", "xhigh"]
+    }
+    // OpenAI o-series reasoning models
+    if m.starts_with("o1") || m.starts_with("o3") || m.starts_with("o4") {
+        return ["auto", "low", "medium", "high"]
+    }
+    // Anthropic Claude 4.6+ (adaptive thinking + max)
+    if (m.contains("claude") || p == "anthropic") && anthropic_uses_adaptive(m) {
+        return ["auto", "none", "low", "medium", "high", "max"]
+    }
+    // Anthropic Claude 3.7 / 4.x legacy extended thinking
+    if m.contains("claude-3.7") || m.contains("claude-3-7") ||
+        m.contains("claude-sonnet-4") || m.contains("claude-opus-4") ||
+        m.contains("claude-haiku-4") || m.contains("claude-4") {
+        return ["auto", "none", "low", "medium", "high"]
+    }
+    // Google Gemini 3+ (thinkingLevel)
+    if m.starts_with("gemini-3") {
+        return ["auto", "none", "minimal", "low", "medium", "high"]
+    }
+    // Google Gemini 2.5 (thinkingBudget)
+    if m.starts_with("gemini-2.5") {
+        return ["auto", "none", "low", "medium", "high"]
+    }
+    // DeepSeek reasoning models
+    if m.contains("deepseek-r1") || m.contains("deepseek-reasoner") {
+        return ["auto", "low", "medium", "high"]
+    }
+    // xAI reasoning models
+    if m.starts_with("grok-3-mini") || m.starts_with("grok-4") {
+        return ["auto", "low", "high"]
+    }
+    // Non-reasoning / unknown model
+    ["auto"]
+}
+
+pub fn model_supports_reasoning(provider_id: str, model_id: str) -> bool {
+    default_supported_efforts(provider_id, model_id).len() > 1
+}
+
+pub fn resolve_effective_effort(configured: str, model_overrides: std.Vec<EffortOverride>, model_id: str) -> str {
+    let target = model_id.trim()
+    if !target.is_empty() {
+        for ov in model_overrides {
+            if ov.model == target {
+                let norm = normalize_effort(ov.effort)
+                if !norm.is_empty() { return norm }
+            }
+        }
+    }
+    let norm = normalize_effort(configured)
+    if !norm.is_empty() { norm } else { "auto" }
+}
+
+priv fn push_unique_str(mut out: std.Vec<str>, val: str) {
+    for item in out {
+        if item == val { return }
+    }
+    out.push(val.clone())
+}
+
+priv fn extract_model_cursor_efforts(model_obj: std.json.Cursor) -> Option<std.Vec<str>> {
+    try {
+        let reasoning_flag: Option<bool> = if model_obj.opt_field("reasoning")? is .Some(rf) {
+            try { .Some(rf.as_bool()?) } catch { std.json.Bad { .. } => .None }
+        } else { .None }
+        if reasoning_flag == .Some(false) {
+            return .Some(["auto"])
+        }
+        let out: std.Vec<str> = ["auto"]
+        if model_obj.opt_field("variants")? is .Some(vars) {
+            let iter = vars
+            while iter.next_field()? is .Some(vf) {
+                let key = try { std.text.from_utf8_slice(vf.key_raw)? } catch { std.Malformed { .. } => "" }
+                let norm = normalize_effort(key)
+                if !norm.is_empty() { push_unique_str(mut out, norm) }
+            }
+            if out.len() > 1 { return .Some(out) }
+        }
+        if model_obj.opt_field("reasoning_effort")? is .Some(re) {
+            let iter = re
+            while iter.next_elem()? is .Some(item) {
+                let s = try { item.as_str()? } catch { std.json.Bad { .. } => "" }
+                let norm = normalize_effort(s)
+                if !norm.is_empty() { push_unique_str(mut out, norm) }
+            }
+            if out.len() > 1 { return .Some(out) }
+        }
+        if model_obj.opt_field("efforts")? is .Some(ef) {
+            let iter = ef
+            while iter.next_elem()? is .Some(item) {
+                let s = try { item.as_str()? } catch { std.json.Bad { .. } => "" }
+                let norm = normalize_effort(s)
+                if !norm.is_empty() { push_unique_str(mut out, norm) }
+            }
+            if out.len() > 1 { return .Some(out) }
+        }
+        .None
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+}
+
+pub fn parse_models_dev_efforts(json: str, provider_id: str, model_id: str) -> Option<std.Vec<str>> {
+    if json.trim().is_empty() { return .None }
+    let p_id = provider_id.trim().lower()
+    let m_full = model_id.trim()
+    let m_base = model_basename(model_id)
+    try {
+        let bytes = std.bytes.of_str(json)
+        let root = std.json.Cursor.new(bytes)
+        if root.opt_field(p_id)? is .Some(provider_obj) {
+            if provider_obj.opt_field("models")? is .Some(models_obj) {
+                if models_obj.opt_field(m_full)? is .Some(model_obj) {
+                    if extract_model_cursor_efforts(model_obj) is .Some(found) {
+                        return .Some(found)
+                    }
+                }
+                if m_base != m_full {
+                    if models_obj.opt_field(m_base)? is .Some(model_obj) {
+                        if extract_model_cursor_efforts(model_obj) is .Some(found) {
+                            return .Some(found)
+                        }
+                    }
+                }
+            }
+        }
+        .None
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+}
+
+pub fn models_dev_cache_path(state_dir: str) -> str {
+    std.path.join(state_dir, "models-dev-cache.json")
+}
+
+priv fn models_dev_meta_path(state_dir: str) -> str {
+    std.path.join(state_dir, "models-dev-cache.meta")
+}
+
+pub fn load_or_fetch_models_dev_efforts(
+    state_dir: str,
+    provider_id: str,
+    model_id: str,
+    now_ms: u64,
+    ttl_ms: u64,
+) -> std.Vec<str> needs { std.sys.Fs, std.sys.Process } {
+    let fallback = default_supported_efforts(provider_id, model_id)
+    if state_dir.trim().is_empty() { return fallback }
+    let cache_path = models_dev_cache_path(state_dir)
+    let meta_path = models_dev_meta_path(state_dir)
+
+    let cached_json = try {
+        if std.sys.Fs.exists(cache_path)? { std.sys.Fs.read_text(cache_path)? } else { "" }
+    } catch {
+        std.sys.IoError { .. } => "",
+        std.Malformed { .. } => "",
+    }
+    let fetched_at: u64 = try {
+        if std.sys.Fs.exists(meta_path)? {
+            std.num.parse_u64(std.sys.Fs.read_text(meta_path)?.trim())?
+        } else { 0 }
+    } catch {
+        std.sys.IoError { .. } => 0,
+        std.Malformed { .. } => 0,
+        std.Overflow { .. } => 0,
+    }
+
+    let fresh = !cached_json.is_empty() && fetched_at > 0 && now_ms >= fetched_at && (now_ms - fetched_at) < ttl_ms
+    if fresh {
+        return parse_models_dev_efforts(cached_json, provider_id, model_id) ?? fallback
+    }
+
+    let fetched = try {
+        let resp = http_get("https://models.dev/api.json", "", 3000)?
+        if resp.status >= 200 && resp.status < 300 && !resp.body.trim().is_empty() {
+            resp.body
+        } else { "" }
+    } catch {
+        BotError { .. } => "",
+    }
+
+    if !fetched.is_empty() {
+        try {
+            write_atomic_file(state_dir, "models-dev-cache.json", fetched, 420)?
+            write_atomic_file(state_dir, "models-dev-cache.meta", std.text.show(now_ms), 420)?
+        } catch {
+            std.sys.IoError { .. } => {},
+        }
+        return parse_models_dev_efforts(fetched, provider_id, model_id) ?? fallback
+    }
+
+    if !cached_json.is_empty() {
+        return parse_models_dev_efforts(cached_json, provider_id, model_id) ?? fallback
+    }
+    fallback
+}

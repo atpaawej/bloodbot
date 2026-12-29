@@ -851,7 +851,7 @@ pub fn render_user_block(text: str, caps: TermCaps) -> str {
     for line in prompt_rows(text, caps, true) {
         let prefix = if first { "${prompt} " } else { "  " }
         let row = clamp_cols(tui_inline("${prefix}${line}"), budget)
-        out.push("\x1b[48;2;42;42;42m")
+        out.push(blood_theme().user_bg)
         if first && row.starts_with(prompt) {
             out.push("${blood_theme().primary}${prompt}\x1b[39m${row[prompt.len()..row.len()]}")
         } else { out.push(row) }
@@ -949,4 +949,144 @@ pub fn render_queued_line(queued: str, caps: TermCaps) -> str {
     if budget <= prefix_w { return tui_muted(tui_row(prefix, caps), caps) }
     let body = truncate_ellipsis(clean, budget - prefix_w, caps.unicode)
     tui_muted("${prefix}${body}", caps)
+}
+
+pub fn format_task_elapsed(elapsed_ms: u64) -> str {
+    if elapsed_ms < 1000 {
+        return "${elapsed_ms / 1000}.${(elapsed_ms % 1000) / 100}s"
+    }
+    let secs = elapsed_ms / 1000
+    if secs < 60 { return "${secs}s" }
+    let mins = secs / 60
+    let rem = secs % 60
+    "${mins}m ${rem}s"
+}
+
+pub fn format_token_count(tokens: u64) -> str {
+    if tokens < 1000 {
+        "${tokens}"
+    } else if tokens < 1000000 {
+        "${tokens / 1000}.${((tokens % 1000) * 10) / 1000}k"
+    } else {
+        "${tokens / 1000000}.${((tokens % 1000000) * 10) / 1000000}m"
+    }
+}
+
+pub fn render_task_activity_line(
+    frame: u64,
+    verb_step: u64,
+    elapsed_ms: u64,
+    output_tokens: u64,
+    phase: str,
+    caps: TermCaps,
+) -> str {
+    let glyph = tui_style(blood_theme().crimson, pulse_glyph(frame, caps.unicode), caps)
+    let dots = if caps.unicode { "…" } else { "..." }
+    let sep = if caps.unicode { " · " } else { " / " }
+    let arrow = if caps.unicode { "↓ " } else { "" }
+    let meta = format_task_elapsed(elapsed_ms)
+    if output_tokens > 0 {
+        meta.push("${sep}${arrow}${format_token_count(output_tokens)} tokens")
+    }
+    if !phase.is_empty() {
+        meta.push("${sep}${phase}")
+    }
+    let info = tui_muted("(${meta})", caps)
+    "${glyph} ${activity_verb(verb_step)}${dots} ${info}"
+}
+
+pub fn render_task_done_line(elapsed_ms: u64, caps: TermCaps) -> str {
+    let mark = if caps.unicode { "✳" } else { "*" }
+    let text = "${mark} Worked for ${format_task_elapsed(elapsed_ms)}"
+    tui_muted(tui_row(text, caps), caps)
+}
+
+pub fn render_tool_done_block(
+    name: str,
+    args_json: str,
+    ok: bool,
+    summary: str,
+    content: str,
+    elapsed_ms: u64,
+    caps: TermCaps,
+) -> str {
+    let mark = if caps.unicode { "●" } else { "*" }
+    let label = tool_display_name(name, caps.unicode)
+    let overhead = 8 + visible_width(label)
+    let budget = if caps.width > overhead { caps.width - overhead } else { 0 }
+    let arg = format_tool_arg(name, args_json, budget, caps.unicode)
+    let dur = if elapsed_ms >= 200 {
+        let sep = if caps.unicode { " · " } else { " / " }
+        "${sep}${format_task_elapsed(elapsed_ms)}"
+    } else {
+        ""
+    }
+    let header = if !caps.color {
+        let text = if arg.is_empty() { "  ${mark} ${label}${dur}" } else { "  ${mark} ${label}(${arg})${dur}" }
+        tui_row(text, caps)
+    } else {
+        let bullet_code = if ok { blood_theme().ok } else { blood_theme().crimson }
+        let styled_mark = tui_style(bullet_code, mark, caps)
+        let styled_label = "\x1b[1m${label}\x1b[22m"
+        let styled_arg = if arg.is_empty() { "" } else { tui_muted("(${arg})", caps) }
+        let styled_dur = if dur.is_empty() { "" } else { tui_muted(dur, caps) }
+        "  ${styled_mark} ${styled_label}${styled_arg}${styled_dur}"
+    }
+    let tree = if caps.unicode { "⎿" } else { "|" }
+    let result_text = if !summary.trim().is_empty() && ok {
+        summary.trim()
+    } else if !ok && !content.trim().is_empty() {
+        content.trim()
+    } else {
+        format_tool_result(name, ok, content)
+    }
+    if result_text.trim().is_empty() { return header }
+    if ok {
+        let row = tui_row("  ${tree}  ${tui_inline(result_text.trim())}", caps)
+        if !caps.color { return "${header}\n${row}" }
+        let prefix = "  ${tree}  "
+        let body = if row.starts_with(prefix) { row[prefix.len()..row.len()].clone() } else { tui_inline(result_text.trim()) }
+        return "${header}\n  ${tui_muted(tree, caps)}  ${tui_muted(body, caps)}"
+    }
+    let formatted = format_error_detail(name, result_text, caps)
+    let out = header
+    let first = true
+    for line in formatted.split("\n") {
+        let prefix = if first { "  ${tree}  " } else { "     " }
+        let row = tui_row("${prefix}${line}", caps)
+        out.push("\n")
+        if !caps.color {
+            out.push(row)
+        } else {
+            let body = if row.starts_with(prefix) { row[prefix.len()..row.len()].clone() } else { line.clone() }
+            out.push(tui_style(blood_theme().crimson, "${prefix}${body}", caps))
+        }
+        first = false
+    }
+    out
+}
+
+pub fn render_compact_summary(count: u64, caps: TermCaps) -> str {
+    let tree = if caps.unicode { "⎿" } else { "|-" }
+    let text = "Compacted ${count} messages (ctrl+o to see full summary)"
+    let row = tui_row("  ${tree}  ${text}", caps)
+    if !caps.color { return row }
+    let prefix = "  ${tree}  "
+    let body = if row.starts_with(prefix) { row[prefix.len()..row.len()].clone() } else { text }
+    "  ${tui_muted(tree, caps)}  ${tui_muted(body, caps)}"
+}
+
+pub fn render_status_footer(model_label: str, hint: str, caps: TermCaps) -> str {
+    if caps.width < 24 { return "" }
+    let sep = if caps.unicode { " · " } else { " / " }
+    let parts: std.Vec<str> = []
+    if !model_label.trim().is_empty() { parts.push(model_label.trim()) }
+    if !hint.trim().is_empty() && caps.width >= 60 { parts.push(hint.trim()) }
+    if parts.is_empty() { return "" }
+    tui_muted(tui_row(std.text.join(parts, sep), caps), caps)
+}
+
+pub fn render_queued_edit_hint(queued_len: u64, caps: TermCaps) -> str {
+    if queued_len == 0 || caps.width < 40 { return "" }
+    tui_muted(tui_row("Press up to edit queued messages", caps), caps)
 }

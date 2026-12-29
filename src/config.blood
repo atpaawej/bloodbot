@@ -50,12 +50,15 @@ pub struct Settings {
     provider: str,
     base_url: str,
     model: str,
+    effort: str,
+    effort_overrides: std.Vec<EffortOverride>,
     auxiliary_model: str,
     max_steps: u64,
     shell_timeout_ms: u64,
     max_output_bytes: u64,
     stream_stall_timeout_sec: u64,
     no_color: bool,
+    show_reasoning: bool,
     replay_limit: u64,
     memory_reflect: bool,
     memory_max_chars_user: u64,
@@ -77,12 +80,15 @@ pub struct SettingsLayer {
     provider: Option<str> = .None,
     base_url: Option<str> = .None,
     model: Option<str> = .None,
+    effort: Option<str> = .None,
+    effort_overrides: Option<std.Vec<EffortOverride>> = .None,
     auxiliary_model: Option<str> = .None,
     max_steps: Option<u64> = .None,
     shell_timeout_ms: Option<u64> = .None,
     max_output_bytes: Option<u64> = .None,
     stream_stall_timeout_sec: Option<u64> = .None,
     no_color: Option<bool> = .None,
+    show_reasoning: Option<bool> = .None,
     replay_limit: Option<u64> = .None,
     memory_reflect: Option<bool> = .None,
     memory_max_chars_user: Option<u64> = .None,
@@ -118,12 +124,15 @@ pub fn default_settings() -> Settings {
         provider: "",
         base_url: "https://openrouter.ai/api/v1",
         model: "openai/gpt-4o-mini",
+        effort: "auto",
+        effort_overrides: [],
         auxiliary_model: "",
         max_steps: 0,
         shell_timeout_ms: 60000,
         max_output_bytes: 32768,
         stream_stall_timeout_sec: 60,
         no_color: false,
+        show_reasoning: true,
         replay_limit: 12,
         memory_reflect: true,
         memory_max_chars_user: 1375,
@@ -176,6 +185,9 @@ pub fn all_setting_keys() -> std.Vec<str> {
         "compaction.low_water",
         "display.no_color",
         "display.replay_limit",
+        "display.show_reasoning",
+        "effort",
+        "effort_overrides",
         "instructions",
         "max_output_bytes",
         "max_steps",
@@ -248,6 +260,52 @@ fn require_object_cursor(c: std.json.Cursor, section: str) fails { BotError } {
     }
 }
 
+fn parse_effort_overrides_field(c: std.json.Cursor, key: str) -> std.Vec<EffortOverride> fails { BotError } {
+    try {
+        let out: std.Vec<EffortOverride> = []
+        let iter = c
+        while iter.next_field()? is .Some(field) {
+            let model = cursor_key_str(field.key_raw)?
+            let effort = field.value.as_str()?
+            out.push(EffortOverride { model, effort })
+        }
+        out
+    } catch {
+        std.json.Bad { .. } => fail bot_err("Setting '$key' must be an object mapping model IDs to effort strings"),
+        _ => ?,
+    }
+}
+
+fn format_effort_overrides(items: std.Vec<EffortOverride>) -> str {
+    if items.is_empty() { return "" }
+    let parts: std.Vec<str> = []
+    for ov in items {
+        parts.push("${ov.model}=${ov.effort}")
+    }
+    std.text.join(parts, ", ")
+}
+
+fn parse_effort_overrides_kv(raw: str) -> std.Vec<EffortOverride> fails { BotError } {
+    let out: std.Vec<EffortOverride> = []
+    if raw.trim().is_empty() { return out }
+    for part in raw.split(",") {
+        let trimmed = part.trim()
+        if trimmed.is_empty() { continue }
+        let eq_opt: Option<u64> = try { .Some(trimmed.find("=")?) } catch { std.NotFound { .. } => .None }
+        if eq_opt is .Some(eq) {
+            let model = trimmed[0..eq].trim().clone()
+            let effort = trimmed[eq + 1..].trim().clone()
+            if model.is_empty() || effort.is_empty() {
+                fail bot_err("Setting 'effort_overrides' entries must be model=effort (got '$trimmed')")
+            }
+            out.push(EffortOverride { model, effort })
+        } else {
+            fail bot_err("Setting 'effort_overrides' entries must be model=effort (got '$trimmed')")
+        }
+    }
+    out
+}
+
 pub fn parse_settings_layer(json: str) -> (SettingsLayer, std.Vec<str>) fails { BotError } {
     let bytes = std.bytes.of_str(json)
     if first_non_ws_byte(bytes) is .Some(first) {
@@ -277,6 +335,8 @@ pub fn parse_settings_layer(json: str) -> (SettingsLayer, std.Vec<str>) fails { 
                 "provider" => { layer.provider = .Some(parse_str_field(field.value, key)?) },
                 "base_url" => { layer.base_url = .Some(parse_str_field(field.value, key)?) },
                 "model" => { layer.model = .Some(parse_str_field(field.value, key)?) },
+                "effort" => { layer.effort = .Some(parse_str_field(field.value, key)?) },
+                "effort_overrides" => { layer.effort_overrides = .Some(parse_effort_overrides_field(field.value, key)?) },
                 "auxiliary_model" => { layer.auxiliary_model = .Some(parse_str_field(field.value, key)?) },
                 "max_steps" => { layer.max_steps = .Some(parse_u64_field(field.value, key)?) },
                 "shell_timeout_ms" => { layer.shell_timeout_ms = .Some(parse_u64_field(field.value, key)?) },
@@ -291,6 +351,7 @@ pub fn parse_settings_layer(json: str) -> (SettingsLayer, std.Vec<str>) fails { 
                         if is_forbidden_secret_key(full) { fail forbidden_secret_err(full) }
                         match sk {
                             "no_color" => { layer.no_color = .Some(parse_bool_field(sf.value, full)?) },
+                            "show_reasoning" => { layer.show_reasoning = .Some(parse_bool_field(sf.value, full)?) },
                             "replay_limit" => { layer.replay_limit = .Some(parse_u64_field(sf.value, full)?) },
                             _ => { warnings.push("Unknown setting '$full'") },
                         }
@@ -425,6 +486,18 @@ pub fn encode_settings_layer(layer: SettingsLayer) -> str {
     if layer.provider is .Some(v) { entries.push("  \"provider\": ${std.json.encode(v)}") }
     if layer.base_url is .Some(v) { entries.push("  \"base_url\": ${std.json.encode(v)}") }
     if layer.model is .Some(v) { entries.push("  \"model\": ${std.json.encode(v)}") }
+    if layer.effort is .Some(v) { entries.push("  \"effort\": ${std.json.encode(v)}") }
+    if layer.effort_overrides is .Some(items) {
+        let ov_fields: std.Vec<str> = []
+        for ov in items {
+            ov_fields.push("    ${std.json.encode(ov.model)}: ${std.json.encode(ov.effort)}")
+        }
+        if ov_fields.is_empty() {
+            entries.push("  \"effort_overrides\": {}")
+        } else {
+            entries.push(format_json_section("effort_overrides", ov_fields))
+        }
+    }
     if layer.auxiliary_model is .Some(v) { entries.push("  \"auxiliary_model\": ${std.json.encode(v)}") }
     if layer.max_steps is .Some(v) { entries.push("  \"max_steps\": ${std.text.show(v)}") }
     if layer.shell_timeout_ms is .Some(v) { entries.push("  \"shell_timeout_ms\": ${std.text.show(v)}") }
@@ -433,6 +506,7 @@ pub fn encode_settings_layer(layer: SettingsLayer) -> str {
 
     let display_fields: std.Vec<str> = []
     if layer.no_color is .Some(v) { display_fields.push("    \"no_color\": ${if v { "true" } else { "false" }}") }
+    if layer.show_reasoning is .Some(v) { display_fields.push("    \"show_reasoning\": ${if v { "true" } else { "false" }}") }
     if layer.replay_limit is .Some(v) { display_fields.push("    \"replay_limit\": ${std.text.show(v)}") }
     if !display_fields.is_empty() { entries.push(format_json_section("display", display_fields)) }
 
@@ -484,12 +558,15 @@ pub fn merge_settings_layer(base: Settings, layer: SettingsLayer) -> Settings {
     if layer.provider is .Some(v) { next.provider = v.clone() }
     if layer.base_url is .Some(v) { next.base_url = v.clone() }
     if layer.model is .Some(v) { next.model = v.clone() }
+    if layer.effort is .Some(v) { next.effort = v.clone() }
+    if layer.effort_overrides is .Some(v) { next.effort_overrides = v.clone() }
     if layer.auxiliary_model is .Some(v) { next.auxiliary_model = v.clone() }
     if layer.max_steps is .Some(v) { next.max_steps = v }
     if layer.shell_timeout_ms is .Some(v) { next.shell_timeout_ms = v }
     if layer.max_output_bytes is .Some(v) { next.max_output_bytes = v }
     if layer.stream_stall_timeout_sec is .Some(v) { next.stream_stall_timeout_sec = v }
     if layer.no_color is .Some(v) { next.no_color = v }
+    if layer.show_reasoning is .Some(v) { next.show_reasoning = v }
     if layer.replay_limit is .Some(v) { next.replay_limit = v }
     if layer.memory_reflect is .Some(v) { next.memory_reflect = v }
     if layer.memory_max_chars_user is .Some(v) { next.memory_max_chars_user = v }
@@ -512,6 +589,14 @@ fn is_http_url(url: str) -> bool {
 }
 
 pub fn validate_settings(s: Settings) fails { BotError } {
+    if !is_valid_effort(s.effort) {
+        fail bot_err("Setting 'effort' must be one of auto, none, minimal, low, medium, high, xhigh, max (got '${s.effort}')")
+    }
+    for ov in s.effort_overrides {
+        if !is_valid_effort(ov.effort) {
+            fail bot_err("Setting 'effort_overrides.${ov.model}' must be one of auto, none, minimal, low, medium, high, xhigh, max (got '${ov.effort}')")
+        }
+    }
     if s.max_steps > 10000 {
         fail bot_err("Setting 'max_steps' must be 0 (unlimited) or between 1 and 10000 (got ${std.text.show(s.max_steps)})")
     }
@@ -555,12 +640,15 @@ pub fn get_setting_value(s: Settings, key: str) -> str fails { BotError } {
         "provider" => s.provider.clone(),
         "base_url" => s.base_url.clone(),
         "model" => s.model.clone(),
+        "effort" => s.effort.clone(),
+        "effort_overrides" => format_effort_overrides(s.effort_overrides),
         "auxiliary_model" => s.auxiliary_model.clone(),
         "max_steps" => std.text.show(s.max_steps),
         "shell_timeout_ms" => std.text.show(s.shell_timeout_ms),
         "max_output_bytes" => std.text.show(s.max_output_bytes),
         "stream.stall_timeout_sec" => std.text.show(s.stream_stall_timeout_sec),
         "display.no_color" => if s.no_color { "true" } else { "false" },
+        "display.show_reasoning" => if s.show_reasoning { "true" } else { "false" },
         "display.replay_limit" => std.text.show(s.replay_limit),
         "memory.reflect" => if s.memory_reflect { "true" } else { "false" },
         "memory.max_chars_user" => std.text.show(s.memory_max_chars_user),
@@ -611,12 +699,21 @@ pub fn apply_setting_kv(mut layer: SettingsLayer, key: str, raw_val: str) fails 
         "provider" => { layer.provider = .Some(raw_val.clone()) },
         "base_url" => { layer.base_url = .Some(raw_val.clone()) },
         "model" => { layer.model = .Some(raw_val.clone()) },
+        "effort" => {
+            let norm = normalize_effort(raw_val)
+            if norm.is_empty() {
+                fail bot_err("Setting 'effort' must be one of auto, none, minimal, low, medium, high, xhigh, max (got '$raw_val')")
+            }
+            layer.effort = .Some(norm)
+        },
+        "effort_overrides" => { layer.effort_overrides = .Some(parse_effort_overrides_kv(raw_val)?) },
         "auxiliary_model" => { layer.auxiliary_model = .Some(raw_val.clone()) },
         "max_steps" => { layer.max_steps = .Some(parse_u64_str(k, raw_val)?) },
         "shell_timeout_ms" => { layer.shell_timeout_ms = .Some(parse_u64_str(k, raw_val)?) },
         "max_output_bytes" => { layer.max_output_bytes = .Some(parse_u64_str(k, raw_val)?) },
         "stream.stall_timeout_sec" => { layer.stream_stall_timeout_sec = .Some(parse_u64_str(k, raw_val)?) },
         "display.no_color" => { layer.no_color = .Some(parse_bool_str(k, raw_val)?) },
+        "display.show_reasoning" => { layer.show_reasoning = .Some(parse_bool_str(k, raw_val)?) },
         "display.replay_limit" => { layer.replay_limit = .Some(parse_u64_str(k, raw_val)?) },
         "memory.reflect" => { layer.memory_reflect = .Some(parse_bool_str(k, raw_val)?) },
         "memory.max_chars_user" => { layer.memory_max_chars_user = .Some(parse_u64_str(k, raw_val)?) },
@@ -642,12 +739,15 @@ pub fn unset_setting_key(mut layer: SettingsLayer, key: str) fails { BotError } 
         "provider" => { layer.provider = .None },
         "base_url" => { layer.base_url = .None },
         "model" => { layer.model = .None },
+        "effort" => { layer.effort = .None },
+        "effort_overrides" => { layer.effort_overrides = .None },
         "auxiliary_model" => { layer.auxiliary_model = .None },
         "max_steps" => { layer.max_steps = .None },
         "shell_timeout_ms" => { layer.shell_timeout_ms = .None },
         "max_output_bytes" => { layer.max_output_bytes = .None },
         "stream.stall_timeout_sec" => { layer.stream_stall_timeout_sec = .None },
         "display.no_color" => { layer.no_color = .None },
+        "display.show_reasoning" => { layer.show_reasoning = .None },
         "display.replay_limit" => { layer.replay_limit = .None },
         "memory.reflect" => { layer.memory_reflect = .None },
         "memory.max_chars_user" => { layer.memory_max_chars_user = .None },
@@ -745,12 +845,15 @@ fn record_layer_origins(mut origins: std.Map<str, ConfigOrigin>, layer: Settings
     if layer.provider.is_some() { origins.insert("provider", origin) }
     if layer.base_url.is_some() { origins.insert("base_url", origin) }
     if layer.model.is_some() { origins.insert("model", origin) }
+    if layer.effort.is_some() { origins.insert("effort", origin) }
+    if layer.effort_overrides.is_some() { origins.insert("effort_overrides", origin) }
     if layer.auxiliary_model.is_some() { origins.insert("auxiliary_model", origin) }
     if layer.max_steps.is_some() { origins.insert("max_steps", origin) }
     if layer.shell_timeout_ms.is_some() { origins.insert("shell_timeout_ms", origin) }
     if layer.max_output_bytes.is_some() { origins.insert("max_output_bytes", origin) }
     if layer.stream_stall_timeout_sec.is_some() { origins.insert("stream.stall_timeout_sec", origin) }
     if layer.no_color.is_some() { origins.insert("display.no_color", origin) }
+    if layer.show_reasoning.is_some() { origins.insert("display.show_reasoning", origin) }
     if layer.replay_limit.is_some() { origins.insert("display.replay_limit", origin) }
     if layer.memory_reflect.is_some() { origins.insert("memory.reflect", origin) }
     if layer.memory_max_chars_user.is_some() { origins.insert("memory.max_chars_user", origin) }

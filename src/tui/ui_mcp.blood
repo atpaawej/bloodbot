@@ -1,13 +1,24 @@
 namespace bloodbot;
 
 // Route OAuth's URL through the session renderer while its listener waits.
-priv layer McpOAuthOutput(owner: std.sync.Mutex<ScreenState>, caps: TermCaps): std.sys.Stdio needs { std.sys.Stdio } {
+priv layer McpOAuthOutput(owner: std.sync.Mutex<ScreenState>, caps: TermCaps, raw_ok: bool): std.sys.Stdio needs { std.sys.Stdio } {
     fn write_out(bytes: [u8]) fails { std.sys.IoError } {
-        let text = std.text.from_utf8_lossy(bytes)
+        if !raw_ok {
+            std.sys.Stdio.write_out(bytes)?
+            return
+        }
+        let body = std.text.from_utf8_lossy(bytes).trim()
+        if body.is_empty() { return }
+        let live_rows = screen_split_rows(body)
+        let phys_rows = visual_rows(body, caps.width)
         owner.with { mut screen =>
-            let rows = screen_split_rows(render_composer_footer(caps))
-            let frame = paint_diff(mut screen, [text.trim()], rows, caps.width, 1, 3)
+            let frame = paint_diff(mut screen, [], live_rows, caps.width, 0, 0)
             if !frame.is_empty() { std.sys.Stdio.write_out(frame)? }
+            // Keep screen.prev_rows aligned with soft-wrapped physical rows
+            // (e.g. a long authorize URL) so clearing on finish erases "OAuth".
+            while screen.prev_rows.len() < phys_rows {
+                screen.prev_rows.push("")
+            }
         }
     }
     fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { std.sys.Stdio.read_in(mut into)? }
@@ -16,9 +27,9 @@ priv layer McpOAuthOutput(owner: std.sync.Mutex<ScreenState>, caps: TermCaps): s
     fn is_tty(fd: i32) -> bool { std.sys.Stdio.is_tty(fd) }
 }
 
-priv fn cli_mcp_oauth_attempt(state_dir: str, server: McpServer, caps: TermCaps, owner: std.sync.Mutex<ScreenState>) -> str
+priv fn cli_mcp_oauth_attempt(state_dir: str, server: McpServer, caps: TermCaps, owner: std.sync.Mutex<ScreenState>, raw_ok: bool) -> str
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } {
-    provide { McpOAuthOutput(owner, caps) } {
+    provide { McpOAuthOutput(owner, caps, raw_ok) } {
         try {
             let _ = run_mcp_oauth_login(state_dir, server, cli_now_ms())?
             ""
@@ -29,10 +40,14 @@ priv fn cli_mcp_oauth_attempt(state_dir: str, server: McpServer, caps: TermCaps,
 priv fn cli_mcp_oauth_and_connect(state_dir: str, server: McpServer, caps: TermCaps, mut screen: ScreenState, raw_ok: bool) -> McpStatus
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, C } fails { std.sys.IoError } {
     let owner = std.sync.Mutex.new(move screen)
-    let error = cli_mcp_oauth_attempt(state_dir, server, caps, owner)
+    let error = cli_mcp_oauth_attempt(state_dir, server, caps, owner, raw_ok)
     screen = std.sync.Mutex.into_inner(move owner)
-    if !error.is_empty() { cli_commit_out(mut screen, "MCP OAuth failed: $error\n", caps, raw_ok)? }
-    if error.is_empty() { mcp_connect_and_cache(state_dir, server, cli_now_ms()) } else { McpStatus.NeedsAuth }
+    if !error.is_empty() {
+        cli_commit_out(mut screen, "MCP OAuth failed: $error\n", caps, raw_ok)?
+        return McpStatus.NeedsAuth
+    }
+    cli_commit_out(mut screen, "Authenticated ${server.name}\n", caps, raw_ok)?
+    mcp_connect_and_cache(state_dir, server, cli_now_ms())
 }
 
 priv fn cli_mcp_auth_expired(auth_entries: std.Vec<AuthEntry>, name: str, now_ms: u64) -> bool {

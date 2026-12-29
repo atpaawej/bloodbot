@@ -226,7 +226,7 @@ test "live composer hairlines menu truncation and dirty gate" {
     assert frame.starts_with("──")
     assert frame.contains("❯ /")
     assert frame.contains("› /help")
-    assert frame.contains("↓ 12 more")
+    assert frame.contains("↓ 13 more")
     assert !frame.contains("/quit")
     assert !frame.contains("\x1b[?1049")
     let gate = new_frame_gate()
@@ -455,7 +455,7 @@ test "tui status colors and wide composer rules" {
     assert !rendered_menu.contains("\x1b[48;2;46;21;26m")
     assert rendered_menu.contains("\x1b[1;38;2;255;66;88m›\x1b[0m ")
     assert rendered_menu.contains("\x1b[38;2;255;147;174m/help\x1b[0m")
-    assert rendered_menu.contains("\x1b[2m↓ 12 more\x1b[0m")
+    assert rendered_menu.contains("\x1b[2m↓ 13 more\x1b[0m")
     caps.width = 240
     caps.color = false
     let frame = render_composer("", SlashMenuState { open: false, selected: 0, dismissed: false, items: [] }, caps)
@@ -643,4 +643,124 @@ test "tui render_queued_line clips cleanly and honors no-color and ascii" {
     assert clipped.starts_with("↳ queued: ")
     assert clipped.ends_with("…")
     assert visible_width(clipped) < 20
+}
+
+test "tui format_task_elapsed formats sub-second, seconds, and minutes" {
+    assert format_task_elapsed(0) == "0.0s"
+    assert format_task_elapsed(400) == "0.4s"
+    assert format_task_elapsed(17000) == "17s"
+    assert format_task_elapsed(65000) == "1m 5s"
+}
+
+test "tui format_token_count formats raw, k, and m thresholds" {
+    assert format_token_count(520) == "520"
+    assert format_token_count(7400) == "7.4k"
+    assert format_token_count(148900) == "148.9k"
+    assert format_token_count(1200000) == "1.2m"
+}
+
+test "tui render_task_activity_line covers color, plain, ascii, tokens, and phase" {
+    let color_caps = default_term_caps()
+    assert render_task_activity_line(0, 0, 17000, 7400, "thinking", color_caps) == "\x1b[38;2;255;66;88m·\x1b[0m Thinking… \x1b[2m(17s · ↓ 7.4k tokens · thinking)\x1b[0m"
+
+    let plain_caps = tui_plain_caps()
+    let plain_tok = render_task_activity_line(0, 0, 400, 520, "", plain_caps)
+    assert !plain_tok.contains("\x1b[")
+    assert plain_tok == "· Thinking… (0.4s · ↓ 520 tokens)"
+
+    let plain_phase = render_task_activity_line(0, 0, 65000, 0, "thinking", plain_caps)
+    assert plain_phase == "· Thinking… (1m 5s · thinking)"
+
+    let ascii_caps = TermCaps { color: false, unicode: false, width: 80 }
+    let ascii_full = render_task_activity_line(0, 0, 17000, 7400, "thinking", ascii_caps)
+    assert !ascii_full.contains("\x1b[")
+    assert ascii_full == ". Thinking... (17s / 7.4k tokens / thinking)"
+
+    let ascii_min = render_task_activity_line(2, 4, 0, 0, "", ascii_caps)
+    assert ascii_min == "* Weaving... (0.0s)"
+}
+
+test "tui render_task_done_line covers unicode, plain, and ascii" {
+    let color = render_task_done_line(17000, default_term_caps())
+    assert color == "\x1b[2m✳ Worked for 17s\x1b[0m"
+
+    let plain = render_task_done_line(17000, tui_plain_caps())
+    assert !plain.contains("\x1b[")
+    assert plain == "✳ Worked for 17s"
+
+    let ascii = render_task_done_line(65000, TermCaps { color: false, unicode: false, width: 80 })
+    assert !ascii.contains("\x1b[")
+    assert ascii == "* Worked for 1m 5s"
+}
+
+test "tui render_tool_done_block covers ok summary, duration, bash error excerpt, no-color, and ascii" {
+    let color_caps = default_term_caps()
+    let ok_fast = render_tool_done_block("read", "{\"path\":\"app.blood\"}", true, "42 lines", "", 199, color_caps)
+    assert ok_fast.contains("\x1b[38;2;95;158;110m●\x1b[0m")
+    assert ok_fast.contains("\x1b[1mRead\x1b[22m")
+    assert ok_fast.contains("42 lines")
+    assert !ok_fast.contains("0.1s")
+
+    let ok_slow = render_tool_done_block("read", "{\"path\":\"app.blood\"}", true, "42 lines", "", 400, color_caps)
+    assert ok_slow.contains("· 0.4s")
+
+    let err_bash = render_tool_done_block("bash", "{\"command\":\"false\"}", false, "", "line 1\nline 2\nline 3\nline 4", 1200, color_caps)
+    assert err_bash.contains("\x1b[38;2;255;66;88m")
+    assert err_bash.contains("· 1s")
+    assert err_bash.contains("Error: line 1")
+    assert err_bash.contains("line 2")
+    assert err_bash.contains("… +2 lines")
+    assert !err_bash.contains("line 3")
+
+    let plain_caps = tui_plain_caps()
+    let plain_ok = render_tool_done_block("read", "{\"path\":\"app.blood\"}", true, "42 lines", "", 400, plain_caps)
+    assert !plain_ok.contains("\x1b[")
+    assert plain_ok == "  ● Read(app.blood) · 0.4s\n  ⎿  42 lines"
+
+    let ascii_caps = TermCaps { color: false, unicode: false, width: 80 }
+    let ascii_err = render_tool_done_block("bash", "{\"command\":\"false\"}", false, "", "line 1\nline 2\nline 3\nline 4", 1200, ascii_caps)
+    assert !ascii_err.contains("\x1b[")
+    assert ascii_err == "  * Bash(false) / 1s\n  |  Error: line 1\n     line 2\n     ... +2 lines"
+}
+
+test "tui render_compact_summary covers unicode, no-color, and ascii" {
+    let color = render_compact_summary(12, default_term_caps())
+    assert color == "  \x1b[2m⎿\x1b[0m  \x1b[2mCompacted 12 messages (ctrl+o to see full summary)\x1b[0m"
+
+    let plain = render_compact_summary(12, tui_plain_caps())
+    assert !plain.contains("\x1b[")
+    assert plain == "  ⎿  Compacted 12 messages (ctrl+o to see full summary)"
+
+    let ascii = render_compact_summary(12, TermCaps { color: false, unicode: false, width: 80 })
+    assert !ascii.contains("\x1b[")
+    assert ascii == "  |-  Compacted 12 messages (ctrl+o to see full summary)"
+}
+
+test "tui render_status_footer respects width breakpoints" {
+    let normal = render_status_footer("test-model", "? for shortcuts", tui_plain_caps())
+    assert normal == "test-model · ? for shortcuts"
+
+    let colored = render_status_footer("test-model", "? for shortcuts", default_term_caps())
+    assert colored == "\x1b[2mtest-model · ? for shortcuts\x1b[0m"
+
+    let ascii = render_status_footer("test-model", "? for shortcuts", TermCaps { color: false, unicode: false, width: 80 })
+    assert ascii == "test-model / ? for shortcuts"
+
+    let narrow = render_status_footer("test-model", "? for shortcuts", TermCaps { color: false, unicode: true, width: 59 })
+    assert narrow == "test-model"
+
+    let tiny = render_status_footer("test-model", "? for shortcuts", TermCaps { color: false, unicode: true, width: 23 })
+    assert tiny == ""
+}
+
+test "tui render_queued_edit_hint hides on zero or narrow width" {
+    assert render_queued_edit_hint(0, tui_plain_caps()) == ""
+    assert render_queued_edit_hint(1, tui_plain_caps()) == "Press up to edit queued messages"
+    assert render_queued_edit_hint(1, default_term_caps()) == "\x1b[2mPress up to edit queued messages\x1b[0m"
+    assert render_queued_edit_hint(1, TermCaps { color: false, unicode: true, width: 39 }) == ""
+}
+
+test "tui key parser decodes CtrlO from byte 15" {
+    let parser = new_key_parser()
+    assert push_key_byte(mut parser, 15) == .Some(.CtrlO)
 }

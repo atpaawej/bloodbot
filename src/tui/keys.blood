@@ -1,7 +1,7 @@
 namespace bloodbot;
 
 @derive(std.Eq)
-pub enum KeyEvent { Char(str), Paste(str), Enter, Newline, Backspace, Tab, Up, Down, Left, Right, Home, End, Delete, Escape, WordLeft, WordRight, CtrlA, CtrlC, CtrlD, CtrlE, CtrlK, CtrlN, CtrlP, CtrlR, CtrlS, CtrlU, CtrlV, CtrlW, AltBackspace, Ignore }
+pub enum KeyEvent { Char(str), Paste(str), Enter, Newline, Backspace, Tab, Up, Down, Left, Right, Home, End, Delete, Escape, WordLeft, WordRight, CtrlA, CtrlC, CtrlD, CtrlE, CtrlK, CtrlN, CtrlO, CtrlP, CtrlR, CtrlS, CtrlT, CtrlU, CtrlV, CtrlW, AltBackspace, Ignore }
 
 pub struct KeyParser { esc_buf: std.Vec<u8>, utf8_buf: std.Vec<u8>, paste_buf: std.Vec<u8>, in_esc: bool, in_paste: bool }
 
@@ -120,8 +120,8 @@ pub fn push_key_byte(mut p: KeyParser, b: u8) -> Option<KeyEvent> {
     }
     match b {
         1 => .Some(.CtrlA), 3 => .Some(.CtrlC), 4 => .Some(.CtrlD), 5 => .Some(.CtrlE), 9 => .Some(.Tab),
-        10 => .Some(.Newline), 11 => .Some(.CtrlK), 13 => .Some(.Enter), 14 => .Some(.CtrlN), 16 => .Some(.CtrlP),
-        18 => .Some(.CtrlR), 19 => .Some(.CtrlS), 21 => .Some(.CtrlU), 22 => .Some(.CtrlV), 23 => .Some(.CtrlW),
+        10 => .Some(.Newline), 11 => .Some(.CtrlK), 13 => .Some(.Enter), 14 => .Some(.CtrlN), 15 => .Some(.CtrlO), 16 => .Some(.CtrlP),
+        18 => .Some(.CtrlR), 19 => .Some(.CtrlS), 20 => .Some(.CtrlT), 21 => .Some(.CtrlU), 22 => .Some(.CtrlV), 23 => .Some(.CtrlW),
         8 | 127 => .Some(.Backspace),
         27 => { p.in_esc = true; .None },
         _ => {

@@ -38,11 +38,16 @@ pub fn cli_print(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out(text)?
 }
 
-priv fn cli_state(cfg: Config, label: str) -> TuiState needs { std.sys.Fs } {
+priv fn model_display_with_effort(model: str, effort: str) -> str {
+    let norm = normalize_effort(effort)
+    if norm.is_empty() || norm == "auto" { model.clone() } else { "${model} (${norm})" }
+}
+
+priv fn cli_state(cfg: Config, label: str, effort: str) -> TuiState needs { std.sys.Fs } {
     let display = if !label.is_empty() { label.clone() }
         else if cfg.session_id.is_empty() { "new session" }
         else { cfg.session_id.clone() }
-    TuiState { provider_id: active_provider_id(cfg), model: cfg.model.clone(),
+    TuiState { provider_id: active_provider_id(cfg), model: model_display_with_effort(cfg.model, effort),
         session_id: display, workspace_name: cfg.workspace.clone(),
         status: "", busy: false, spinner_frame: 0 }
 }
@@ -200,7 +205,7 @@ pub fn default_launch_options() -> LaunchOptions {
     LaunchOptions { continue_last: false, resume: false, resume_query: "", replay_limit: 12 }
 }
 
-priv fn cli_resume_session(mut cfg: Config, id: str, replay_limit: u64, caps: TermCaps, mut screen: ScreenState, raw_ok: bool)
+priv fn cli_resume_session(mut cfg: Config, id: str, replay_limit: u64, effort: str, caps: TermCaps, mut screen: ScreenState, raw_ok: bool)
     needs { std.sys.Fs, std.sys.Stdio, C } fails { BotError, std.sys.IoError } {
     if !cli_session_valid(id) { fail bot_err("Invalid session identifier") }
     cfg.session_id = id.clone()
@@ -209,7 +214,7 @@ priv fn cli_resume_session(mut cfg: Config, id: str, replay_limit: u64, caps: Te
     let revert_id = if info_opt is .Some(s) { s.revert_message_id.clone() } else { "" }
     let entries = load_session_entries(cfg.state_dir, id)?
     let (tail, total) = replay_entries(entries, revert_id, replay_limit)
-    let header = render_header(cli_state(cfg, label), caps)
+    let header = render_header(cli_state(cfg, label, effort), caps)
     let banner = format_replay_banner(label, tail.len(), total, caps)
     if raw_ok {
         let _ = C.term_write("\x1b[2J\x1b[H${header}")
@@ -317,7 +322,9 @@ priv fn find_skill_by_name(skills: std.Vec<SkillInfo>, name: str) -> Option<Skil
 priv fn cli_commit_live_event_with_activity(mut screen: ScreenState, draft_bytes: std.Vec<u8>, line: str, activity: str, caps: TermCaps, raw_ok: bool)
     needs { std.sys.Stdio, C } fails { std.sys.IoError } {
     if !raw_ok {
-        cli_print(line)?
+        if !line.is_empty() {
+            cli_print(if line.ends_with("\n") { line } else { "${line}\n" })?
+        }
         return
     }
     let clean = if line.ends_with("\n") { line[0..line.len() - 1].clone() } else { line.clone() }
@@ -340,7 +347,7 @@ priv fn cli_commit_live_event_with_activity(mut screen: ScreenState, draft_bytes
     }
     let next_rows: std.Vec<str> = []
     if !activity.is_empty() {
-        next_rows.push(activity.clone())
+        for r in screen_split_rows(activity) { next_rows.push(r.clone()) }
     }
     for r in comp_rows { next_rows.push(r.clone()) }
     let frame = paint_diff(mut screen, commits, next_rows, caps.width, cursor_up, cursor_col)
@@ -361,10 +368,12 @@ priv fn cli_turn_owned(
     mut screen: ScreenState,
     mut draft_bytes: std.Vec<u8>,
     mut queued: std.Vec<str>,
+    mut last_expandable_title: str,
+    mut last_expandable_body: str,
     caps: TermCaps,
     raw_ok: bool,
 ) -> bool
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, C, Store, Tools }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, C, ProcC, Store, Tools }
     fails { BotError, std.sys.IoError } {
     let history = Store.load_session(cfg.session_id)?
     let skills_index = format_skills_index(list_active_skills(cfg.workspace, cfg.state_dir))
@@ -384,12 +393,13 @@ priv fn cli_turn_owned(
     } catch {
         BotError { .. } => default_settings(),
     }
+    let task_timer = std.time.Timer.start()
     let step: u64 = 0
     while cfg.max_steps == 0 || step < cfg.max_steps {
         messages = compact_messages_watermark(messages, active_settings.compaction_high_water, active_settings.compaction_low_water)
         let is_final_step = cfg.max_steps > 0 && step + 1 == cfg.max_steps
         let tools_json = if is_final_step { "" } else { Tools.schema() }
-        let res = llm_complete_owned(messages, tools_json, cfg, mut screen, mut draft_bytes, mut queued, caps, raw_ok)?
+        let res = llm_complete_owned_with_timer(messages, tools_json, cfg, std.time.Timer.elapsed_ms(task_timer), mut screen, mut draft_bytes, mut queued, caps, raw_ok)?
         if res.cancelled { return true }
         let resp = res.response
         if resp.tool_calls.is_empty() {
@@ -400,6 +410,7 @@ priv fn cli_turn_owned(
             if active_settings.memory_reflect {
                 cli_maybe_reflect(cfg, text, resp.content, tools_used)
             }
+            cli_commit_live_event(mut screen, draft_bytes, render_task_done_line(std.time.Timer.elapsed_ms(task_timer), caps), caps, raw_ok)?
             return false
         }
         let assistant = msg_assistant_calls(resp.content, resp.tool_calls)
@@ -407,14 +418,28 @@ priv fn cli_turn_owned(
         messages.push(move assistant)
         for tc in resp.tool_calls {
             tools_used.push(tc.name.clone())
-            let start_activity = render_waiting_line(step_frame, step_frame, 0, caps)
+            let start_activity = render_task_activity_line(step_frame, step_frame, std.time.Timer.elapsed_ms(task_timer), 0, "", caps)
             step_frame = step_frame + 1
-            cli_commit_live_event_with_activity(mut screen, draft_bytes, render_event_commit(Event.ToolStart(tc.name.clone(), tc.args_json.clone()), caps), start_activity, caps, raw_ok)?
-            let out = Tools.run(tc.name, tc.args_json, cfg)
-            let done_activity = render_waiting_line(step_frame, step_frame, 0, caps)
+            let running_line = render_tool_call(tc.name, tc.args_json, .Running, "", caps)
+            cli_commit_live_event_with_activity(mut screen, draft_bytes, "", "${running_line}\n${start_activity}", caps, raw_ok)?
+            let tool_timer = std.time.Timer.start()
+            let tool_res = if tc.name == "bash" && raw_ok {
+                let (live_out, cancelled) = tool_bash_run_live(tc.args_json, cfg, std.time.Timer.elapsed_ms(task_timer), mut screen, mut draft_bytes, mut queued, caps, raw_ok)
+                if cancelled { return true }
+                live_out
+            } else {
+                execute_tool_result(tc.name, tc.args_json, cfg)
+            }
+            let tool_elapsed_ms = std.time.Timer.elapsed_ms(tool_timer)
+            if !tool_res.content.trim().is_empty() {
+                last_expandable_title = "${tc.name} output"
+                last_expandable_body = tool_res.content.clone()
+            }
+            let done_block = render_tool_done_block(tc.name, tc.args_json, tool_res.ok, tool_res.summary, tool_res.content, tool_elapsed_ms, caps)
+            let done_activity = render_task_activity_line(step_frame, step_frame, std.time.Timer.elapsed_ms(task_timer), 0, "", caps)
             step_frame = step_frame + 1
-            cli_commit_live_event_with_activity(mut screen, draft_bytes, render_event_commit(Event.ToolDone(tc.name.clone(), !out.starts_with("Error:"), out.clone()), caps), done_activity, caps, raw_ok)?
-            let result = msg_tool(tc.id, out)
+            cli_commit_live_event_with_activity(mut screen, draft_bytes, done_block, done_activity, caps, raw_ok)?
+            let result = msg_tool(tc.id, tool_res.content)
             Store.append_message(cfg.session_id, result)?
             messages.push(move result)
         }
@@ -445,11 +470,13 @@ priv fn cli_run_repl_turn(
     mut env_key: str,
     mut next_draft: str,
     mut queued_prompts: std.Vec<str>,
+    mut last_expandable_title: str,
+    mut last_expandable_body: str,
     mut screen: ScreenState,
     caps: TermCaps,
     raw_ok: bool,
 )
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, Store, Tools, C }
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, Store, Tools, C, ProcC }
     fails { BotError, std.sys.IoError } {
     let _ = cli_ensure_session_started(mut cfg, display, draft_title, mut seq)?
     draft_title = ""
@@ -464,7 +491,7 @@ priv fn cli_run_repl_turn(
             env_block = format_env_block(detect_env_context(cfg, active_provider_id(cfg)))
             env_key = cur_key
         }
-        let cancelled = cli_turn_owned(prompt_text, cfg, instructions_block, memory_block, env_block, mut screen, mut draft_bytes, mut queued_prompts, turn_caps, raw_ok)?
+        let cancelled = cli_turn_owned(prompt_text, cfg, instructions_block, memory_block, env_block, mut screen, mut draft_bytes, mut queued_prompts, mut last_expandable_title, mut last_expandable_body, turn_caps, raw_ok)?
         next_draft = decode_display_utf8(draft_bytes)
         if raw_ok { cli_sync_screen_composer(mut screen, next_draft, turn_caps, ts.rows) }
         if cancelled {
@@ -491,13 +518,13 @@ priv fn cli_run_repl_turn(
 }
 
 pub fn cli_repl(mut cfg: Config, caps: TermCaps)
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, Llm, Ui, Store, Tools, C }
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, Llm, Ui, Store, Tools, C, ProcC }
     fails { std.sys.IoError, std.Malformed } {
     cli_repl_with_options(mut cfg, caps, default_launch_options())?
 }
 
 pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOptions)
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, Llm, Ui, Store, Tools, C }
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, Llm, Ui, Store, Tools, C, ProcC }
     fails { std.sys.IoError, std.Malformed } {
     let is_tty = C.term_is_tty() == 1
     let raw_ok = is_tty && C.term_raw() == 0
@@ -512,6 +539,15 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
     let eof = false
     let draft_title = ""
     let has_custom_title = false
+    let session_effort = try {
+        let resolved = resolve_effective_settings(cfg.workspace, cfg.state_dir, "", build_env_settings_layer(), empty_settings_layer())?
+        let norm = normalize_effort(resolved.settings.effort)
+        if norm.is_empty() { "auto" } else { norm }
+    } catch {
+        BotError { .. } => "auto",
+    }
+    let last_expandable_title = ""
+    let last_expandable_body = ""
     let initial_label = if cfg.session_id.is_empty() { "new session" } else {
         match (try { load_session_info(cfg.state_dir, cfg.session_id)? } catch { BotError { .. } => .None }) {
             .Some(info) => format_session_label(info),
@@ -523,18 +559,18 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
         try {
             let sessions = list_all_sessions(cfg.state_dir)?
             if !sessions.is_empty() {
-                cli_resume_session(mut cfg, sessions[0].id, opts.replay_limit, caps, mut screen, raw_ok)?
+                cli_resume_session(mut cfg, sessions[0].id, opts.replay_limit, session_effort, caps, mut screen, raw_ok)?
                 draft_title = ""
                 has_custom_title = false
                 handled_launch = true
             } else {
-                cli_print(render_header(cli_state(cfg, initial_label), caps))?
+                cli_print(render_header(cli_state(cfg, initial_label, session_effort), caps))?
                 cli_print("No saved sessions yet.\n")?
                 handled_launch = true
             }
         } catch {
             BotError { message } => {
-                cli_print(render_header(cli_state(cfg, initial_label), caps))?
+                cli_print(render_header(cli_state(cfg, initial_label, session_effort), caps))?
                 cli_print("Error: $message\n")?
                 handled_launch = true
             },
@@ -545,19 +581,19 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
             let sessions = list_all_sessions(cfg.state_dir)?
             let q = opts.resume_query.trim()
             if sessions.is_empty() {
-                cli_print(render_header(cli_state(cfg, initial_label), caps))?
+                cli_print(render_header(cli_state(cfg, initial_label, session_effort), caps))?
                 cli_print("No saved sessions yet.\n")?
                 handled_launch = true
             } else if cli_find_unique_session(sessions, q) is .Some(id) {
-                cli_resume_session(mut cfg, id, opts.replay_limit, caps, mut screen, raw_ok)?
+                cli_resume_session(mut cfg, id, opts.replay_limit, session_effort, caps, mut screen, raw_ok)?
                 draft_title = ""
                 has_custom_title = false
                 handled_launch = true
             } else {
-                cli_print(render_header(cli_state(cfg, initial_label), caps))?
+                cli_print(render_header(cli_state(cfg, initial_label, session_effort), caps))?
                 handled_launch = true
                 if cli_sessions_picker(mut cfg, q, caps, mut screen, mut pending, mut eof, raw_ok)? is .Some(id) {
-                    cli_resume_session(mut cfg, id, opts.replay_limit, caps, mut screen, raw_ok)?
+                    cli_resume_session(mut cfg, id, opts.replay_limit, session_effort, caps, mut screen, raw_ok)?
                     draft_title = ""
                     has_custom_title = false
                 }
@@ -565,7 +601,7 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
         } catch {
             BotError { message } => {
                 if !handled_launch {
-                    cli_print(render_header(cli_state(cfg, initial_label), caps))?
+                    cli_print(render_header(cli_state(cfg, initial_label, session_effort), caps))?
                     handled_launch = true
                 }
                 cli_print("Error: $message\n")?
@@ -574,7 +610,7 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
         }
     }
     if !handled_launch {
-        cli_print(render_header(cli_state(cfg, initial_label), caps))?
+        cli_print(render_header(cli_state(cfg, initial_label, session_effort), caps))?
     }
     let memory_block = format_memory_prompt_block(cfg.state_dir)
     let instructions_block = format_instructions_block(discover_instruction_files(cfg.workspace, cfg.state_dir))
@@ -598,17 +634,52 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
             let initial = next_draft.clone()
             next_draft = ""
             let plugin_cmds = list_plugin_commands(load_active_plugins(cfg.workspace, cfg.state_dir))
-            let .Some(entered) = cli_compose_with_skills_and_plugins_state(live_caps, list_all_skills(cfg.workspace, cfg.state_dir), plugin_cmds, initial, cfg.state_dir, mut screen, mut pending, mut eof)? else {
-                if raw_ok {
-                    let erased = erase_screen(mut screen)
-                    if !erased.is_empty() { let _ = C.term_write(erased) }
-                    let _ = C.term_write("\nGoodbye.\n")
-                } else {
-                    cli_print("\nGoodbye.\n")?
-                }
-                break
+            let outcome = cli_prompt_with_skills_and_plugins_state("", initial, false, true, [], list_all_skills(cfg.workspace, cfg.state_dir), plugin_cmds, cfg.state_dir, "", live_caps, mut screen, mut pending, mut eof)?
+            match outcome {
+                .Submit(entered) | .Pick(entered) => {
+                    line = entered
+                },
+                .CycleEffort(draft) => {
+                    next_draft = draft
+                    let pid = active_provider_id(cfg)
+                    let supported = default_supported_efforts(pid, cfg.model)
+                    let cur = if session_effort.is_empty() { "auto" } else { session_effort.clone() }
+                    let next_eff = next_effort_level(cur, supported)
+                    session_effort = next_eff.clone()
+                    let msg = if next_eff == "max" {
+                        "Effort: max (session only)\n"
+                    } else {
+                        "Effort: $next_eff\n"
+                    }
+                    cli_commit_out(mut screen, msg, live_caps, raw_ok)?
+                    continue
+                },
+                .Expand(draft) => {
+                    next_draft = draft
+                    if !last_expandable_body.is_empty() {
+                        let out = if !last_expandable_title.is_empty() {
+                            "${last_expandable_title}\n${last_expandable_body}"
+                        } else {
+                            last_expandable_body.clone()
+                        }
+                        if !out.ends_with("\n") { out.push("\n") }
+                        cli_commit_out(mut screen, out, live_caps, raw_ok)?
+                    } else {
+                        cli_commit_out(mut screen, "Nothing to expand yet.\n", live_caps, raw_ok)?
+                    }
+                    continue
+                },
+                .Cancel | .Eof => {
+                    if raw_ok {
+                        let erased = erase_screen(mut screen)
+                        if !erased.is_empty() { let _ = C.term_write(erased) }
+                        let _ = C.term_write("\nGoodbye.\n")
+                    } else {
+                        cli_print("\nGoodbye.\n")?
+                    }
+                    break
+                },
             }
-            line = entered
         }
         try {
             match parse_slash_input(line) {
@@ -683,14 +754,14 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                     memory_block = format_memory_prompt_block(cfg.state_dir)
                     let label = if draft_title.is_empty() { "new session" } else { draft_title.clone() }
                     if raw_ok {
-                        let _ = C.term_write("\x1b[2J\x1b[H${render_header(cli_state(cfg, label), live_caps)}")
+                        let _ = C.term_write("\x1b[2J\x1b[H${render_header(cli_state(cfg, label, session_effort), live_caps)}")
                         invalidate_screen(mut screen)
                     } else {
-                        cli_print(render_header(cli_state(cfg, label), live_caps))?
+                        cli_print(render_header(cli_state(cfg, label, session_effort), live_caps))?
                     }
                 },
                 .Session(id) => {
-                    cli_resume_session(mut cfg, id, opts.replay_limit, live_caps, mut screen, raw_ok)?
+                    cli_resume_session(mut cfg, id, opts.replay_limit, session_effort, live_caps, mut screen, raw_ok)?
                     draft_title = ""
                     has_custom_title = false
                     memory_block = format_memory_prompt_block(cfg.state_dir)
@@ -698,7 +769,7 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                 .Mcp => { cli_mcp_manager(cfg.state_dir, live_caps, mut screen, mut pending, mut eof, raw_ok)? },
                 .Sessions(query) => {
                     if cli_sessions_picker(mut cfg, query, live_caps, mut screen, mut pending, mut eof, raw_ok)? is .Some(id) {
-                        cli_resume_session(mut cfg, id, opts.replay_limit, live_caps, mut screen, raw_ok)?
+                        cli_resume_session(mut cfg, id, opts.replay_limit, session_effort, live_caps, mut screen, raw_ok)?
                         draft_title = ""
                         has_custom_title = false
                         memory_block = format_memory_prompt_block(cfg.state_dir)
@@ -806,6 +877,30 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                         cli_commit_out(mut screen, if hits.is_empty() { "No matching memories.\n" } else { "${std.text.join(hits, "\n")}\n" }, live_caps, raw_ok)?
                     }
                 },
+                .Effort(arg) => {
+                    let supported = default_supported_efforts(active_provider_id(cfg), cfg.model)
+                    let trimmed = arg.trim()
+                    if trimmed.is_empty() {
+                        let cur = if session_effort.is_empty() { "auto" } else { session_effort.clone() }
+                        let out = "Effort: $cur\nSupported for ${cfg.model}: ${std.text.join(supported, ", ")}\nUse /effort <level> or Ctrl+T to cycle.\n"
+                        cli_commit_out(mut screen, out, live_caps, raw_ok)?
+                    } else {
+                        let norm = normalize_effort(trimmed)
+                        if norm.is_empty() {
+                            fail bot_err("Invalid effort '$trimmed'. Valid levels: ${std.text.join(valid_effort_levels(), ", ")}")
+                        }
+                        session_effort = norm.clone()
+                        if norm == "max" {
+                            cli_commit_out(mut screen, "Effort: max (session only)\n", live_caps, raw_ok)?
+                        } else {
+                            let path = user_settings_path(cfg.state_dir)
+                            let (layer, _) = load_settings_file(path)?
+                            apply_setting_kv(mut layer, "effort", norm)?
+                            save_settings_file(path, layer)?
+                            cli_commit_out(mut screen, "Effort: $norm\n", live_caps, raw_ok)?
+                        }
+                    }
+                },
                 .Config => {
                     let resolved = resolve_effective_settings(cfg.workspace, cfg.state_dir, "", build_env_settings_layer(), empty_settings_layer())?
                     cli_commit_out(mut screen, "${format_settings_report(resolved, true)}\n", live_caps, raw_ok)?
@@ -833,7 +928,7 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                     } else {
                         web_cfg.search_backend.clone()
                     }
-                    let out = "Provider: $pid\nModel: ${cfg.model}\nWeb: $web_label\nSession: $label\nWorkspace: ${cfg.workspace}\nAuth: $auth_label\n"
+                    let out = "Provider: $pid\nModel: ${model_display_with_effort(cfg.model, session_effort)}\nWeb: $web_label\nSession: $label\nWorkspace: ${cfg.workspace}\nAuth: $auth_label\n"
                     let cache_label = format_cache_stats(load_cache_usage(cfg.state_dir))
                     if !cache_label.is_empty() { out.push("Cache: $cache_label\n") }
                     let mcp_servers = try { load_mcp_servers(cfg.state_dir)? } catch { BotError { .. } => [] }
@@ -865,11 +960,18 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                     cli_plugins_manager_with_args(cfg, args, live_caps, mut screen, mut pending, mut eof, raw_ok)?
                 },
                 .Compact(focus) => {
-                    if raw_ok {
-                        let erased = erase_screen(mut screen)
-                        if !erased.is_empty() { let _ = C.term_write(erased) }
+                    if cfg.session_id.is_empty() {
+                        cli_commit_out(mut screen, "Nothing to compact yet. Send a message first.\n", live_caps, raw_ok)?
+                    } else {
+                        let (count, summary) = cli_compact_session_result(cfg, focus)?
+                        if summary.is_empty() {
+                            cli_commit_out(mut screen, "Session is already short (${count} messages).\n", live_caps, raw_ok)?
+                        } else {
+                            last_expandable_title = "Compact summary (${count} messages)"
+                            last_expandable_body = summary.clone()
+                            cli_commit_out(mut screen, "${render_compact_summary(count, live_caps)}\n", live_caps, raw_ok)?
+                        }
                     }
-                    cli_compact_session(cfg, focus)?
                 },
                 .Quit => {
                     if raw_ok {
@@ -898,7 +1000,7 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                         cli_run_repl_turn(
                             mut cfg, display, injected, mut draft_title, has_custom_title, mut seq, mut turn_step,
                             instructions_block, memory_block, mut env_block, mut env_key,
-                            mut next_draft, mut queued_prompts, mut screen, caps, raw_ok,
+                            mut next_draft, mut queued_prompts, mut last_expandable_title, mut last_expandable_body, mut screen, caps, raw_ok,
                         )?
                     } else {
                         let matched: Option<SkillInfo> = if cmd.starts_with("/") && cmd.len() > 1 {
@@ -917,7 +1019,7 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                                 cli_run_repl_turn(
                                     mut cfg, display, injected, mut draft_title, has_custom_title, mut seq, mut turn_step,
                                     instructions_block, memory_block, mut env_block, mut env_key,
-                                    mut next_draft, mut queued_prompts, mut screen, caps, raw_ok,
+                                    mut next_draft, mut queued_prompts, mut last_expandable_title, mut last_expandable_body, mut screen, caps, raw_ok,
                                 )?
                             },
                             .None => cli_commit_out(mut screen, "Unknown command $cmd. Try /help.\n", live_caps, raw_ok)?,
@@ -929,7 +1031,7 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                         cli_run_repl_turn(
                             mut cfg, text.clone(), text, mut draft_title, has_custom_title, mut seq, mut turn_step,
                             instructions_block, memory_block, mut env_block, mut env_key,
-                            mut next_draft, mut queued_prompts, mut screen, caps, raw_ok,
+                            mut next_draft, mut queued_prompts, mut last_expandable_title, mut last_expandable_body, mut screen, caps, raw_ok,
                         )?
                     }
                 },

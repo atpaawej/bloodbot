@@ -2,6 +2,110 @@
 
 Before shipping any change, run `bash tools/ci/verify.sh` and record exact observed results here. A passing `blood check` or unit test is never **proof** — every affected surface must be exercised with a real pass.
 
+## Final TUI / MCP / Effort integration (OAuth cleanup, live bash, streaming slash parity, `Ctrl+O`, `Ctrl+T` / effort) — 2026-12-29
+
+Branch: `feat/claude-code-tui-ux`.
+Target: `build/bloodbot` (Linux x86_64) inside temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR` with local HTTP/OAuth stand-ins only.
+
+Exact observed output from `blood test --engine vm`:
+
+```text
+listed=0 picked=302 executed=265 passed=265 failed=0 skipped=0 refused=37
+EXIT_CODE=2
+```
+
+(37 tests require native execution for host effects; all 265 pure VM tests passed after updating `↓ 12 more` → `↓ 13 more` in `src/tests/tui_tests.blood` to match the added `/effort` command.)
+
+Exact observed output from `bash tools/ci/verify.sh`:
+
+```text
+check_skills: OK (11 skills, 11 manifest entries, 11 core, 0 scripts checked)
+check_plugins: OK (58 plugins, 58 manifest entries, 56 mcp.json validated)
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=302 executed=40 passed=302 failed=0 skipped=0 refused=0 cached=262
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+PASS: mcp
+PASS: web_tools
+PASS: memory_loop
+PASS: plugins_tui
+16/16 scenarios passed
+EXIT_CODE=0
+```
+
+- **First `verify.sh` run:** caught `FAIL: unauthorized C.term_write call(s) in: src/tools/bash.blood` (ADR-001 single-writer guard). Extracted `pub fn term_write_tty(s: str) needs { C }` in approved terminal-owner `src/tui/term.blood` and called `term_write_tty(s)` from `src/tools/bash.blood`. The subsequent full run exited 0 with all 302/302 native tests and 16/16 E2E scenarios passing. (Earlier uncached native run executed all 302: `ok listed=0 picked=302 executed=302 passed=302 failed=0 skipped=0 refused=0`.)
+- **ADR-001 audit:** Zero alternate screen (`?1049`/`?1047`/`?47`), zero `erase_screen` on `/compact`/`Ctrl+O`/`Ctrl+T`, zero `stty` flapping, zero `stream_handoff`, and single-writer `C.term_write` guard passed.
+- **Not verified:** live paid-provider inference, live `https://models.dev/api.json` fetch, live remote MCP tool calls / OAuth against third-party hosted services, and macOS / Linux arm64 execution. Deferred sub-detail: `←`/`→` effort slider inside `/models` picker.
+
+## Claude Code-style TUI UX (honest timer, live tokens, colored tool commits, parallel previews, ADR-001 `/compact`) — 2026-12-29
+
+Branch: `feat/claude-code-tui-ux`.
+Target: `build/bloodbot` (Linux x86_64) inside temporary `BLOODBOT_WORKSPACE` and `BLOODBOT_STATE_DIR` with local HTTP/OAuth stand-ins only.
+
+Exact observed output from `blood test --engine vm`:
+
+```text
+listed=0 picked=294 executed=257 passed=257 failed=0 skipped=0 refused=37
+EXIT_CODE=2
+```
+
+(37 tests require native execution for host effects; all 257 pure VM tests passed.)
+
+Exact observed output from `blood test` (native, uncached run):
+
+```text
+ok listed=0 picked=294 executed=294 passed=294 failed=0 skipped=0 refused=0
+```
+
+Exact observed output from `bash tools/ci/verify.sh`:
+
+```text
+check_skills: OK (11 skills, 11 manifest entries, 11 core, 0 scripts checked)
+check_plugins: OK (58 plugins, 58 manifest entries, 56 mcp.json validated)
+ok: check
+PASS: terminal screen
+PASS: HTTP stand-in
+2/2 scenarios passed
+ok listed=0 picked=294 executed=40 passed=294 failed=0 skipped=0 refused=0 cached=254
+ok: built bloodbot.main -> build/bloodbot
+PASS: help
+PASS: tools
+PASS: error
+PASS: codex_responses
+PASS: anthropic_messages
+PASS: pty
+PASS: sessions
+PASS: login_wizard
+PASS: slash_menu
+PASS: codex_oauth
+PASS: visual_streaming
+PASS: tui_reliability
+PASS: mcp
+PASS: web_tools
+PASS: memory_loop
+PASS: plugins_tui
+16/16 scenarios passed
+EXIT_CODE=0
+```
+
+- **First `verify.sh` run (15/16):** `sessions` asserted the old `/compact` text `'non-destructive checkpoint.'` at `tools/ci/bloodbot_e2e.py:721`, whereas the new ADR-001 tree summary commits `  ⎿  Compacted 6 messages (ctrl+o to see full summary)`. Updated the assertion to `'Compacted 6 messages'`; the subsequent full run passed 16/16.
+- **ADR-001 audit:** Verified zero additions of alternate screen (`1049`), `erase_screen`, `stty`, `stream_handoff`, or `RendererState` across `git diff`.
+- **Not verified:** live paid-provider inference, live remote MCP tool calls / OAuth against third-party hosted services, and macOS / Linux arm64 execution.
+
 ## `bloodbot` meta-skill, deferred MCP tool loading, and `/plugins` TUI UX — 2026-12-29
 
 Branch: `feat/bloodbot-skill-plugins-ux-mcp-defer`.

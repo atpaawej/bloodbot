@@ -69,6 +69,7 @@ pub fn tool_bash_run(args_json: str, cfg: Config) -> ToolOutput
         std.sys.IoError { kind, path, .. } => return tool_error_output("${std.sys.IoKind.message(kind)} ($path)"),
     }
     let status = std.text.show(output.status)
+    let is_ok = !output.timed_out && status == "code(0)"
     let combined = "${output.stdout}${output.stderr}"
     let summary = format_bash_summary(status, output.timed_out, combined)
     let content = std.json.encode(ShellReply {
@@ -76,5 +77,377 @@ pub fn tool_bash_run(args_json: str, cfg: Config) -> ToolOutput
         timed_out: output.timed_out,
         output: truncate_output(combined, cfg.max_output_bytes),
     })
-    ToolOutput { ok: true, summary: summary, content: content }
+    ToolOutput { ok: is_ok, summary: summary, content: content }
+}
+
+pub const EV_PROC: i32 = 32
+
+pub extern service ProcC {
+    fn proc_start(cmd: [u8], cwd: [u8]) -> i32 = "sys_proc_start";
+    fn proc_read(handle: i32, mut buf: [u8]) -> i32 = "sys_proc_read";
+    fn proc_status(handle: i32) -> i32 = "sys_proc_status";
+    fn proc_kill(handle: i32) = "sys_proc_kill";
+    fn proc_close(handle: i32) = "sys_proc_close";
+}
+
+priv fn bash_write_tty(s: str) needs { C } {
+    term_write_tty(s)
+}
+
+priv fn bash_queued_summary(queued: std.Vec<str>) -> str {
+    if queued.is_empty() { return "" }
+    if queued.len() == 1 { return queued[0].clone() }
+    "${queued[0]} (+${queued.len() - 1} more)"
+}
+
+priv fn bash_term_cols(packed: i32) -> u64 {
+    let c = unpack_cols(packed)
+    if c < 12 { 12 } else { c.to_u64() }
+}
+
+priv fn bash_term_rows(packed: i32) -> u64 {
+    let r = unpack_rows(packed)
+    if r < 1 { 24 } else { r.to_u64() }
+}
+
+priv fn bash_tail_lines(text: str, max_lines: u64, cols: u64) -> std.Vec<str> {
+    let lines: std.Vec<str> = []
+    for raw in text.lines() {
+        let trimmed = raw.trim_end()
+        if !trimmed.is_empty() {
+            lines.push(trimmed.clone())
+        }
+    }
+    let out: std.Vec<str> = []
+    let start = if lines.len() > max_lines { lines.len() - max_lines } else { 0 }
+    let max_w = if cols > 8 { cols - 6 } else { 12 }
+    let i = start
+    while i < lines.len() {
+        let l = lines[i].clone()
+        if l.len() > max_w {
+            let end = l.floor_char_boundary(max_w)
+            out.push("${l[0..end]}...")
+        } else {
+            out.push(l)
+        }
+        i = i + 1
+    }
+    out
+}
+
+priv fn bash_build_footer(
+    args_json: str,
+    live_tail: str,
+    queued: std.Vec<str>,
+    draft_text: str,
+    cursor_bytes: u64,
+    verb_idx: u64,
+    elapsed_ms: u64,
+    caps: TermCaps,
+    cols: u64,
+    rows: u64,
+) -> (std.Vec<str>, u64, u64) {
+    let frame_idx = elapsed_ms / 125
+    let out: std.Vec<str> = []
+    out.push(render_tool_call("bash", args_json, .Running, "", caps))
+    let tail_lines = bash_tail_lines(live_tail, 3, cols)
+    let bar = if caps.unicode { "│" } else { "|" }
+    for tl in tail_lines {
+        out.push(tui_style(blood_theme().muted, "  $bar $tl", caps))
+    }
+    out.push(render_task_activity_line(frame_idx, verb_idx, elapsed_ms, 0, "", caps))
+    out.push("")
+    if !queued.is_empty() {
+        let ql = render_queued_line(bash_queued_summary(queued), caps)
+        if !ql.is_empty() { out.push(ql) }
+    }
+    let comp = render_prompt_sized(
+        PromptSpec { title: "", input: draft_text.clone(), mask: false, items: [], selected: 0, empty_hint: "" },
+        caps,
+        TermSize { cols, rows },
+    )
+    let comp_rows = screen_split_rows(comp)
+    let (base_up, cursor_col) = prompt_cursor_pos_at(comp_rows.len(), false, draft_text, cursor_bytes, caps)
+    for r in comp_rows { out.push(r.clone()) }
+    let extra_below: u64 = 0
+    let hint_text = if !queued.is_empty() && draft_text.is_empty() {
+        "Press up to edit queued messages · esc to interrupt"
+    } else {
+        "esc to interrupt"
+    }
+    let status_row = render_status_footer("", hint_text, caps)
+    if !status_row.is_empty() {
+        out.push(status_row)
+        extra_below = 1
+    }
+    (out, base_up + extra_below, cursor_col)
+}
+
+pub fn tool_bash_run_live(
+    args_json: str,
+    cfg: Config,
+    task_base_ms: u64,
+    mut screen: ScreenState,
+    mut draft_bytes: std.Vec<u8>,
+    mut queued: std.Vec<str>,
+    caps: TermCaps,
+    raw_ok: bool,
+) -> (ToolOutput, bool)
+    needs { std.sys.Clock, C, ProcC }
+{
+    let args = try {
+        std.json.decode<ShellArgs>(args_json)?
+    } catch {
+        std.json.Bad { .. } => return (tool_error_output("invalid arguments for bash"), false),
+    }
+
+    let cmd_bytes = std.bytes.of_str(args.command)
+    let cwd_bytes = std.bytes.of_str(cfg.workspace)
+    let h = ProcC.proc_start(cmd_bytes, cwd_bytes)
+    if h < 0 {
+        return (tool_error_output("failed to spawn /bin/sh"), false)
+    }
+
+    let sp0 = if raw_ok { C.term_size() } else { 0 }
+    let cols: u64 = if raw_ok { bash_term_cols(sp0) } else { caps.width }
+    let rows: u64 = if raw_ok { bash_term_rows(sp0) } else { 24 }
+    let cur_caps = caps
+    cur_caps.width = cols
+
+    let timer = std.time.Timer.start()
+    let ed = EditorBuf { bytes: draft_bytes.clone(), cursor: draft_bytes.len() }
+    let pastes = new_paste_store()
+    let key_parser = new_key_parser()
+    let escape_wait = false
+    let verb_idx: u64 = 0
+    let verb_bucket_prev: u64 = 0
+    let last_frame_idx: u64 = 999999999
+    let last_render_ms: u64 = 0
+    let force_render = true
+    let dirty_render = false
+    let cancelled = false
+    let timed_out = false
+    let eof = false
+    let exit_code: i32 = -1
+    let max_capture: u64 = if cfg.max_output_bytes == 0 {
+        1048576
+    } else {
+        std.num.max(cfg.max_output_bytes, 262144)
+    }
+    let combined = ""
+    let live_tail = ""
+    let out_buf = std.bytes.Bytes.zeroed(4096)
+    let in_buf = std.bytes.Bytes.zeroed(1024)
+    let wait_ms: i32 = if raw_ok { 100 } else { 200 }
+
+    while true {
+        let elapsed_ms = std.time.Timer.elapsed_ms(timer)
+        if cfg.shell_timeout_ms > 0 && elapsed_ms >= cfg.shell_timeout_ms {
+            timed_out = true
+            ProcC.proc_kill(h)
+            exit_code = 137
+            break
+        }
+
+        if raw_ok {
+            let frame_idx = elapsed_ms / 125
+            let verb_bucket = elapsed_ms / 5000
+            if frame_idx != last_frame_idx {
+                last_frame_idx = frame_idx
+                force_render = true
+            }
+            if verb_bucket != verb_bucket_prev {
+                verb_bucket_prev = verb_bucket
+                verb_idx = pick_activity_verb(verb_idx, verb_bucket + elapsed_ms)
+                force_render = true
+            }
+            let since_render = if elapsed_ms > last_render_ms { elapsed_ms - last_render_ms } else { 0 }
+            if force_render || (dirty_render && since_render >= 30) {
+                cur_caps.width = cols
+                let draft_text = editor_buf_text(ed)
+                let (next_rows, cursor_up, cursor_col) = bash_build_footer(
+                    args_json, live_tail, queued, draft_text, ed.cursor,
+                    verb_idx, task_base_ms + elapsed_ms, cur_caps, cols, rows,
+                )
+                let frame = paint_diff(mut screen, [], next_rows, cols, cursor_up, cursor_col)
+                bash_write_tty(frame)
+                last_render_ms = elapsed_ms
+                force_render = false
+                dirty_render = false
+            }
+        }
+
+        let cur_wait: i32 = if raw_ok && dirty_render {
+            let now_w = std.time.Timer.elapsed_ms(timer)
+            let sr = if now_w > last_render_ms { now_w - last_render_ms } else { 0 }
+            if sr >= 30 { 1 } else { (30 - sr).to_i32() }
+        } else { wait_ms }
+
+        let ev = C.wait(cur_wait)
+        if (ev & EV_RESIZE) != 0 && raw_ok {
+            let sp = C.term_size()
+            cols = bash_term_cols(sp)
+            rows = bash_term_rows(sp)
+            force_render = true
+        }
+        if (ev & EV_QUIT) != 0 {
+            cancelled = true
+            ProcC.proc_kill(h)
+            break
+        }
+
+        if raw_ok {
+            let got_stdin = false
+            while true {
+                let rn = C.term_read(mut in_buf.slice_mut(0, 1024))
+                if rn <= 0 { break }
+                got_stdin = true
+                force_render = true
+                let i: u64 = 0
+                let count = rn.to_u64()
+                while i < count {
+                    let b = in_buf.view_of()[i]
+                    i = i + 1
+                    if escape_wait { escape_wait = false }
+                    let kev = push_key_byte(mut key_parser, b)
+                    if b == 27 && key_parser.in_esc && key_parser.esc_buf.is_empty() {
+                        escape_wait = true
+                    }
+                    match kev {
+                        .None => {},
+                        .Some(key) => match key {
+                            .Char(s) => {
+                                editor_insert_str(mut ed, s)
+                                draft_bytes = ed.bytes.clone()
+                            },
+                            .Paste(s) => {
+                                if should_collapse_paste(s) {
+                                    editor_insert_str(mut ed, register_text_paste(mut pastes, s))
+                                } else {
+                                    editor_insert_str(mut ed, s)
+                                }
+                                draft_bytes = ed.bytes.clone()
+                            },
+                            .Newline => {
+                                editor_insert_str(mut ed, "\n")
+                                draft_bytes = ed.bytes.clone()
+                            },
+                            .Backspace => {
+                                editor_backspace(mut ed)
+                                draft_bytes = ed.bytes.clone()
+                            },
+                            .Delete => {
+                                editor_delete(mut ed)
+                                draft_bytes = ed.bytes.clone()
+                            },
+                            .Left => { editor_move_left(mut ed) },
+                            .Right => { editor_move_right(mut ed) },
+                            .WordLeft => { editor_move_word_left(mut ed) },
+                            .WordRight => { editor_move_word_right(mut ed) },
+                            .Home | .CtrlA => { editor_move_home(mut ed) },
+                            .End | .CtrlE => { editor_move_end(mut ed) },
+                            .CtrlW | .AltBackspace => {
+                                editor_delete_word_left(mut ed)
+                                draft_bytes = ed.bytes.clone()
+                            },
+                            .CtrlU => {
+                                editor_kill_to_start(mut ed)
+                                draft_bytes = ed.bytes.clone()
+                            },
+                            .CtrlK => {
+                                editor_kill_to_end(mut ed)
+                                draft_bytes = ed.bytes.clone()
+                            },
+                            .Enter => {
+                                let q = expand_pastes(pastes, editor_buf_text(ed)).trim()
+                                if !q.is_empty() {
+                                    queued.push(q)
+                                    editor_clear(mut ed)
+                                    draft_bytes.clear()
+                                    clear_pastes(mut pastes)
+                                }
+                            },
+                            .Up => {
+                                if ed.bytes.is_empty() && !queued.is_empty() {
+                                    try {
+                                        let qtext = queued.pop()?
+                                        editor_insert_str(mut ed, qtext)
+                                        draft_bytes = ed.bytes.clone()
+                                    } catch { std.NotFound { .. } => {} }
+                                }
+                            },
+                            .CtrlC | .Escape => {
+                                cancelled = true
+                                ProcC.proc_kill(h)
+                                break
+                            },
+                            _ => {},
+                        },
+                    }
+                }
+                if cancelled { break }
+            }
+            if cancelled { break }
+            if !got_stdin && escape_wait {
+                escape_wait = false
+                if flush_lone_escape(mut key_parser).is_some() {
+                    cancelled = true
+                    ProcC.proc_kill(h)
+                    break
+                }
+            }
+        }
+
+        if !eof {
+            while true {
+                let n = ProcC.proc_read(h, mut out_buf.slice_mut(0, 4096))
+                if n > 0 {
+                    let chunk = std.text.from_utf8_lossy(out_buf.view_range(0, n.to_u64()))
+                    if combined.len() < max_capture {
+                        let rem = max_capture - combined.len()
+                        if chunk.len() <= rem {
+                            combined.push(chunk)
+                        } else {
+                            let end = chunk.floor_char_boundary(rem)
+                            combined.push(chunk[0..end].clone())
+                        }
+                    }
+                    live_tail.push(chunk)
+                    if live_tail.len() > 2048 {
+                        let start = live_tail.floor_char_boundary(live_tail.len() - 1024)
+                        live_tail = live_tail[start..live_tail.len()].clone()
+                    }
+                    dirty_render = true
+                    if chunk.contains("\n") { force_render = true }
+                } else if n == 0 {
+                    break
+                } else {
+                    eof = true
+                    break
+                }
+            }
+        }
+
+        if exit_code < 0 {
+            let st = ProcC.proc_status(h)
+            if st >= 0 { exit_code = st }
+        }
+        if eof && exit_code >= 0 {
+            ProcC.proc_close(h)
+            break
+        }
+    }
+
+    if cancelled {
+        return (tool_error_output("interrupted"), true)
+    }
+    let status = if exit_code >= 0 { "code($exit_code)" } else { "code(1)" }
+    let is_ok = !timed_out && status == "code(0)"
+    let summary = format_bash_summary(status, timed_out, combined)
+    let content = std.json.encode(ShellReply {
+        status: status,
+        timed_out: timed_out,
+        output: truncate_output(combined, cfg.max_output_bytes),
+    })
+    (ToolOutput { ok: is_ok, summary: summary, content: content }, false)
 }

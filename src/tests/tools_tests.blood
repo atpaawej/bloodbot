@@ -383,8 +383,22 @@ test "tools produce crisp human-readable summaries" {
     let b_empty = provide { std.sys.Host, jsonl_store("/tmp") } { execute_tool_result("bash", r#"{"command":"true"}"#, host_cfg) }
     assert b_empty.ok && b_empty.summary == "done"
     let b_err = provide { std.sys.Host, jsonl_store("/tmp") } { execute_tool_result("bash", r#"{"command":"printf 'oops\n'; exit 3"}"#, host_cfg) }
-    assert b_err.ok && b_err.summary.starts_with("exit 3")
+    assert !b_err.ok && b_err.summary.starts_with("exit 3")
     assert b_err.summary.contains("oops")
+}
+
+test "tools tool_bash_run reports ok on exit 0 and error on non-zero exit" {
+    let cfg = Config {
+        base_url: "", api_key: "", model: "", state_dir: "/tmp",
+        workspace: "/tmp", session_id: "test", max_steps: 1,
+        shell_timeout_ms: 5000, max_output_bytes: 4096,
+    }
+    let ok_out = provide { std.sys.Host } { tool_bash_run(r#"{"command":"exit 0"}"#, cfg) }
+    assert ok_out.ok
+
+    let err_out = provide { std.sys.Host } { tool_bash_run(r#"{"command":"exit 3"}"#, cfg) }
+    assert !err_out.ok
+    assert err_out.summary.contains("exit 3")
 }
 
 test "tools join_tool_schema_entries sorts extra entries deterministically" {

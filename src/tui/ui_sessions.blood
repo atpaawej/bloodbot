@@ -103,11 +103,10 @@ pub fn cli_sessions_picker(mut cfg: Config, query: str, caps: TermCaps, mut scre
     .None
 }
 
-pub fn cli_compact_session(cfg: Config, focus: str)
+pub fn cli_compact_session_result(cfg: Config, focus: str) -> (u64, str)
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, Llm } fails { BotError, std.sys.IoError } {
     if cfg.session_id.is_empty() {
-        cli_print("Nothing to compact yet. Send a message first.\n")?
-        return
+        return (0, "")
     }
     let entries = load_session_entries(cfg.state_dir, cfg.session_id)?
     let info = match load_session_info(cfg.state_dir, cfg.session_id)? {
@@ -116,8 +115,7 @@ pub fn cli_compact_session(cfg: Config, focus: str)
     }
     let active = to_llm_messages(entries, info.revert_message_id)
     if active.len() < 2 {
-        cli_print("Session is already short (${active.len()} messages).\n")?
-        return
+        return (active.len(), "")
     }
     let prompt = "Summarize this conversation concisely so we can continue working without losing key decisions, file paths, errors, or next steps."
     if !focus.trim().is_empty() { prompt.push(" Focus especially on: ${focus.trim()}") }
@@ -137,12 +135,26 @@ pub fn cli_compact_session(cfg: Config, focus: str)
         created_ms: now_ms,
         provider_id: active_provider_id(cfg),
         model: cfg.model.clone(),
-        parts: [Part.Compaction(summary)],
+        parts: [Part.Compaction(summary.clone())],
     }
     append_session_entry(cfg.state_dir, cfg.session_id, checkpoint)?
     info.updated_ms = now_ms
     info.message_count = entries.len() + 1
     info.revert_message_id = ""
     save_session_info(cfg.state_dir, info)?
-    cli_print("Compacted ${active.len()} messages into a non-destructive checkpoint.\n")?
+    (active.len(), summary)
+}
+
+pub fn cli_compact_session(cfg: Config, focus: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, Llm } fails { BotError, std.sys.IoError } {
+    if cfg.session_id.is_empty() {
+        cli_print("Nothing to compact yet. Send a message first.\n")?
+        return
+    }
+    let (count, summary) = cli_compact_session_result(cfg, focus)?
+    if summary.is_empty() {
+        cli_print("Session is already short (${count} messages).\n")?
+        return
+    }
+    cli_print("Compacted ${count} messages into a non-destructive checkpoint.\n")?
 }
