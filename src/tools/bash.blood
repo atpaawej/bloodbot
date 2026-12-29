@@ -69,6 +69,7 @@ pub fn tool_bash_run(args_json: str, cfg: Config) -> ToolOutput
         std.sys.IoError { kind, path, .. } => return tool_error_output("${std.sys.IoKind.message(kind)} ($path)"),
     }
     let status = std.text.show(output.status)
+    let is_ok = !output.timed_out && status == "code(0)"
     let combined = "${output.stdout}${output.stderr}"
     let summary = format_bash_summary(status, output.timed_out, combined)
     let content = std.json.encode(ShellReply {
@@ -76,5 +77,5 @@ pub fn tool_bash_run(args_json: str, cfg: Config) -> ToolOutput
         timed_out: output.timed_out,
         output: truncate_output(combined, cfg.max_output_bytes),
     })
-    ToolOutput { ok: true, summary: summary, content: content }
+    ToolOutput { ok: is_ok, summary: summary, content: content }
 }

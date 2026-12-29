@@ -718,7 +718,7 @@ for line in sys.stdin:
                     command('/title session proof renamed', 'Title: session proof renamed')
                     assert next(s for s in index() if s['id']==sid)['title']=='session proof renamed'
                     before=len(requests)
-                    command('/compact preserve proof details', 'non-destructive checkpoint.')
+                    command('/compact preserve proof details', 'Compacted 6 messages')
                     compacted=entries(sid)
                     assert compacted.startswith(body) and len(compacted.splitlines())==len(body.splitlines())+1
                     checkpoint=json.loads(compacted.splitlines()[-1])

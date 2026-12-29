@@ -112,13 +112,29 @@ pub fn llm_complete_owned(
     raw_ok: bool,
 ) -> OwnedLlmResult
     needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, C } fails { BotError } {
+    llm_complete_owned_with_timer(messages, tools_json, cfg, 0, mut screen, mut draft_bytes, mut queued, caps, raw_ok)?
+}
+
+pub fn llm_complete_owned_with_timer(
+    messages: std.Vec<Message>,
+    tools_json: str,
+    cfg: Config,
+    task_base_ms: u64,
+    mut screen: ScreenState,
+    mut draft_bytes: std.Vec<u8>,
+    mut queued: std.Vec<str>,
+    caps: TermCaps,
+    raw_ok: bool,
+) -> OwnedLlmResult
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, C } fails { BotError } {
     if cfg.base_url.contains("/backend-api/codex") || cfg.base_url.trim().ends_with("/responses") {
         let body = build_codex_responses_request_json_cached(messages, tools_json, cfg.model, cfg.session_id)
-        let streamed = http_post_json_stream_owned(
+        let streamed = http_post_json_stream_owned_with_timer(
             codex_responses_endpoint(cfg.base_url),
             ["Authorization: Bearer ${cfg.api_key}", "Accept: text/event-stream"],
             body,
             300000,
+            task_base_ms,
             mut screen,
             mut draft_bytes,
             mut queued,
@@ -139,11 +155,12 @@ pub fn llm_complete_owned(
         OwnedLlmResult { response: move parsed, cancelled: false, streamed_reply: streamed.streamed_reply }
     } else if cfg.base_url.contains("api.anthropic.com") || cfg.base_url.trim().ends_with("/messages") {
         let body = build_anthropic_request_json(messages, tools_json, cfg.model)
-        let streamed = http_post_json_stream_owned(
+        let streamed = http_post_json_stream_owned_with_timer(
             anthropic_messages_endpoint(cfg.base_url),
             ["x-api-key: ${cfg.api_key}", "anthropic-version: 2023-06-01"],
             body,
             300000,
+            task_base_ms,
             mut screen,
             mut draft_bytes,
             mut queued,
@@ -166,11 +183,12 @@ pub fn llm_complete_owned(
         let request = build_chat_request_json(messages, tools_json, cfg.model)
         let body = request[0..request.len() - 1].clone()
         body.push(",\"stream\":true}")
-        let streamed = http_post_json_stream_owned(
+        let streamed = http_post_json_stream_owned_with_timer(
             chat_endpoint(cfg.base_url),
             ["Authorization: Bearer ${cfg.api_key}"],
             body,
             300000,
+            task_base_ms,
             mut screen,
             mut draft_bytes,
             mut queued,

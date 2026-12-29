@@ -317,7 +317,9 @@ priv fn find_skill_by_name(skills: std.Vec<SkillInfo>, name: str) -> Option<Skil
 priv fn cli_commit_live_event_with_activity(mut screen: ScreenState, draft_bytes: std.Vec<u8>, line: str, activity: str, caps: TermCaps, raw_ok: bool)
     needs { std.sys.Stdio, C } fails { std.sys.IoError } {
     if !raw_ok {
-        cli_print(line)?
+        if !line.is_empty() {
+            cli_print(if line.ends_with("\n") { line } else { "${line}\n" })?
+        }
         return
     }
     let clean = if line.ends_with("\n") { line[0..line.len() - 1].clone() } else { line.clone() }
@@ -340,7 +342,7 @@ priv fn cli_commit_live_event_with_activity(mut screen: ScreenState, draft_bytes
     }
     let next_rows: std.Vec<str> = []
     if !activity.is_empty() {
-        next_rows.push(activity.clone())
+        for r in screen_split_rows(activity) { next_rows.push(r.clone()) }
     }
     for r in comp_rows { next_rows.push(r.clone()) }
     let frame = paint_diff(mut screen, commits, next_rows, caps.width, cursor_up, cursor_col)
@@ -384,12 +386,13 @@ priv fn cli_turn_owned(
     } catch {
         BotError { .. } => default_settings(),
     }
+    let task_timer = std.time.Timer.start()
     let step: u64 = 0
     while cfg.max_steps == 0 || step < cfg.max_steps {
         messages = compact_messages_watermark(messages, active_settings.compaction_high_water, active_settings.compaction_low_water)
         let is_final_step = cfg.max_steps > 0 && step + 1 == cfg.max_steps
         let tools_json = if is_final_step { "" } else { Tools.schema() }
-        let res = llm_complete_owned(messages, tools_json, cfg, mut screen, mut draft_bytes, mut queued, caps, raw_ok)?
+        let res = llm_complete_owned_with_timer(messages, tools_json, cfg, std.time.Timer.elapsed_ms(task_timer), mut screen, mut draft_bytes, mut queued, caps, raw_ok)?
         if res.cancelled { return true }
         let resp = res.response
         if resp.tool_calls.is_empty() {
@@ -400,6 +403,7 @@ priv fn cli_turn_owned(
             if active_settings.memory_reflect {
                 cli_maybe_reflect(cfg, text, resp.content, tools_used)
             }
+            cli_commit_live_event(mut screen, draft_bytes, render_task_done_line(std.time.Timer.elapsed_ms(task_timer), caps), caps, raw_ok)?
             return false
         }
         let assistant = msg_assistant_calls(resp.content, resp.tool_calls)
@@ -407,14 +411,18 @@ priv fn cli_turn_owned(
         messages.push(move assistant)
         for tc in resp.tool_calls {
             tools_used.push(tc.name.clone())
-            let start_activity = render_waiting_line(step_frame, step_frame, 0, caps)
+            let start_activity = render_task_activity_line(step_frame, step_frame, std.time.Timer.elapsed_ms(task_timer), 0, "", caps)
             step_frame = step_frame + 1
-            cli_commit_live_event_with_activity(mut screen, draft_bytes, render_event_commit(Event.ToolStart(tc.name.clone(), tc.args_json.clone()), caps), start_activity, caps, raw_ok)?
-            let out = Tools.run(tc.name, tc.args_json, cfg)
-            let done_activity = render_waiting_line(step_frame, step_frame, 0, caps)
+            let running_line = render_tool_call(tc.name, tc.args_json, .Running, "", caps)
+            cli_commit_live_event_with_activity(mut screen, draft_bytes, "", "${running_line}\n${start_activity}", caps, raw_ok)?
+            let tool_timer = std.time.Timer.start()
+            let tool_res = execute_tool_result(tc.name, tc.args_json, cfg)
+            let tool_elapsed_ms = std.time.Timer.elapsed_ms(tool_timer)
+            let done_block = render_tool_done_block(tc.name, tc.args_json, tool_res.ok, tool_res.summary, tool_res.content, tool_elapsed_ms, caps)
+            let done_activity = render_task_activity_line(step_frame, step_frame, std.time.Timer.elapsed_ms(task_timer), 0, "", caps)
             step_frame = step_frame + 1
-            cli_commit_live_event_with_activity(mut screen, draft_bytes, render_event_commit(Event.ToolDone(tc.name.clone(), !out.starts_with("Error:"), out.clone()), caps), done_activity, caps, raw_ok)?
-            let result = msg_tool(tc.id, out)
+            cli_commit_live_event_with_activity(mut screen, draft_bytes, done_block, done_activity, caps, raw_ok)?
+            let result = msg_tool(tc.id, tool_res.content)
             Store.append_message(cfg.session_id, result)?
             messages.push(move result)
         }
@@ -865,11 +873,16 @@ pub fn cli_repl_with_options(mut cfg: Config, caps: TermCaps, opts: LaunchOption
                     cli_plugins_manager_with_args(cfg, args, live_caps, mut screen, mut pending, mut eof, raw_ok)?
                 },
                 .Compact(focus) => {
-                    if raw_ok {
-                        let erased = erase_screen(mut screen)
-                        if !erased.is_empty() { let _ = C.term_write(erased) }
+                    if cfg.session_id.is_empty() {
+                        cli_commit_out(mut screen, "Nothing to compact yet. Send a message first.\n", live_caps, raw_ok)?
+                    } else {
+                        let (count, summary) = cli_compact_session_result(cfg, focus)?
+                        if summary.is_empty() {
+                            cli_commit_out(mut screen, "Session is already short (${count} messages).\n", live_caps, raw_ok)?
+                        } else {
+                            cli_commit_out(mut screen, "${render_compact_summary(count, live_caps)}\n", live_caps, raw_ok)?
+                        }
                     }
-                    cli_compact_session(cfg, focus)?
                 },
                 .Quit => {
                     if raw_ok {
